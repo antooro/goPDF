@@ -563,6 +563,15 @@ func (cj *constructorJIT) restoNaturalI32(x int32, k float64, hi float64) int32 
 	return x
 }
 
+// restoPerezosoI32: un representante de x mod k en [0, 2k), con 0 <= x < 2^31 y 2 <= k fijo. Con
+// M = floor(2^31/k), SQDMULH da q = floor(x·M / 2^31) <= x/k, y x/k - x·M/2^31 < x/2^31 < 1: q es el
+// cociente o uno menos, así que x - q·k queda en [0, 2k). Sin el desplazamiento de restoNaturalI32.
+func (cj *constructorJIT) restoPerezosoI32(x int32, k float64) int32 {
+	m := math.Floor(math.Ldexp(1, 31) / k)
+	q := cj.op2(iSQDMULH, x, cj.kf(m))
+	return cj.acc(vFMLS, x, q, cj.kf(k))
+}
+
 // latenciaJ: ciclos aproximados de una microoperación (para ordenar sumas).
 func latenciaJ(op *mop) int {
 	switch op.enc {

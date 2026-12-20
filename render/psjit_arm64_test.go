@@ -390,3 +390,84 @@ func probarEnterosF32(t *testing.T) {
 	}
 	t.Logf("tramos en float32: %d", enF32)
 }
+
+// nPerezosos: tramos con restos perezosos (y su corrección al salir).
+func nPerezosos(f *funcionPS) int {
+	n := 0
+	for _, t := range f.tramos {
+		if t.jit != nil && t.jit.kPer > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// Recurrencias de restos con divisor fijo, de varias formas, repetidas con constantes distintas en cada
+// vuelta: el código nativo con restos perezosos (y el periodo girado cuando hace falta) tiene que dar
+// exactamente lo mismo que el intérprete.
+func TestJITPerezoso(t *testing.T) {
+	r := rand.New(rand.NewSource(11))
+	formas := []string{
+		"dup dup mul %d add 3 2 roll add %d mod",             // (b² + c + a) mod k
+		"dup dup mul %d exch add 3 2 roll add %d mod",        // ídem, en otro orden
+		"0 index dup mul %d add 3 -1 roll add %d mod",        // ídem con index
+		"exch %d mul 1 index add %d mod",                     // (a·c + b) mod k
+		"dup %d add 3 1 roll mul %d mod exch",                // (a·b) mod k y b + c, sin reducir
+		"dup dup mul 3 2 roll sub %d add %d mod",             // con resta: puede salir negativo
+		"dup dup mul %d add 3 2 roll add %d mod 1 index add", // termina en una suma sin reducir
+	}
+	finales := []string{"", "dup mul add", "exch pop 2 copy", "2 copy add 3 1 roll"}
+	modulos := []int{7, 97, 4093, 30011, 32749}
+	conPerezosos := 0
+	for caso := 0; caso < 400; caso++ {
+		k := modulos[r.Intn(len(modulos))]
+		var sb strings.Builder
+		sb.WriteString("{ cvi exch cvi exch ")
+		// Uno o dos tipos de vuelta alternados, muchas veces.
+		f1, f2 := formas[r.Intn(len(formas))], formas[r.Intn(len(formas))]
+		if r.Intn(2) == 0 {
+			f2 = f1
+		}
+		vueltas := 3 + r.Intn(400)
+		for v := 0; v < vueltas; v++ {
+			f := f1
+			if v%2 == 1 {
+				f = f2
+			}
+			fmt.Fprintf(&sb, f+"\n", r.Intn(k), k)
+		}
+		fin := finales[r.Intn(len(finales))]
+		sb.WriteString(fin)
+		if fin == "exch pop 2 copy" {
+			sb.WriteString(" pop pop")
+		}
+		if fin == "2 copy add 3 1 roll" {
+			sb.WriteString(" pop")
+		}
+		sb.WriteString(" }")
+		fi, fj := compilarAmbos(t, sb.String(), []float64{0, 1000, 0, 1000}, []float64{-1e12, 1e12, -1e12, 1e12})
+		if fi == nil {
+			continue
+		}
+		if nPerezosos(fj) > 0 {
+			conPerezosos++
+		}
+		n := 2048
+		ins := [][]float64{make([]float64, n), make([]float64, n)}
+		for i := 0; i < n; i++ {
+			ins[0][i] = float64(r.Intn(1000)) + r.Float64()
+			ins[1][i] = float64(r.Intn(1000)) + r.Float64()
+		}
+		// Algunos extremos del dominio.
+		ins[0][0], ins[1][0] = 0, 0
+		ins[0][1], ins[1][1] = 1000, 1000
+		ins[0][2], ins[1][2] = 999.99, 0
+		if malos := compararLote(t, fmt.Sprintf("caso %d (k %d)", caso, k), fi, fj, ins); malos > 0 {
+			t.Fatalf("caso %d: %d diferencias\n%s", caso, malos, sb.String()[:min(400, sb.Len())])
+		}
+	}
+	if conPerezosos < 30 {
+		t.Fatalf("solo %d casos con restos perezosos: la prueba no los ejercita", conPerezosos)
+	}
+	t.Logf("%d casos con restos perezosos", conPerezosos)
+}

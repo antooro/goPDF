@@ -50,6 +50,9 @@ var jitSinI32 = os.Getenv("GOPDF_SINI32") != ""
 // GOPDF_SINREASOCIAR=1 desactiva la reasociación de sumas en float32.
 var jitSinReasociar = os.Getenv("GOPDF_SINREASOCIAR") != ""
 
+// jitSinPerezoso: sin restos perezosos (para comparar).
+var jitSinPerezoso = os.Getenv("GOPDF_SINPEREZOSO") != ""
+
 type tramoJIT struct {
 	codigo     uintptr
 	mem        []byte
@@ -60,6 +63,8 @@ type tramoJIT struct {
 	scratch    int       // float64 de memoria de trabajo por llamada
 	porLlamada int       // carriles por llamada (para no retener mucho al recolector)
 	carriles   int       // múltiplo al que se redondea el número de carriles
+	corregir   []int     // casillas de salida con restos perezosos: v >= kPer se corrige a v - kPer
+	kPer       float64
 }
 
 // contextoJIT es lo que recibe el código generado en R0 (ver el prólogo en generar).
@@ -80,13 +85,32 @@ func prepararJIT(f *funcionPS) {
 	for k := range rg {
 		rg[k] = rangoDe(f.dom[2*k], f.dom[2*k+1], false)
 	}
-	for i := range f.tramos {
+	for i := 0; i < len(f.tramos); i++ {
 		t := &f.tramos[i]
 		if len(rg) != t.periodo[0].nIn {
 			rg = make([]rango, t.periodo[0].nIn)
 		}
-		dentro, fuera := t.rangosTramo(rg)
-		t.jit = compilarTramoJIT(t, dentro)
+		dentro, fuera := t.rangosTramo(rg, nil)
+		if !jitSinPerezoso && t.planPerezoso(rg, fuera) == nil {
+			// Si el periodo girado acaba en un punto donde el estado se puede corregir, se parte el
+			// tramo en tres: el principio del periodo, el bucle girado y el final.
+			if partes := t.girarPerezoso(rg); partes != nil {
+				f.tramos = append(f.tramos[:i], append(partes, f.tramos[i+1:]...)...)
+				t = &f.tramos[i]
+				dentro, fuera = t.rangosTramo(rg, nil)
+			}
+		}
+		t.jit = nil
+		if !jitSinPerezoso {
+			if pp := t.planPerezoso(rg, fuera); pp != nil {
+				dP, _ := t.rangosTramo(rg, pp)
+				t.jit = compilarTramoJIT(t, dP, pp)
+			}
+		}
+		if t.jit == nil {
+			t.jit = compilarTramoJIT(t, dentro, nil)
+		}
+		// Al salir, el estado ya está corregido: los rangos exactos.
 		rg = fuera
 	}
 }
@@ -101,6 +125,7 @@ type ranuraJ struct {
 type traductor struct {
 	cj      *constructorJIT
 	t       *tramoPS
+	pp      *planPerezoso
 	np      int
 	ranuras []ranuraJ
 	idx     map[ranuraJ]int
@@ -217,8 +242,9 @@ func (tr *traductor) plantilla(p *plantillaPS, ent []valorJ, j int) []valorJ {
 		return true
 	}
 	ent64 := func(o int32) int32 { return cj.op1(vFCVTZS, f(o)) }
-	for _, in := range p.instr {
+	for idx, in := range p.instr {
 		r := valorJ{f: -1, m: -1}
+		perezoso := tr.pp != nil && tr.pp.perez[j][idx]
 		// Rango del resultado, con los rangos de los operandos (antes de que opnd reutilice prm).
 		var rb, rc rango
 		ra := opnd(in.a).rg
@@ -229,6 +255,9 @@ func (tr *traductor) plantilla(p *plantillaPS, ent []valorJ, j int) []valorJ {
 			rb, rc = opnd(in.b).rg, opnd(in.c).rg
 		}
 		rgRes := rangoInstr(in.op, ra, rb, rc)
+		if perezoso {
+			rgRes = rangoDe(0, 2*tr.pp.k-1, true)
+		}
 		if (in.op == psNot || in.op == psAnd || in.op == psOr || in.op == psXor) && in.tp != tpBool {
 			rgRes = rangoTodo
 		}
@@ -266,7 +295,18 @@ func (tr *traductor) plantilla(p *plantillaPS, ent []valorJ, j int) []valorJ {
 			}
 			r.f = q
 		case psMod:
-			if k, ok := conocido(in.b); ok && in.a >= 0 && R[in.a].rg.ok && R[in.a].rg.ent && R[in.a].rg.lo >= 0 &&
+			if perezoso {
+				k, ok := conocido(in.b)
+				if a := R[in.a].rg; !cj.i32 || !ok || k != tr.pp.k || !a.ok || !a.ent || a.lo < 0 || a.hi >= 1<<31 {
+					tr.fallo = true
+					return nil
+				}
+				if R[in.a].rg.hi < k {
+					r.f = f(in.a)
+				} else {
+					r.f = cj.restoPerezosoI32(f(in.a), k)
+				}
+			} else if k, ok := conocido(in.b); ok && in.a >= 0 && R[in.a].rg.ok && R[in.a].rg.ent && R[in.a].rg.lo >= 0 &&
 				R[in.a].rg.hi < 1<<52 && k >= 1 && k == math.Trunc(k) && k < 1<<52 &&
 				(cj.i32 && R[in.a].rg.hi < 1<<31 && k < 1<<31 ||
 					!cj.i32 && (!cj.f32 || R[in.a].rg.hi < 1<<24 && R[in.a].rg.hi/k < 1<<22 && k < 1<<24)) {
@@ -377,7 +417,7 @@ func cabeF32(r rango) bool {
 
 // ---------------------------------------------------------------- compilación de un tramo
 
-func compilarTramoJIT(t *tramoPS, rg []rango) *tramoJIT {
+func compilarTramoJIT(t *tramoPS, rg []rango, pp *planPerezoso) *tramoJIT {
 	D := t.periodo[0].nIn
 	ult := t.periodo[len(t.periodo)-1]
 	Dsal := len(ult.salidas)
@@ -396,12 +436,16 @@ func compilarTramoJIT(t *tramoPS, rg []rango) *tramoJIT {
 		f32 = f32 && cabeF32(r)
 	}
 	i32 := f32 && !jitSinI32
+	// Los restos perezosos solo existen en enteros de 32 bits y en el bucle sin ciclos.
+	if pp != nil && (!i32 || modo != modoBucle) {
+		return nil
+	}
 	var tr *traductor
 	var cj *constructorJIT
 	var cur []valorJ
 	var entradas []int32
 	for intento := 0; ; intento++ {
-		tr = &traductor{t: t, np: len(t.periodo), idx: map[ranuraJ]int{}}
+		tr = &traductor{t: t, pp: pp, np: len(t.periodo), idx: map[ranuraJ]int{}}
 		cj = &constructorJIT{consts: map[uint64]int32{}, params: map[int]int32{}, f32: f32, i32: i32, rgv: map[int32]rango{}}
 		tr.cj = cj
 		cur = make([]valorJ, D)
@@ -447,6 +491,9 @@ func compilarTramoJIT(t *tramoPS, rg []rango) *tramoJIT {
 		}
 		if !tr.fallo {
 			break
+		}
+		if pp != nil {
+			return nil
 		}
 		if i32 {
 			i32 = false
@@ -610,6 +657,9 @@ func compilarTramoJIT(t *tramoPS, rg []rango) *tramoJIT {
 		println("jit: izadas", nIzarElegido, "de", len(orden))
 	}
 	j := &tramoJIT{U: g.U, nEnt: D, nSal: Dsal, reps: t.reps, params: params, scratch: g.tamScratch()}
+	if pp != nil {
+		j.corregir, j.kPer = pp.corregir, pp.k
+	}
 	if err := j.cargar(g.a.c); err != nil {
 		return nil
 	}
@@ -630,7 +680,7 @@ func compilarTramoJIT(t *tramoPS, rg []rango) *tramoJIT {
 		j.carriles = 2 // cada copia carga los carriles de dos en dos
 	}
 	if os.Getenv("GOPDF_VERPS") != "" {
-		println("jit: tramo reps", t.reps, "modo", modo, "f32", f32, "i32", i32, "U", g.U, "mem", g.mem, "seq", g.seq, "microops", len(cj.ops), "instr", len(g.a.c), "ranuras", nr)
+		println("jit: tramo reps", t.reps, "perezoso", pp != nil, "modo", modo, "f32", f32, "i32", i32, "U", g.U, "mem", g.mem, "seq", g.seq, "microops", len(cj.ops), "instr", len(g.a.c), "ranuras", nr)
 	}
 	return j
 }
@@ -707,6 +757,14 @@ func (j *tramoJIT) ejecutar(l *lotePS, n int) bool {
 			l.soltar(b)
 		}
 		return false
+	}
+	for _, k := range j.corregir {
+		b := outs[k][:n]
+		for i, v := range b {
+			if v >= j.kPer {
+				b[i] = v - j.kPer
+			}
+		}
 	}
 	for _, b := range l.S {
 		l.soltar(b)

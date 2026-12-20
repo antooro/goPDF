@@ -125,7 +125,8 @@ func rangoInstr(op psOp, a, b, c rango) rango {
 }
 
 // rangosPlantilla propaga los rangos de las entradas por una plantilla. prm(q) da el rango del parámetro q.
-func rangosPlantilla(p *plantillaPS, ent []rango, prm func(q int) rango) []rango {
+// perez, si no es nil, marca los restos perezosos (ver planPerezoso): su resultado queda en [0, 2k).
+func rangosPlantilla(p *plantillaPS, ent []rango, prm func(q int) rango, perez []bool, k float64) []rango {
 	R := make([]rango, p.nReg)
 	copy(R, ent)
 	op := func(o int32) rango {
@@ -134,7 +135,11 @@ func rangosPlantilla(p *plantillaPS, ent []rango, prm func(q int) rango) []rango
 		}
 		return prm(int(-o - 1))
 	}
-	for _, in := range p.instr {
+	for i, in := range p.instr {
+		if perez != nil && perez[i] {
+			R[in.d] = rangoDe(0, 2*k-1, true)
+			continue
+		}
 		var b, c rango
 		a := op(in.a)
 		switch in.op {
@@ -183,8 +188,9 @@ func (t *tramoPS) rangoParametro(j, q int) rango {
 }
 
 // rangosTramo devuelve los rangos del estado al empezar cada repetición del periodo (un punto fijo si
-// el tramo se repite) y los del estado al acabar el tramo.
-func (t *tramoPS) rangosTramo(ent []rango) (dentro, fuera []rango) {
+// el tramo se repite) y los del estado al acabar el tramo. Con pp, los de la representación con restos
+// perezosos (antes de la corrección final).
+func (t *tramoPS) rangosTramo(ent []rango, pp *planPerezoso) (dentro, fuera []rango) {
 	cache := make([]map[int]rango, len(t.periodo))
 	aplicar := func(S []rango) []rango {
 		for j, p := range t.periodo {
@@ -195,6 +201,11 @@ func (t *tramoPS) rangosTramo(ent []rango) (dentro, fuera []rango) {
 				cache[j] = map[int]rango{}
 			}
 			c := cache[j]
+			var perez []bool
+			var k float64
+			if pp != nil {
+				perez, k = pp.perez[j], pp.k
+			}
 			S = rangosPlantilla(p, S, func(q int) rango {
 				r, ok := c[q]
 				if !ok {
@@ -202,7 +213,7 @@ func (t *tramoPS) rangosTramo(ent []rango) (dentro, fuera []rango) {
 					c[q] = r
 				}
 				return r
-			})
+			}, perez, k)
 		}
 		return S
 	}
