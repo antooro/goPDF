@@ -1,0 +1,586 @@
+package render
+
+import (
+	"math"
+	"math/bits"
+	"os"
+	"runtime"
+	"sync"
+	"sync/atomic"
+)
+
+// Lienzo es un trozo de dispositivo con color RGBA premultiplicado en float32.
+type Lienzo struct {
+	R IRect
+	P []float32
+	q *colaFranjas // pintura pendiente (ver cola.go)
+	// Cola que se está pintando en otro hilo (ver vaciarColaAsinc) y la que quedó libre de la vez anterior.
+	vuelo  chan struct{}
+	qVuelo []*colaFranjas
+	// Colas adoptadas (ver adoptarCola) que esperan a pintarse, antes que q.
+	qLista     []*colaFranjas
+	panicVuelo any
+	// grab: lienzo que no pinta sino que graba lo que se le pinta, en orden, para repetirlo después en
+	// otro (ver interpar.go). retenido: lo usa una grabación, no se libera.
+	grab     *grabacion
+	retenido bool
+}
+
+func NuevoLienzo(r IRect) *Lienzo {
+	return &Lienzo{R: r, P: tomarPix(4 * r.W() * r.H())}
+}
+
+// Píxeles reutilizables. Los lienzos de paso (grupos de transparencia, copias remuestreadas, máscaras)
+// se devuelven con Liberar en cuanto se han compuesto: así el siguiente reutiliza memoria ya tocada en
+// vez de pedir páginas nuevas al sistema (un fallo de página cada 16 KB), que en una página con cientos
+// de grupos cuesta tanto como dibujarlos.
+var poolPix struct {
+	mu    sync.Mutex
+	libre [48][][]float32 // por clase k: capacidad 2^k
+	total int             // float32 guardados
+}
+
+const (
+	minPoolPix = 1 << 12  // los más pequeños, al recolector
+	maxPoolPix = 64 << 20 // float32 guardados como mucho (256 MB)
+)
+
+func tomarPix(n int) []float32 {
+	if n < minPoolPix {
+		return make([]float32, n)
+	}
+	k := bits.Len(uint(n - 1))
+	poolPix.mu.Lock()
+	if l := poolPix.libre[k]; len(l) > 0 {
+		b := l[len(l)-1]
+		poolPix.libre[k] = l[:len(l)-1]
+		poolPix.total -= cap(b)
+		poolPix.mu.Unlock()
+		b = b[:n]
+		clear(b)
+		return b
+	}
+	poolPix.mu.Unlock()
+	if tiempos {
+		fallosPool.Add(1)
+		bytesPool.Add(int64(4 * n))
+	}
+	return make([]float32, n, 1<<k)
+}
+
+var fallosPool, bytesPool atomic.Int64
+
+// Liberar devuelve los píxeles del lienzo para reutilizarlos. El lienzo no se puede usar después, ni
+// ninguna vista que comparta sus píxeles.
+func (c *Lienzo) Liberar() {
+	if c.retenido {
+		return
+	}
+	c.esperarVuelo()
+	b := c.P
+	c.P = nil
+	n := cap(b)
+	if n < minPoolPix || n&(n-1) != 0 {
+		return
+	}
+	k := bits.Len(uint(n - 1))
+	poolPix.mu.Lock()
+	if poolPix.total+n <= maxPoolPix {
+		poolPix.libre[k] = append(poolPix.libre[k], b[:0])
+		poolPix.total += n
+	}
+	poolPix.mu.Unlock()
+}
+
+// Llenar pinta todo el lienzo de un color opaco.
+func (c *Lienzo) Llenar(r, g, b float32) {
+	for i := 0; i < len(c.P); i += 4 {
+		c.P[i], c.P[i+1], c.P[i+2], c.P[i+3] = r, g, b, 1
+	}
+}
+
+// Fusion es un modo de fusión de PDF.
+type Fusion uint8
+
+const (
+	FNormal Fusion = iota
+	FMultiply
+	FScreen
+	FOverlay
+	FDarken
+	FLighten
+	FColorDodge
+	FColorBurn
+	FHardLight
+	FSoftLight
+	FDifference
+	FExclusion
+	FHue
+	FSaturation
+	FColor
+	FLuminosity
+)
+
+var nombresFusion = map[string]Fusion{
+	"Normal": FNormal, "Compatible": FNormal, "Multiply": FMultiply, "Screen": FScreen, "Overlay": FOverlay,
+	"Darken": FDarken, "Lighten": FLighten, "ColorDodge": FColorDodge, "ColorBurn": FColorBurn,
+	"HardLight": FHardLight, "SoftLight": FSoftLight, "Difference": FDifference, "Exclusion": FExclusion,
+	"Hue": FHue, "Saturation": FSaturation, "Color": FColor, "Luminosity": FLuminosity,
+}
+
+// Fuente da el color de cada píxel de una fila: RGBA no premultiplicado (a es la opacidad propia de la
+// fuente, p. ej. el alfa de una imagen). out tiene 4*(x1-x0) valores.
+type Fuente interface {
+	Fila(y, x0, x1 int, out []float32)
+}
+
+// Solida es un color plano.
+type Solida struct{ R, G, B float32 }
+
+func (s Solida) Fila(y, x0, x1 int, out []float32) {
+	for i := 0; i < len(out); i += 4 {
+		out[i], out[i+1], out[i+2], out[i+3] = s.R, s.G, s.B, 1
+	}
+}
+
+// Pintura: qué se compone sobre el lienzo.
+type Pintura struct {
+	Fuente  Fuente
+	Alfa    float32
+	Modo    Fusion
+	Mascara *Cobertura // máscara suave en coordenadas de dispositivo (nil: ninguna)
+}
+
+// Componer pinta la fuente donde dice la cobertura (nil = todo lim).
+func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
+	if c.grab != nil {
+		cov.retener()
+		p.Mascara.retener()
+		c.directo(func(d *Lienzo) { d.Componer(cov, lim, p) })
+		return
+	}
+	c.vaciarCola()
+	r := c.R.Interseca(lim)
+	if cov != nil {
+		r = r.Interseca(cov.R)
+	}
+	if p.Mascara != nil {
+		r = r.Interseca(p.Mascara.R)
+	}
+	if r.Vacio() || p.Alfa <= 0 {
+		return
+	}
+	solida, esSolida := p.Fuente.(Solida)
+	ff, esFilas := p.Fuente.(FuenteFilas)
+	esFilas = esFilas && !sinFilas
+	filas := func(ya, yb int) {
+		var src, bloque []float32
+		if !esSolida {
+			src = make([]float32, 4*r.W())
+			if esFilas {
+				bloque = make([]float32, 4*r.W()*(yb-ya))
+				ff.Filas(ya, yb, r.X0, r.X1, bloque)
+			}
+		}
+		for y := ya; y < yb; y++ {
+			// Columnas de esta fila: las de r, o solo las que la cobertura puede tener distintas de cero.
+			x0, x1 := r.X0, r.X1
+			if cov != nil && cov.Fil != nil {
+				f := 2 * (y - cov.R.Y0)
+				if cov.Fil[f] > cov.Fil[f+1] {
+					continue
+				}
+				x0 = max(x0, cov.R.X0+int(cov.Fil[f]))
+				x1 = min(x1, cov.R.X0+int(cov.Fil[f+1])+1)
+				if x0 >= x1 {
+					continue
+				}
+			}
+			dst := c.P[4*((y-c.R.Y0)*c.R.W()+(x0-c.R.X0)):]
+			var cv []float32
+			if cov != nil {
+				cv = cov.A[(y-cov.R.Y0)*cov.R.W()+(x0-cov.R.X0):]
+			}
+			var mk []float32
+			if p.Mascara != nil {
+				m := p.Mascara
+				mk = m.A[(y-m.R.Y0)*m.R.W()+(x0-m.R.X0):]
+			}
+			if bloque != nil {
+				o := 4 * ((y-ya)*r.W() + (x0 - r.X0))
+				src = bloque[o : o+4*(x1-x0)]
+			} else if !esSolida {
+				p.Fuente.Fila(y, x0, x1, src[:4*(x1-x0)])
+			}
+			w := x1 - x0
+			if esSolida && p.Modo == FNormal && cv != nil && mk == nil {
+				componerSolidaCob(dst[:4*w], cv[:w], solida, p.Alfa)
+				continue
+			}
+			if esSolida && p.Modo == FNormal {
+				sr, sg, sb := solida.R, solida.G, solida.B
+				for x := 0; x < w; x++ {
+					a := p.Alfa
+					if cv != nil {
+						a *= cv[x]
+					}
+					if mk != nil {
+						a *= mk[x]
+					}
+					if a <= 0 {
+						continue
+					}
+					d := dst[4*x : 4*x+4 : 4*x+4]
+					if a >= 1 {
+						d[0], d[1], d[2], d[3] = sr, sg, sb, 1
+						continue
+					}
+					k := 1 - a
+					d[0] = d[0]*k + sr*a
+					d[1] = d[1]*k + sg*a
+					d[2] = d[2]*k + sb*a
+					d[3] = d[3]*k + a
+				}
+				continue
+			}
+			if !esSolida && p.Modo == FNormal && mk == nil {
+				componerFilaNormal(dst[:4*w], src[:4*w], cv, p.Alfa)
+				continue
+			}
+			for x := 0; x < w; x++ {
+				a := p.Alfa
+				if cv != nil {
+					a *= cv[x]
+				}
+				if mk != nil {
+					a *= mk[x]
+				}
+				var cs [3]float32
+				if esSolida {
+					cs = [3]float32{solida.R, solida.G, solida.B}
+				} else {
+					s := src[4*x : 4*x+4]
+					a *= s[3]
+					cs = [3]float32{s[0], s[1], s[2]}
+				}
+				if a <= 0 {
+					continue
+				}
+				d := dst[4*x : 4*x+4 : 4*x+4]
+				mezclar(d, cs, a, p.Modo)
+			}
+		}
+	}
+	trabajo := r.W() * r.H()
+	if cov != nil && cov.Fil != nil {
+		trabajo = min(trabajo, cov.Util())
+	}
+	if tiempos {
+		cuentaComponer.Add(1)
+		pixComponer.Add(int64(trabajo))
+	}
+	paralelo(r.Y0, r.Y1, trabajo, filas)
+}
+
+// paralelo reparte filas [ya, yb) entre goroutines si el trabajo lo merece. Los trozos son pequeños y
+// se reparten a demanda: las filas caras no dejan a los demás hilos esperando.
+func paralelo(ya, yb, trabajo int, f func(a, b int)) {
+	n := runtime.NumCPU()
+	h := yb - ya
+	if trabajo < umbralParalelo || h < 2 || n == 1 {
+		f(ya, yb)
+		return
+	}
+	// Tantos hilos como trozos de umbralParalelo píxeles (despertar un hilo cuesta: con trabajos pequeños
+	// y diez hilos siempre, el planificador se lleva más tiempo que el dibujo). El que llama también trabaja.
+	n = min(n, h, max(2, trabajo/umbralParalelo))
+	paso := max(1, h/(n*16))
+	var sig atomic.Int64
+	sig.Store(int64(ya))
+	trabajar := func() {
+		for {
+			a := int(sig.Add(int64(paso))) - paso
+			if a >= yb {
+				return
+			}
+			f(a, min(a+paso, yb))
+		}
+	}
+	var wg sync.WaitGroup
+	for g := 1; g < n; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			trabajar()
+		}()
+	}
+	trabajar()
+	wg.Wait()
+}
+
+// mezclar compone el color cs con opacidad as sobre el píxel premultiplicado d.
+func mezclar(d []float32, cs [3]float32, as float32, modo Fusion) {
+	ab := d[3]
+	if modo == FNormal || ab <= 0 {
+		k := 1 - as
+		d[0] = d[0]*k + cs[0]*as
+		d[1] = d[1]*k + cs[1]*as
+		d[2] = d[2]*k + cs[2]*as
+		d[3] = ab*k + as
+		return
+	}
+	inv := 1 / ab
+	cb := [3]float32{d[0] * inv, d[1] * inv, d[2] * inv}
+	bl := fundir(cb, cs, modo)
+	k := 1 - as
+	for i := 0; i < 3; i++ {
+		d[i] = k*d[i] + as*(1-ab)*cs[i] + as*ab*bl[i]
+	}
+	d[3] = ab + as - ab*as
+}
+
+func fundir(cb, cs [3]float32, modo Fusion) [3]float32 {
+	var r [3]float32
+	if modo >= FHue {
+		switch modo {
+		case FHue:
+			return setLum(setSat(cs, sat(cb)), lum(cb))
+		case FSaturation:
+			return setLum(setSat(cb, sat(cs)), lum(cb))
+		case FColor:
+			return setLum(cs, lum(cb))
+		case FLuminosity:
+			return setLum(cb, lum(cs))
+		}
+	}
+	for i := 0; i < 3; i++ {
+		b, s := cb[i], cs[i]
+		var v float32
+		switch modo {
+		case FMultiply:
+			v = b * s
+		case FScreen:
+			v = b + s - b*s
+		case FOverlay:
+			v = hardLight(s, b)
+		case FDarken:
+			v = min(b, s)
+		case FLighten:
+			v = max(b, s)
+		case FColorDodge:
+			if b == 0 {
+				v = 0
+			} else if s >= 1 {
+				v = 1
+			} else {
+				v = min(1, b/(1-s))
+			}
+		case FColorBurn:
+			if b >= 1 {
+				v = 1
+			} else if s <= 0 {
+				v = 0
+			} else {
+				v = 1 - min(1, (1-b)/s)
+			}
+		case FHardLight:
+			v = hardLight(b, s)
+		case FSoftLight:
+			if s <= 0.5 {
+				v = b - (1-2*s)*b*(1-b)
+			} else {
+				var dd float32
+				if b <= 0.25 {
+					dd = ((16*b-12)*b + 4) * b
+				} else {
+					dd = float32(math.Sqrt(float64(b)))
+				}
+				v = b + (2*s-1)*(dd-b)
+			}
+		case FDifference:
+			v = b - s
+			if v < 0 {
+				v = -v
+			}
+		case FExclusion:
+			v = b + s - 2*b*s
+		default:
+			v = s
+		}
+		r[i] = v
+	}
+	return r
+}
+
+func hardLight(b, s float32) float32 {
+	if s <= 0.5 {
+		return b * 2 * s
+	}
+	t := 2*s - 1
+	return b + t - b*t
+}
+
+func lum(c [3]float32) float32 { return 0.3*c[0] + 0.59*c[1] + 0.11*c[2] }
+
+func clipColor(c [3]float32) [3]float32 {
+	l := lum(c)
+	n := min(c[0], c[1], c[2])
+	x := max(c[0], c[1], c[2])
+	if n < 0 && l-n != 0 {
+		for i := range c {
+			c[i] = l + (c[i]-l)*l/(l-n)
+		}
+	}
+	if x > 1 && x-l != 0 {
+		for i := range c {
+			c[i] = l + (c[i]-l)*(1-l)/(x-l)
+		}
+	}
+	return c
+}
+
+func setLum(c [3]float32, l float32) [3]float32 {
+	d := l - lum(c)
+	return clipColor([3]float32{c[0] + d, c[1] + d, c[2] + d})
+}
+
+func sat(c [3]float32) float32 { return max(c[0], c[1], c[2]) - min(c[0], c[1], c[2]) }
+
+func setSat(c [3]float32, s float32) [3]float32 {
+	// Índices de máximo, medio y mínimo.
+	i0, i1, i2 := 0, 1, 2
+	if c[i0] > c[i1] {
+		i0, i1 = i1, i0
+	}
+	if c[i1] > c[i2] {
+		i1, i2 = i2, i1
+	}
+	if c[i0] > c[i1] {
+		i0, i1 = i1, i0
+	}
+	var r [3]float32
+	if c[i2] > c[i0] {
+		r[i1] = (c[i1] - c[i0]) * s / (c[i2] - c[i0])
+		r[i2] = s
+	}
+	r[i0] = 0
+	return r
+}
+
+// ComponerLienzo compone un grupo (lienzo premultiplicado) sobre c.
+func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *Cobertura, lim IRect) {
+	if c.grab != nil {
+		g.vaciarCola()
+		g.retenido = true
+		mascara.retener()
+		c.directo(func(d *Lienzo) { d.ComponerLienzo(g, alfa, modo, mascara, lim) })
+		return
+	}
+	c.vaciarCola()
+	g.vaciarCola()
+	r := c.R.Interseca(g.R).Interseca(lim)
+	if mascara != nil {
+		r = r.Interseca(mascara.R)
+	}
+	if r.Vacio() {
+		return
+	}
+	if tiempos {
+		cuentaLienzo.Add(1)
+		pixLienzo.Add(int64(r.W() * r.H()))
+	}
+	paralelo(r.Y0, r.Y1, r.W()*r.H(), func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			dst := c.P[4*((y-c.R.Y0)*c.R.W()+(r.X0-c.R.X0)):]
+			src := g.P[4*((y-g.R.Y0)*g.R.W()+(r.X0-g.R.X0)):]
+			var mk []float32
+			if mascara != nil {
+				mk = mascara.A[(y-mascara.R.Y0)*mascara.R.W()+(r.X0-mascara.R.X0):]
+			}
+			for x := 0; x < r.W(); x++ {
+				s := src[4*x : 4*x+4 : 4*x+4]
+				ag := s[3]
+				if ag <= 0 {
+					continue
+				}
+				a := ag * alfa
+				if mk != nil {
+					a *= mk[x]
+				}
+				if a <= 0 {
+					continue
+				}
+				d := dst[4*x : 4*x+4 : 4*x+4]
+				if modo == FNormal {
+					// Premultiplicado: d = s*k + d*(1-a), con k = a/ag.
+					k := a / ag
+					q := 1 - a
+					d[0] = d[0]*q + s[0]*k
+					d[1] = d[1]*q + s[1]*k
+					d[2] = d[2]*q + s[2]*k
+					d[3] = d[3]*q + a
+					continue
+				}
+				inv := 1 / ag
+				mezclar(d, [3]float32{s[0] * inv, s[1] * inv, s[2] * inv}, a, modo)
+			}
+		}
+	})
+}
+
+var sinFilas = os.Getenv("GOPDF_SINFILAS") != ""
+
+// umbralParalelo: trabajo (en píxeles) a partir del cual paralelo reparte entre hilos.
+const umbralParalelo = 1 << 13
+
+// componerSolidaCob compone un color liso con cobertura cv y opacidad alfa sobre d (modo normal). Es el caso
+// más común (rellenos y trazos de un color): va aparte para que el bucle no tenga más comprobaciones.
+func componerSolidaCob(d []float32, cv []float32, s Solida, alfa float32) {
+	sr, sg, sb := s.R, s.G, s.B
+	d = d[:4*len(cv)]
+	for x, c := range cv {
+		a := alfa * c
+		if a <= 0 {
+			continue
+		}
+		q := d[4*x : 4*x+4 : 4*x+4]
+		if a >= 1 {
+			q[0], q[1], q[2], q[3] = sr, sg, sb, 1
+			continue
+		}
+		k := 1 - a
+		q[0] = q[0]*k + sr*a
+		q[1] = q[1]*k + sg*a
+		q[2] = q[2]*k + sb*a
+		q[3] = q[3]*k + a
+	}
+}
+
+// componerFilaNormal compone una fila de colores no premultiplicados src (alfa en src[3]) con cobertura cv
+// (o nil) y opacidad alfa sobre d, en modo normal: las mismas cuentas que mezclar, sin la llamada.
+func componerFilaNormal(d, src, cv []float32, alfa float32) {
+	n := len(src) / 4
+	d = d[:4*n]
+	if cv != nil {
+		cv = cv[:n]
+	}
+	for x := 0; x < n; x++ {
+		a := alfa
+		if cv != nil {
+			a *= cv[x]
+		}
+		s := src[4*x : 4*x+4 : 4*x+4]
+		a *= s[3]
+		if a <= 0 {
+			continue
+		}
+		q := d[4*x : 4*x+4 : 4*x+4]
+		k := 1 - a
+		q[0] = q[0]*k + s[0]*a
+		q[1] = q[1]*k + s[1]*a
+		q[2] = q[2]*k + s[2]*a
+		q[3] = q[3]*k + a
+	}
+}
+
+var cuentaComponer, pixComponer, cuentaLienzo, pixLienzo atomic.Int64

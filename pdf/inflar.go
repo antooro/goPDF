@@ -1,0 +1,1069 @@
+package pdf
+
+import (
+	"encoding/binary"
+	"errors"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"unsafe"
+)
+
+// Inflador Deflate propio, pensado para descomprimir flujos enormes en paralelo.
+//
+// El flujo comprimido se corta en trozos. En cada trozo (salvo el primero) se busca el comienzo de un
+// bloque con códigos dinámicos, validándolo con su cabecera y descomprimiendo de prueba. Cada trozo se
+// descomprime sin conocer los 32 KiB anteriores: las referencias a esa ventana desconocida se guardan como
+// marcas (valores de 256 en adelante en una salida de uint16). Cuando se conoce el final del trozo
+// anterior se sustituyen las marcas. Solo los últimos 32 KiB de cada trozo se resuelven en orden; el resto,
+// en paralelo.
+
+const ventana = 32768
+
+var errDeflate = errors.New("deflate: datos no válidos")
+
+// lectorBits lee bits de menor a mayor peso, como pide Deflate.
+type lectorBits struct {
+	b    []byte
+	pos  int    // siguiente byte por cargar
+	buf  uint64 // bits pendientes
+	nbit uint
+}
+
+func (l *lectorBits) ponerEn(bit int64) {
+	l.pos = int(bit >> 3)
+	l.buf = 0
+	l.nbit = 0
+	l.cargar()
+	sobra := uint(bit & 7)
+	l.buf >>= sobra
+	l.nbit -= sobra
+}
+
+// bitActual: posición en bits del siguiente bit sin consumir.
+func (l *lectorBits) bitActual() int64 { return int64(l.pos)*8 - int64(l.nbit) }
+
+func (l *lectorBits) cargar() {
+	if l.pos+8 <= len(l.b) {
+		v := binary.LittleEndian.Uint64(l.b[l.pos:])
+		l.buf |= v << l.nbit
+		n := (63 - l.nbit) >> 3
+		l.pos += int(n)
+		l.nbit += n * 8
+		return
+	}
+	for l.nbit <= 56 {
+		if l.pos < len(l.b) {
+			l.buf |= uint64(l.b[l.pos]) << l.nbit
+		}
+		l.pos++
+		l.nbit += 8
+	}
+}
+
+func (l *lectorBits) agotado() bool { return int64(l.pos)*8-int64(l.nbit) > int64(len(l.b))*8 }
+
+func (l *lectorBits) bits(n uint) uint32 {
+	if l.nbit < n {
+		l.cargar()
+	}
+	v := uint32(l.buf & (1<<n - 1))
+	l.buf >>= n
+	l.nbit -= n
+	return v
+}
+
+// ---------------------------------------------------------------- tablas de Huffman
+
+const (
+	bitsLit  = 11
+	bitsDist = 9
+)
+
+// Entrada de tabla: símbolo<<8 | longitud. Si la longitud es 0, es un enlace a subtabla:
+// (inicio<<8) | 0 y los bits extra en (símbolo & 0xF) — ver construir.
+type tablaH struct {
+	prim    []uint32
+	sub     []uint32
+	bitsP   uint
+	maxLong uint
+}
+
+var errCodigo = errors.New("deflate: código de Huffman no válido")
+
+// construir crea la tabla a partir de las longitudes. completo exige que el código no tenga huecos
+// (salvo el caso de un único código).
+//
+// val, si no es nil, da el valor que guarda cada símbolo (ver valLit y valDist); si es nil, el símbolo.
+func (t *tablaH) construir(long []uint8, bitsP uint, val []uint32) error {
+	var cuenta [16]int
+	maxL := uint(0)
+	for _, l := range long {
+		cuenta[l]++
+		if uint(l) > maxL {
+			maxL = uint(l)
+		}
+	}
+	cuenta[0] = 0
+	// Comprobar que no está sobresuscrito.
+	izq := 1
+	for l := 1; l <= 15; l++ {
+		izq <<= 1
+		izq -= cuenta[l]
+		if izq < 0 {
+			return errCodigo
+		}
+	}
+	// Códigos canónicos.
+	var codigo [16]uint32
+	cc := uint32(0)
+	for l := 1; l <= 15; l++ {
+		cc = (cc + uint32(cuenta[l-1])) << 1
+		codigo[l] = cc
+	}
+	t.bitsP = bitsP
+	t.maxLong = maxL
+	if cap(t.prim) < 1<<bitsP {
+		t.prim = make([]uint32, 1<<bitsP)
+	}
+	t.prim = t.prim[:1<<bitsP]
+	clear(t.prim)
+	t.sub = t.sub[:0]
+	// Primero los códigos cortos (directos en la tabla primaria).
+	type largo struct {
+		cod uint32
+		l   uint
+		sym int
+	}
+	var bufLargos [320]largo // en la pila: como mucho 288 + 32 símbolos
+	largos := bufLargos[:0]
+	for sym, l8 := range long {
+		l := uint(l8)
+		if l == 0 {
+			continue
+		}
+		cod := codigo[l]
+		codigo[l]++
+		r := invertir(cod, l)
+		v := uint32(sym)
+		if val != nil {
+			v = val[sym]
+		}
+		if l <= bitsP {
+			e := v<<8 | uint32(l)
+			for i := r; i < 1<<bitsP; i += 1 << l {
+				t.prim[i] = e
+			}
+		} else {
+			largos = append(largos, largo{r, l, int(v)})
+		}
+	}
+	if len(largos) == 0 {
+		return nil
+	}
+	// Subtablas indexadas por los bits que siguen a los bitsP primeros.
+	extra := maxL - bitsP
+	// Una subtabla por prefijo, en el orden en que aparecen los prefijos.
+	var subDe [1 << bitsLit]int32
+	var bufOrden [320]uint32
+	orden := bufOrden[:0]
+	for _, g := range largos {
+		p := g.cod & (1<<bitsP - 1)
+		if subDe[p] == 0 {
+			orden = append(orden, p)
+			subDe[p] = int32(len(orden))
+		}
+	}
+	for _, p := range orden {
+		ini := len(t.sub)
+		for i := 0; i < 1<<extra; i++ {
+			t.sub = append(t.sub, 0)
+		}
+		for _, g := range largos {
+			if g.cod&(1<<bitsP-1) != p {
+				continue
+			}
+			resto := g.cod >> bitsP
+			lr := g.l - bitsP
+			e := uint32(g.sym)<<8 | uint32(g.l)
+			for i := resto; i < 1<<extra; i += 1 << lr {
+				t.sub[ini+int(i)] = e
+			}
+		}
+		// Enlace: longitud 0, símbolo = inicio de la subtabla (desplazado), bits extra en la parte baja.
+		t.prim[p] = uint32(ini)<<12 | uint32(extra)<<8 | 0
+	}
+	return nil
+}
+
+func invertir(c uint32, l uint) uint32 {
+	var r uint32
+	for i := uint(0); i < l; i++ {
+		r = r<<1 | c&1
+		c >>= 1
+	}
+	return r
+}
+
+// decodificar lee un símbolo.
+func (l *lectorBits) simbolo(t *tablaH) (int, bool) {
+	if l.nbit < 15 {
+		l.cargar()
+	}
+	e := t.prim[l.buf&(1<<t.bitsP-1)]
+	ln := e & 0xFF
+	if ln == 0 {
+		if e == 0 {
+			return 0, false
+		}
+		extra := uint((e >> 8) & 0xF)
+		ini := e >> 12
+		idx := (l.buf >> t.bitsP) & (1<<extra - 1)
+		e = t.sub[ini+uint32(idx)]
+		ln = e & 0xFF
+		if ln == 0 {
+			return 0, false
+		}
+	}
+	if uint(ln) > l.nbit {
+		return 0, false
+	}
+	l.buf >>= ln
+	l.nbit -= uint(ln)
+	return int(e >> 8), true
+}
+
+// ---------------------------------------------------------------- bloques
+
+// valLit y valDist: lo que guarda cada símbolo en las tablas de literales/longitudes y de distancias, para
+// no buscar la base y los bits extra aparte. Literales: el byte; 256: fin de bloque; longitudes: 512 +
+// base<<4 | bits extra; 286 y 287 (no válidos): 257. Distancias: base<<4 | bits extra (nunca 0); 30 y 31
+// (no válidas): 0.
+var valLit, valDist = func() (l [288]uint32, d [32]uint32) {
+	for s := 0; s <= 256; s++ {
+		l[s] = uint32(s)
+	}
+	for s := 257; s < 286; s++ {
+		l[s] = 512 + uint32(baseLong[s-257])<<4 | uint32(extraLong[s-257])
+	}
+	l[286], l[287] = 257, 257
+	for s := 0; s < 30; s++ {
+		d[s] = baseDist[s]<<4 | uint32(extraDist[s])
+	}
+	return
+}()
+
+var (
+	baseLong  = [29]uint16{3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258}
+	extraLong = [29]uint8{0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0}
+	baseDist  = [30]uint32{1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577}
+	extraDist = [30]uint8{0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13}
+	ordenCL   = [19]uint8{16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15}
+)
+
+type inflador struct {
+	l        lectorBits
+	lit, dis tablaH
+	cl       tablaH
+	longs    [320]uint8
+	fijas    bool
+}
+
+// cabecera lee la cabecera de un bloque. Devuelve el tipo (0 almacenado, 1 fijo, 2 dinámico) y final.
+func (f *inflador) cabecera() (tipo int, final bool, err error) {
+	final = f.l.bits(1) == 1
+	tipo = int(f.l.bits(2))
+	switch tipo {
+	case 1:
+		if !f.fijas {
+			var ls [288]uint8
+			for i := range ls {
+				switch {
+				case i < 144:
+					ls[i] = 8
+				case i < 256:
+					ls[i] = 9
+				case i < 280:
+					ls[i] = 7
+				default:
+					ls[i] = 8
+				}
+			}
+			f.lit.construir(ls[:], bitsLit, valLit[:])
+			var ds [30]uint8
+			for i := range ds {
+				ds[i] = 5
+			}
+			f.dis.construir(ds[:], bitsDist, valDist[:])
+		}
+		f.fijas = true
+	case 2:
+		f.fijas = false
+		err = f.dinamica()
+	case 3:
+		err = errDeflate
+	}
+	return
+}
+
+func (f *inflador) dinamica() error {
+	hlit := int(f.l.bits(5)) + 257
+	hdist := int(f.l.bits(5)) + 1
+	hclen := int(f.l.bits(4)) + 4
+	if hlit > 286 || hdist > 30 {
+		return errDeflate
+	}
+	var lcl [19]uint8
+	for i := 0; i < hclen; i++ {
+		lcl[ordenCL[i]] = uint8(f.l.bits(3))
+	}
+	if err := f.cl.construir(lcl[:], 7, nil); err != nil {
+		return err
+	}
+	if !completo(lcl[:]) {
+		return errDeflate
+	}
+	n := hlit + hdist
+	ls := f.longs[:n]
+	for i := 0; i < n; {
+		s, ok := f.l.simbolo(&f.cl)
+		if !ok {
+			return errDeflate
+		}
+		switch {
+		case s < 16:
+			ls[i] = uint8(s)
+			i++
+		case s == 16:
+			if i == 0 {
+				return errDeflate
+			}
+			r := 3 + int(f.l.bits(2))
+			if i+r > n {
+				return errDeflate
+			}
+			for k := 0; k < r; k++ {
+				ls[i+k] = ls[i-1]
+			}
+			i += r
+		default:
+			var r int
+			if s == 17 {
+				r = 3 + int(f.l.bits(3))
+			} else {
+				r = 11 + int(f.l.bits(7))
+			}
+			if i+r > n {
+				return errDeflate
+			}
+			for k := 0; k < r; k++ {
+				ls[i+k] = 0
+			}
+			i += r
+		}
+	}
+	if ls[256] == 0 {
+		return errDeflate
+	}
+	if !completo(ls[:hlit]) || !completoODist(ls[hlit:n]) {
+		return errDeflate
+	}
+	if err := f.lit.construir(ls[:hlit], bitsLit, valLit[:hlit]); err != nil {
+		return err
+	}
+	if err := f.dis.construir(ls[hlit:], bitsDist, valDist[:len(ls)-hlit]); err != nil {
+		return err
+	}
+	return nil
+}
+
+// completo: el código de longitudes no tiene huecos (o tiene un solo símbolo).
+func completo(long []uint8) bool {
+	suma := 0
+	n := 0
+	for _, l := range long {
+		if l > 0 {
+			suma += 1 << (15 - l)
+			n++
+		}
+	}
+	return suma == 1<<15 || n == 1
+}
+
+// bloque descomprime el contenido de un bloque (ya leída la cabecera) añadiendo a out. inicio es la
+// posición de out que corresponde al principio del trozo: las referencias anteriores son marcas.
+func bloque[T uint16 | byte](f *inflador, tipo int, out []T, inicio int, sinVentana bool) ([]T, error) {
+	l := &f.l
+	if tipo == 0 {
+		// Almacenado: alinear a byte.
+		l.bits(l.nbit & 7)
+		n := int(l.bits(16))
+		nn := int(l.bits(16))
+		if n != ^nn&0xFFFF {
+			return out, errDeflate
+		}
+		for i := 0; i < n; i++ {
+			out = append(out, T(l.bits(8)))
+		}
+		if l.agotado() {
+			return out, errDeflate
+		}
+		return out, nil
+	}
+	return huffman(f, out, sinVentana)
+}
+
+// huffman descomprime un bloque con códigos de Huffman. Todo el estado del lector va en variables locales
+// y las tablas primarias como arrays de tamaño fijo, para que no haya comprobaciones de límites.
+func huffman[T uint16 | byte](f *inflador, out []T, sinVentana bool) ([]T, error) {
+	l := &f.l
+	lp := (*[1 << bitsLit]uint32)(f.lit.prim)
+	dp := (*[1 << bitsDist]uint32)(f.dis.prim)
+	ls, dsub := f.lit.sub, f.dis.sub
+	b := l.b
+	buf, nbit, pos := l.buf, l.nbit, l.pos
+	o := len(out)
+	out = out[:cap(out)]
+	guardar := func() {
+		l.buf, l.nbit, l.pos = buf, nbit, pos
+	}
+	cargar := func() {
+		if pos+8 <= len(b) {
+			buf |= binary.LittleEndian.Uint64(b[pos:]) << nbit
+			pos += int((63 - nbit) >> 3)
+			nbit |= 56
+			return
+		}
+		l.buf, l.nbit, l.pos = buf, nbit, pos
+		l.cargar()
+		buf, nbit, pos = l.buf, l.nbit, l.pos
+	}
+	for {
+		if o+300 > len(out) {
+			out = crecer(out[:o], 300)
+			out = out[:cap(out)]
+		}
+		// Recarga sin mirar cuántos bits quedan (la fórmula vale para cualquier nbit < 64): después hay al
+		// menos 56, bastantes para un símbolo de longitud y uno de distancia con sus bits extra (48).
+		if pos+8 <= len(b) {
+			buf |= binary.LittleEndian.Uint64(b[pos:]) << nbit
+			pos += int((63 - nbit) >> 3)
+			nbit |= 56
+		} else if nbit < 48 {
+			cargar()
+			if pos > len(b)+16 {
+				// Datos agotados sin fin de bloque (flujo truncado): no seguir leyendo ceros.
+				guardar()
+				return out[:o], errDeflate
+			}
+		}
+		e := lp[buf&(1<<bitsLit-1)]
+		ln := e & 0xFF
+		if ln == 0 {
+			if e == 0 {
+				guardar()
+				return out[:o], errDeflate
+			}
+			extra := uint((e >> 8) & 0xF)
+			idx := int(e>>12) + int((buf>>bitsLit)&(1<<extra-1))
+			if idx >= len(ls) {
+				guardar()
+				return out[:o], errDeflate
+			}
+			e = ls[idx]
+			ln = e & 0xFF
+			if ln == 0 {
+				guardar()
+				return out[:o], errDeflate
+			}
+		}
+		buf >>= ln
+		nbit -= uint(ln)
+		sym := int(e >> 8)
+		if sym < 256 {
+			out[o] = T(sym)
+			o++
+			// Un segundo literal sin recargar, si hay bits de sobra.
+			if nbit >= 15 {
+				e = lp[buf&(1<<bitsLit-1)]
+				if ln = e & 0xFF; ln != 0 && e>>8 < 256 {
+					buf >>= ln
+					nbit -= uint(ln)
+					out[o] = T(e >> 8)
+					o++
+				}
+			}
+			continue
+		}
+		if sym == 256 {
+			guardar()
+			if l.agotado() {
+				return out[:o], errDeflate
+			}
+			return out[:o], nil
+		}
+		if sym < 512 {
+			guardar()
+			return out[:o], errDeflate
+		}
+		sym -= 512
+		// Sin salto aunque no haya bits extra (máscara 0, desplazamiento 0).
+		x := uint(sym & 15)
+		n := sym>>4 + int(buf&(1<<x-1))
+		buf >>= x
+		nbit -= x
+		if nbit < 30 {
+			cargar()
+		}
+		e = dp[buf&(1<<bitsDist-1)]
+		ln = e & 0xFF
+		if ln == 0 {
+			if e == 0 {
+				guardar()
+				return out[:o], errDeflate
+			}
+			extra := uint((e >> 8) & 0xF)
+			idx := int(e>>12) + int((buf>>bitsDist)&(1<<extra-1))
+			if idx >= len(dsub) {
+				guardar()
+				return out[:o], errDeflate
+			}
+			e = dsub[idx]
+			ln = e & 0xFF
+			if ln == 0 {
+				guardar()
+				return out[:o], errDeflate
+			}
+		}
+		buf >>= ln
+		nbit -= uint(ln)
+		ds := int(e >> 8)
+		if ds == 0 {
+			guardar()
+			return out[:o], errDeflate
+		}
+		x = uint(ds & 15)
+		if nbit < x {
+			cargar()
+		}
+		dist := ds>>4 + int(buf&(1<<x-1))
+		buf >>= x
+		nbit -= x
+		desde := o - dist
+		if desde >= 0 && unsafe.Sizeof(out[0]) == 1 && (dist >= 8 || dist == 1) {
+			// Bytes: copia de 8 en 8. Puede escribir hasta 7 bytes de más tras o+n, que caben en el margen
+			// de 300 y se sobrescriben después.
+			base := unsafe.Pointer(unsafe.SliceData(out))
+			if dist == 1 {
+				v := uint64(out[desde]) * 0x0101010101010101
+				for k := 0; k < n; k += 8 {
+					*(*uint64)(unsafe.Add(base, o+k)) = v
+				}
+			} else if dist >= 16 {
+				// De 16 en 16; la primera vuelta sin preguntar (las coincidencias suelen ser cortas).
+				a := *(*[2]uint64)(unsafe.Add(base, desde))
+				*(*[2]uint64)(unsafe.Add(base, o)) = a
+				for k := 16; k < n; k += 16 {
+					a := *(*[2]uint64)(unsafe.Add(base, desde+k))
+					*(*[2]uint64)(unsafe.Add(base, o+k)) = a
+				}
+			} else {
+				for k := 0; k < n; k += 8 {
+					*(*uint64)(unsafe.Add(base, o+k)) = *(*uint64)(unsafe.Add(base, desde+k))
+				}
+			}
+			o += n
+			continue
+		}
+		if desde >= 0 && unsafe.Sizeof(out[0]) == 2 && (dist >= 4 || dist == 1) {
+			// Con marcas (uint16): igual, de 4 en 4 elementos.
+			base := unsafe.Pointer(unsafe.SliceData(out))
+			if dist == 1 {
+				v := uint64(out[desde]) * 0x0001000100010001
+				for k := 0; k < n; k += 4 {
+					*(*uint64)(unsafe.Add(base, 2*(o+k))) = v
+				}
+			} else if dist >= 8 {
+				a := *(*[2]uint64)(unsafe.Add(base, 2*desde))
+				*(*[2]uint64)(unsafe.Add(base, 2*o)) = a
+				for k := 8; k < n; k += 8 {
+					a := *(*[2]uint64)(unsafe.Add(base, 2*(desde+k)))
+					*(*[2]uint64)(unsafe.Add(base, 2*(o+k))) = a
+				}
+			} else {
+				for k := 0; k < n; k += 4 {
+					*(*uint64)(unsafe.Add(base, 2*(o+k))) = *(*uint64)(unsafe.Add(base, 2*(desde+k)))
+				}
+			}
+			o += n
+			continue
+		}
+		if desde >= 0 {
+			if dist >= n {
+				if n <= 16 {
+					src := out[desde : desde+n : desde+n]
+					dst := out[o : o+n : o+n]
+					for k := range src {
+						dst[k] = src[k]
+					}
+				} else {
+					copy(out[o:o+n], out[desde:desde+n])
+				}
+			} else {
+				for k := 0; k < n; k++ {
+					out[o+k] = out[desde+k]
+				}
+			}
+			o += n
+			continue
+		}
+		if sinVentana || desde < -ventana {
+			guardar()
+			return out[:o], errDeflate
+		}
+		for k := 0; k < n; k++ {
+			p := desde + k
+			if p < 0 {
+				out[o+k] = T(256 + ventana + p)
+			} else {
+				out[o+k] = out[p]
+			}
+		}
+		o += n
+	}
+}
+
+func crecer[T uint16 | byte](out []T, n int) []T {
+	if len(out)+n <= cap(out) {
+		return out[:len(out)+n]
+	}
+	nuevo := make([]T, len(out)+n, 2*cap(out)+n+1024)
+	copy(nuevo, out)
+	return nuevo
+}
+
+// ---------------------------------------------------------------- búsqueda de bloques
+
+// buscarBloque busca, desde el bit desde y antes del bit hasta, el comienzo de un bloque dinámico que
+// se pueda descomprimir entero (con ventana desconocida). Devuelve -1 si no hay.
+func buscarBloque(datos []byte, desde, hasta int64) int64 {
+	e := poolInf.Get().(*estadoInf)
+	defer func() { e.f.l.b = nil; poolInf.Put(e) }()
+	f := &e.f
+	f.l = lectorBits{b: datos}
+	f.fijas = false
+	prueba := e.prueba[:0]
+	defer func() { e.prueba = prueba }()
+	for bit := desde; bit < hasta; bit++ {
+		// Filtro rápido: BTYPE = 10 (bits 1-2 tras BFINAL = 0).
+		b := datos[bit>>3]
+		v := uint32(b) >> (bit & 7)
+		if bit&7 > 5 && int(bit>>3)+1 < len(datos) {
+			v |= uint32(datos[bit>>3+1]) << (8 - bit&7)
+		}
+		if v&7 != 4 { // BFINAL=0, BTYPE=2 → bits 0,1,0 + ... : 0b100
+			continue
+		}
+		f.l.ponerEn(bit)
+		tipo, final, err := f.cabecera()
+		if err != nil || tipo != 2 || final {
+			continue
+		}
+		prueba = prueba[:0]
+		prueba, err = bloque(f, 2, prueba, 0, false)
+		if err != nil || len(prueba) < 1024 {
+			continue
+		}
+		// Segundo bloque: tiene que tener una cabecera válida también.
+		tipo2, _, err := f.cabecera()
+		if err != nil {
+			continue
+		}
+		if tipo2 != 0 {
+			if prueba, err = bloque(f, tipo2, prueba, 0, false); err != nil {
+				continue
+			}
+		}
+		return bit
+	}
+	return -1
+}
+
+// ---------------------------------------------------------------- en paralelo
+
+// estadoInf: un inflador (con sus tablas) y un búfer de prueba, reutilizados entre trozos: sin esto cada
+// trozo de un flujo de gigas reserva memoria nueva, y en macOS cada página nueva del montón cuesta una
+// llamada a madvise además del fallo de página.
+type estadoInf struct {
+	f      inflador
+	prueba []uint16
+}
+
+var poolInf = sync.Pool{New: func() any { return new(estadoInf) }}
+
+// poolTmp: búferes de bytes para resolver las marcas (pasoResolver bytes).
+var poolTmp = sync.Pool{New: func() any { b := make([]byte, pasoResolver); return &b }}
+
+const pasoResolver = 1 << 20
+
+type trozoInf struct {
+	ini, fin int64    // bits: [ini, fin) — fin es el inicio del trozo siguiente
+	out      []uint16 // salida con marcas
+	off      int64    // posición en la salida total
+	err      error
+	ultimo   bool
+}
+
+// InflarParalelo descomprime un flujo zlib (o deflate crudo) grande en paralelo. consumir recibe trozos
+// consecutivos de la salida con su posición; se llama desde varias goroutines a la vez y en cualquier
+// orden. Devuelve el tamaño total.
+func InflarParalelo(datos []byte, consumir func(off int64, b []byte)) (int64, error) {
+	return inflarParalelo(datos, nil, consumir)
+}
+
+// inflarParalelo: como InflarParalelo; si destino no es nil y devuelve n bytes para la posición off, las
+// marcas se resuelven directamente ahí (y consumir recibe ese mismo trozo), sin pasar por un búfer.
+func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumir func(off int64, b []byte)) (int64, error) {
+	ini := int64(0)
+	if len(datos) >= 2 && (uint16(datos[0])<<8|uint16(datos[1]))%31 == 0 && datos[0]&0x0F == 8 {
+		ini = 16
+	}
+	nw := runtime.NumCPU()
+	tamTrozo := int64(tamTrozoInflar) // bytes comprimidos por trozo
+	n := int((int64(len(datos)) + tamTrozo - 1) / tamTrozo)
+	if n < 2 || nw < 2 {
+		return inflarSecuencial(datos, ini, consumir)
+	}
+	// Si los datos vienen de un fichero proyectado en memoria que no está en la caché, que el sistema
+	// empiece ya a leerlo entero (en vez de una página cada vez, cuando cada hilo llega a ella).
+	precargar(datos)
+	// 1. Buscar comienzos de bloque en paralelo.
+	inicios := make([]int64, n)
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, nw)
+	for i := 1; i < n; i++ {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			a := int64(i) * tamTrozo * 8
+			b := min(a+tamTrozo*8, int64(len(datos))*8-64)
+			inicios[i] = buscarBloque(datos, a, b)
+		}(i)
+	}
+	wg.Wait()
+	inicios[0] = ini
+	var lim []int64
+	for _, v := range inicios {
+		if v >= 0 {
+			lim = append(lim, v)
+		}
+	}
+	// Cadena sin barreras: un lanzador descomprime los trozos (con marcas) en paralelo, como mucho K a la
+	// vez; el encadenador recorre los trozos en orden y calcula la ventana de cada uno a partir de la del
+	// anterior (solo hace falta resolver la cola); luego otra goroutine resuelve las marcas y entrega.
+	type tarea struct {
+		ini, fin int64
+		primero  bool
+		o        *salidaTrozo
+		final    bool
+		err      error
+		hecho    chan struct{}
+		previa   [ventana]byte
+		off      int64
+	}
+	// Uno por núcleo: más trozos en vuelo solo añaden memoria nueva (búferes de decenas de MB que el sistema
+	// tiene que preparar) sin descomprimir antes.
+	K := nw
+	libres := make(chan *salidaTrozo, K)
+	for k := 0; k < K; k++ {
+		libres <- &salidaTrozo{}
+	}
+	orden := make(chan *tarea, K)
+	var abortado atomic.Bool
+	go func() {
+		defer close(orden)
+		for i := range lim {
+			o := <-libres
+			if abortado.Load() {
+				libres <- o
+				return
+			}
+			ta := &tarea{ini: lim[i], fin: -1, primero: i == 0, o: o, hecho: make(chan struct{})}
+			if i+1 < len(lim) {
+				ta.fin = lim[i+1]
+			}
+			go func() {
+				ta.final, ta.err = descomprimirTrozo(datos, ta.ini, ta.fin, ta.primero, ta.o)
+				close(ta.hecho)
+			}()
+			orden <- ta
+		}
+	}()
+	var vent [ventana]byte
+	var tmpCola []byte
+	off := int64(0)
+	var errFinal error
+	var wgR sync.WaitGroup
+	terminado := false
+	for ta := range orden {
+		<-ta.hecho
+		if errFinal != nil || terminado {
+			libres <- ta.o
+			continue
+		}
+		if ta.err != nil {
+			errFinal = ta.err
+			abortado.Store(true)
+			libres <- ta.o
+			continue
+		}
+		ta.previa = vent
+		ta.off = off
+		off += int64(ta.o.largo())
+		cola := ta.o.post[ta.o.salto:]
+		// Nueva ventana: los últimos 32 KiB de (ventana anterior, pre resuelto, cola).
+		var nv [ventana]byte
+		pos := ventana
+		m := min(pos, len(cola))
+		copy(nv[pos-m:pos], cola[len(cola)-m:])
+		pos -= m
+		if pos > 0 && len(ta.o.pre) > 0 {
+			m = min(pos, len(ta.o.pre))
+			tmpCola = append(tmpCola[:0], make([]byte, m)...)
+			resolver(ta.o.pre[len(ta.o.pre)-m:], tmpCola, &vent)
+			copy(nv[pos-m:pos], tmpCola)
+			pos -= m
+		}
+		if pos > 0 {
+			copy(nv[:pos], vent[ventana-pos:])
+		}
+		vent = nv
+		if ta.final {
+			terminado = true
+			abortado.Store(true)
+		}
+		wgR.Add(1)
+		go func(ta *tarea) {
+			defer wgR.Done()
+			const paso = pasoResolver
+			pt := poolTmp.Get().(*[]byte)
+			defer poolTmp.Put(pt)
+			tmp := *pt
+			tab := poolTab.Get().(*tablaResolver)
+			defer poolTab.Put(tab)
+			tab.preparar(&ta.previa)
+			for p := 0; p < len(ta.o.pre); p += paso {
+				q := min(p+paso, len(ta.o.pre))
+				dst := tmp[:q-p]
+				if destino != nil {
+					if d := destino(ta.off+int64(p), q-p); d != nil {
+						dst = d
+					}
+				}
+				tab.resolver(ta.o.pre[p:q], dst)
+				consumir(ta.off+int64(p), dst)
+			}
+			cola := ta.o.post[ta.o.salto:]
+			o := ta.off + int64(len(ta.o.pre))
+			for p := 0; p < len(cola); p += paso {
+				consumir(o+int64(p), cola[p:min(p+paso, len(cola))])
+			}
+			libres <- ta.o
+		}(ta)
+	}
+	wgR.Wait()
+	if errFinal != nil {
+		return off, errFinal
+	}
+	return off, nil
+}
+
+func resolver(in []uint16, out []byte, vent *[ventana]byte) {
+	var t tablaResolver
+	t.preparar(vent)
+	t.resolver(in, out)
+}
+
+// tablaResolver: valor de cada símbolo con marcas (0-255 el byte, 256+ la ventana), para resolver sin
+// saltos: en datos con muchas marcas mezcladas con literales, la bifurcación se predice mal. Tiene 2^16
+// entradas para indexar con el uint16 sin comprobar límites (solo se tocan las 256 + 32 Ki primeras).
+type tablaResolver [1 << 16]byte
+
+var poolTab = sync.Pool{New: func() any { return new(tablaResolver) }}
+
+func (t *tablaResolver) preparar(vent *[ventana]byte) {
+	for i := 0; i < 256; i++ {
+		t[i] = byte(i)
+	}
+	copy(t[256:], vent[:])
+}
+
+func (t *tablaResolver) resolver(in []uint16, out []byte) {
+	out = out[:len(in)]
+	for i, v := range in {
+		out[i] = t[v]
+	}
+}
+
+// salidaTrozo: la salida de un trozo es pre (con marcas) seguida de post[salto:] (bytes ya resueltos).
+type salidaTrozo struct {
+	pre   []uint16
+	post  []byte
+	salto int
+}
+
+func (o *salidaTrozo) largo() int { return len(o.pre) + len(o.post) - o.salto }
+
+// descomprimirTrozo descomprime bloques desde el bit ini hasta llegar exactamente al bit fin (o al
+// bloque final si fin < 0). En cuanto los últimos 32 KiB no tienen marcas, sigue en bytes.
+func descomprimirTrozo(datos []byte, ini, fin int64, primero bool, o *salidaTrozo) (bool, error) {
+	e := poolInf.Get().(*estadoInf)
+	defer func() { e.f.l.b = nil; poolInf.Put(e) }()
+	f := &e.f
+	f.l = lectorBits{b: datos}
+	f.fijas = false
+	f.l.ponerEn(ini)
+	// Reserva de una vez para la salida, contando con mucha compresión (los contenidos de página pasan de
+	// 5:1): crecer copia lo hecho, y la memoria reservada que no se llega a tocar no cuesta nada. El último
+	// trozo (fin < 0) llega hasta el final de los datos.
+	hasta := fin
+	if hasta < ini {
+		hasta = int64(len(datos)) * 8
+	}
+	n := int((hasta-ini)/8) * 8
+	if !primero && cap(o.pre) < n {
+		o.pre = make([]uint16, 0, n)
+	}
+	if primero && cap(o.post) < n && fin >= 0 {
+		o.post = make([]byte, 0, n)
+	}
+	o.pre = o.pre[:0]
+	o.post = o.post[:0]
+	o.salto = 0
+	enBytes := primero
+	for {
+		if fin >= 0 {
+			p := f.l.bitActual()
+			if p == fin {
+				return false, nil
+			}
+			if p > fin {
+				return false, errors.New("deflate: el trozo no acaba donde empieza el siguiente")
+			}
+		}
+		tipo, final, err := f.cabecera()
+		if err != nil {
+			return false, err
+		}
+		if enBytes {
+			o.post, err = bloque(f, tipo, o.post, 0, true)
+		} else {
+			o.pre, err = bloque(f, tipo, o.pre, 0, false)
+			if err == nil && len(o.pre) >= ventana && sinMarcas(o.pre[len(o.pre)-ventana:]) {
+				for _, v := range o.pre[len(o.pre)-ventana:] {
+					o.post = append(o.post, byte(v))
+				}
+				o.salto = ventana
+				enBytes = true
+			}
+		}
+		if err != nil {
+			return false, err
+		}
+		if final {
+			if fin >= 0 {
+				return true, errors.New("deflate: bloque final antes de tiempo")
+			}
+			return true, nil
+		}
+	}
+}
+
+func sinMarcas(v []uint16) bool {
+	for _, x := range v {
+		if x >= 256 {
+			return false
+		}
+	}
+	return true
+}
+
+// inflarSecuencial: lo mismo en un solo hilo (flujos pequeños).
+func inflarSecuencial(datos []byte, ini int64, consumir func(off int64, b []byte)) (int64, error) {
+	var o salidaTrozo
+	if _, err := descomprimirTrozo(datos, ini, -1, true, &o); err != nil {
+		return 0, err
+	}
+	consumir(0, o.post)
+	return int64(len(o.post)), nil
+}
+
+// completoODist: como completo, pero también vale sin ningún código (bloque solo de literales).
+func completoODist(long []uint8) bool {
+	for _, l := range long {
+		if l != 0 {
+			return completo(long)
+		}
+	}
+	return true
+}
+
+// InflarRapido descomprime entero un flujo zlib o deflate crudo, en un solo hilo. Ante cualquier error
+// devuelve error (y quien llama usa el lector tolerante).
+func InflarRapido(datos []byte) ([]byte, error) {
+	if len(datos) > umbralParalelo {
+		// En paralelo, sobre un búfer reservado de una vez; lo que no quepa va aparte y se junta al final.
+		out := make([]byte, 6*len(datos))
+		var mu sync.Mutex
+		var fuera map[int64][]byte
+		total, err := inflarParalelo(datos, func(off int64, n int) []byte {
+			if off+int64(n) <= int64(len(out)) {
+				return out[off : off+int64(n)]
+			}
+			return nil
+		}, func(off int64, b []byte) {
+			if off+int64(len(b)) <= int64(len(out)) {
+				if len(b) > 0 && &out[off] == &b[0] {
+					return // ya está en su sitio
+				}
+				copy(out[off:], b)
+				return
+			}
+			mu.Lock()
+			if fuera == nil {
+				fuera = map[int64][]byte{}
+			}
+			fuera[off] = append([]byte(nil), b...)
+			mu.Unlock()
+		})
+		if err != nil {
+			return nil, err
+		}
+		if total <= int64(len(out)) {
+			return out[:total], nil
+		}
+		todo := make([]byte, total)
+		copy(todo, out)
+		for off, b := range fuera {
+			copy(todo[off:], b)
+		}
+		return todo, nil
+	}
+	ini := int64(0)
+	if len(datos) >= 2 && (uint16(datos[0])<<8|uint16(datos[1]))%31 == 0 && datos[0]&0x0F == 8 {
+		ini = 16
+	}
+	o := salidaTrozo{post: make([]byte, 0, 4*len(datos)+1024)}
+	if _, err := descomprimirTrozo(datos, ini, -1, true, &o); err != nil {
+		return nil, err
+	}
+	return o.post, nil
+}
+
+// tamTrozoInflar: bytes comprimidos por trozo en InflarParalelo.
+var tamTrozoInflar = 4 << 20
+
+// umbralParalelo: tamaño comprimido a partir del cual compensa descomprimir en paralelo.
+var umbralParalelo = 2 << 20

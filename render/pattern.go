@@ -1,0 +1,503 @@
+package render
+
+import (
+	"math"
+	"sync"
+
+	"gopdf/pdf"
+)
+
+// Patron es un /Pattern leído de los recursos, con la matriz base del contenido que lo usa.
+type Patron struct {
+	Tipo     int
+	St       *pdf.Stream
+	Dict     pdf.Dict
+	M        Matriz // patrón -> espacio por defecto del contenido padre
+	Base     Matriz // espacio por defecto del padre -> dispositivo
+	Recursos pdf.Dict
+	Sh       *Sombreado
+}
+
+func (it *Interprete) patron(nombre pdf.Name) *Patron {
+	d := it.doc
+	o := d.Dic(it.recursos["Pattern"])[nombre]
+	if o == nil {
+		return nil
+	}
+	st := d.Str(o)
+	dic := d.Dic(o)
+	if dic == nil {
+		return nil
+	}
+	p := &Patron{St: st, Dict: dic, M: Identidad, Base: it.base()}
+	p.Tipo, _ = pdf.Int(d.Resolver(dic["PatternType"]))
+	if v := d.Nums(dic["Matrix"]); len(v) == 6 {
+		p.M = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
+	}
+	p.Recursos = d.Dic(dic["Resources"])
+	if p.Recursos == nil {
+		p.Recursos = pdf.Dict{}
+	}
+	if p.Tipo == 2 {
+		p.Sh = it.leerSombreado(dic["Shading"])
+		if p.Sh == nil {
+			return nil
+		}
+	} else if st == nil {
+		return nil
+	}
+	return p
+}
+
+// teselas cacheadas: un patrón dibujado una vez a la escala del dispositivo.
+type teselaClave struct {
+	s          *pdf.Stream
+	a, b, c, d int64
+	r, g, bb   int32
+}
+
+type tesela struct {
+	w, h  int
+	px    []float32 // RGBA premultiplicado
+	media [4]float32
+
+	mu   sync.Mutex
+	alin map[claveAlineada]*teselaAlineada
+}
+
+// fuentePatron devuelve la fuente de color de un patrón, o nil si hay que dibujarlo directamente.
+func (it *Interprete) fuentePatron(p *Patron, col *Color) Fuente {
+	D := p.M.Mul(p.Base)
+	if !D.Finita() {
+		return nil
+	}
+	if p.Tipo == 2 {
+		sh := p.Sh
+		switch sh.Tipo {
+		case 1, 2, 3:
+			return it.fuenteSombreado(sh, D)
+		default:
+			l := it.mallaEnLienzo(sh, D, it.limite())
+			if l == nil {
+				return nil
+			}
+			return &fuenteLienzo{l: l}
+		}
+	}
+	d := it.doc
+	caja := d.Nums(p.Dict["BBox"])
+	xs, _ := d.Num(p.Dict["XStep"])
+	ys, _ := d.Num(p.Dict["YStep"])
+	if len(caja) < 4 || xs == 0 || ys == 0 {
+		return nil
+	}
+	xs, ys = math.Abs(xs), math.Abs(ys)
+	bx0, by0 := min(caja[0], caja[2]), min(caja[1], caja[3])
+	// Tamaño de la celda en el dispositivo.
+	sx := math.Hypot(D[0], D[1]) * xs
+	sy := math.Hypot(D[2], D[3]) * ys
+	if sx > 2048 || sy > 2048 || sx*sy > 1<<21 {
+		return nil // demasiado grande: se dibuja celda a celda
+	}
+	t := it.teselaPatron(p, D, col, bx0, by0, xs, ys, sx, sy)
+	if t == nil {
+		return nil
+	}
+	if sx < 1 || sy < 1 {
+		// Celdas menores que un píxel: el color medio.
+		m := t.media
+		if m[3] <= 0 {
+			return &fuenteVacia{}
+		}
+		return &fuenteMedia{r: m[0] / m[3], g: m[1] / m[3], b: m[2] / m[3], a: m[3]}
+	}
+	inv, ok := D.Inversa()
+	if !ok {
+		return nil
+	}
+	f := &fuenteTesela{t: t, inv: inv, bx0: bx0, by0: by0, xs: xs, ys: ys}
+	f.alinear()
+	return f
+}
+
+type fuenteVacia struct{}
+
+func (fuenteVacia) Fila(y, x0, x1 int, out []float32) {
+	for i := 3; i < len(out); i += 4 {
+		out[i] = 0
+	}
+}
+
+type fuenteMedia struct{ r, g, b, a float32 }
+
+func (f *fuenteMedia) Fila(y, x0, x1 int, out []float32) {
+	for i := 0; i < len(out); i += 4 {
+		out[i], out[i+1], out[i+2], out[i+3] = f.r, f.g, f.b, f.a
+	}
+}
+
+// teselaPatron dibuja (o recupera) una celda del patrón.
+func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs, ys, sx, sy float64) *tesela {
+	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3])}
+	pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"]))
+	if pt == 2 {
+		k.r, k.g, k.bb = int32(col.r*1e4), int32(col.g*1e4), int32(col.b*1e4)
+	}
+	it.c.mu.Lock()
+	t, ok := it.c.teselas[k]
+	it.c.mu.Unlock()
+	if ok {
+		return t
+	}
+	if it.prof >= profMax {
+		return nil
+	}
+	// Resolución: el doble de la del dispositivo (se muestrea con filtro), con un mínimo para promediar bien
+	// las celdas diminutas.
+	f := 2.0
+	if sx*sy*4 > 1<<21 {
+		f = 1
+	}
+	w := int(math.Ceil(sx * f))
+	h := int(math.Ceil(sy * f))
+	const minimo = 8
+	if w < minimo {
+		w = minimo
+	}
+	if h < minimo {
+		h = minimo
+	}
+	l := NuevoLienzo(IRect{0, 0, w, h})
+	// CTM de la tesela: patrón -> píxeles de la tesela.
+	T := Matriz{float64(w) / xs, 0, 0, float64(h) / ys, -bx0 * float64(w) / xs, -by0 * float64(h) / ys}
+	caja := it.doc.Nums(p.Dict["BBox"])
+	contenido := it.c.contenido(it.doc, p.St)
+	// Copias desplazadas por si la caja se sale de la celda.
+	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
+	i0 := int(math.Floor((bx0 - cb.X1) / xs))
+	i1 := int(math.Ceil((bx0 + xs - cb.X0) / xs))
+	j0 := int(math.Floor((by0 - cb.Y1) / ys))
+	j1 := int(math.Ceil((by0 + ys - cb.Y0) / ys))
+	if (i1-i0)*(j1-j0) > 64 {
+		i0, i1, j0, j1 = 0, 1, 0, 1
+	}
+	for i := i0; i < i1; i++ {
+		for j := j0; j < j1; j++ {
+			ctm := Matriz{1, 0, 0, 1, float64(i) * xs, float64(j) * ys}.Mul(T)
+			gs := estadoInicial(ctm, nil)
+			if pt == 2 {
+				gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(col.r), float64(col.g), float64(col.b)}}
+				gs.Relleno.actualizar()
+				gs.Trazo = gs.Relleno
+			}
+			h := it.subinterprete(l, gs, p.Recursos)
+			h.baseFija = &ctm
+			h.recortarCaja(caja)
+			h.Ejecutar(contenido)
+		}
+	}
+	t = &tesela{w: w, h: h, px: l.P}
+	var s [4]float64
+	for i := 0; i < len(l.P); i += 4 {
+		for c := 0; c < 4; c++ {
+			s[c] += float64(l.P[i+c])
+		}
+	}
+	n := float64(w * h)
+	for c := 0; c < 4; c++ {
+		t.media[c] = float32(s[c] / n)
+	}
+	it.c.mu.Lock()
+	it.c.teselas[k] = t
+	it.c.mu.Unlock()
+	return t
+}
+
+type fuenteTesela struct {
+	t        *tesela
+	inv      Matriz
+	bx0, by0 float64
+	xs, ys   float64
+
+	// Rejilla alineada (ver alinear): cada píxel es un elemento de al, ya mezclado.
+	al       *teselaAlineada
+	ai0, aj0 int // elemento de al del píxel (0, 0)
+	ajPaso   int // +1 o -1: sentido de las filas de al al bajar una fila de píxeles
+}
+
+// teselaAlineada guarda, para una tesela dibujada a doble resolución, la media de cada bloque de 2x2
+// texeles (con la paridad y el sentido vertical dados), ya en el formato de salida de Fila: es lo que
+// dan las cuatro submuestras bilineales cuando caen justo en los centros de los texeles.
+type teselaAlineada struct {
+	w, h int
+	px   []float32
+}
+
+type claveAlineada struct{ pi, pj, dir int }
+
+// alinear mira si la rejilla de la tesela cae exactamente sobre los píxeles: sin giro, con dos texeles
+// por píxel en cada eje y las submuestras en los centros de los texeles. Entonces la fila es una copia.
+func (f *fuenteTesela) alinear() {
+	t := f.t
+	if t.w%2 != 0 || t.h%2 != 0 {
+		return
+	}
+	W, H := float64(t.w), float64(t.h)
+	m := f.inv
+	// Texel (sin el desplazamiento de medio texel) en función del píxel: tu = a*x + b*y + c, tv = d*x + e*y + g.
+	a, b, c := m[0]/f.xs*W, m[2]/f.xs*W, (m[4]-f.bx0)/f.xs*W
+	d, e, g := m[1]/f.ys*H, m[3]/f.ys*H, (m[5]-f.by0)/f.ys*H
+	const tol = 1e-7 // en texeles por píxel: menos de 1e-3 texeles de deriva en 10^4 píxeles
+	if math.Abs(a-2) > tol || math.Abs(b) > tol || math.Abs(d) > tol || math.Abs(math.Abs(e)-2) > tol {
+		return
+	}
+	// La submuestra (x+0.25, y+0.25) cae en el texel tu-0.5 = 2x + c, que tiene que ser entero.
+	ci, gi := math.Round(c), 0.0
+	dir := 1
+	if e < 0 {
+		dir = -1
+		gi = math.Round(g - 1) // tv-0.5 = -2y - 1 + g en la submuestra de arriba
+	} else {
+		gi = math.Round(g)
+	}
+	if math.Abs(c-ci) > 1e-4 || (dir > 0 && math.Abs(g-gi) > 1e-4) || (dir < 0 && math.Abs(g-1-gi) > 1e-4) {
+		return
+	}
+	if math.Abs(ci) > 1<<40 || math.Abs(gi) > 1<<40 {
+		return
+	}
+	I0, J0 := modEntero(int64(ci), t.w), modEntero(int64(gi), t.h)
+	f.al = t.alineada(claveAlineada{I0 & 1, J0 & 1, dir})
+	f.ai0, f.aj0, f.ajPaso = I0>>1, J0>>1, dir
+}
+
+func modEntero(v int64, n int) int {
+	r := int(v % int64(n))
+	if r < 0 {
+		r += n
+	}
+	return r
+}
+
+// alineada devuelve (y guarda) la tabla de bloques de 2x2 de la tesela con esa paridad y sentido.
+func (t *tesela) alineada(k claveAlineada) *teselaAlineada {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if a, ok := t.alin[k]; ok {
+		return a
+	}
+	w, h := t.w/2, t.h/2
+	a := &teselaAlineada{w: w, h: h, px: make([]float32, 4*w*h)}
+	for jj := 0; jj < h; jj++ {
+		// Fila de texeles de las submuestras de arriba (y+0.25) y de abajo (y+0.75).
+		j0 := 2*jj + k.pj
+		j1 := j0 + k.dir
+		j0, j1 = modEntero(int64(j0), t.h), modEntero(int64(j1), t.h)
+		for ii := 0; ii < w; ii++ {
+			i0 := 2*ii + k.pi
+			i1 := (i0 + 1) % t.w
+			i0 %= t.w
+			// El mismo orden de sumas que Fila: (i0,j0), (i1,j0), (i0,j1), (i1,j1).
+			var acc [4]float32
+			for _, q := range [4][2]int{{i0, j0}, {i1, j0}, {i0, j1}, {i1, j1}} {
+				p := t.px[4*(q[1]*t.w+q[0]):]
+				acc[0] += p[0]
+				acc[1] += p[1]
+				acc[2] += p[2]
+				acc[3] += p[3]
+			}
+			o := a.px[4*(jj*w+ii) : 4*(jj*w+ii)+4]
+			al := acc[3] / 4
+			if al <= 1e-6 {
+				continue // o[3] = 0
+			}
+			o[0], o[1], o[2], o[3] = acc[0]/acc[3], acc[1]/acc[3], acc[2]/acc[3], min(al, 1)
+		}
+	}
+	if t.alin == nil {
+		t.alin = map[claveAlineada]*teselaAlineada{}
+	}
+	t.alin[k] = a
+	return a
+}
+
+func (f *fuenteTesela) Fila(y, x0, x1 int, out []float32) {
+	if a := f.al; a != nil {
+		jj := modEntero(int64(f.aj0)+int64(f.ajPaso)*int64(y), a.h)
+		fila := a.px[4*jj*a.w : 4*(jj+1)*a.w]
+		ii := modEntero(int64(f.ai0)+int64(x0), a.w)
+		o := out[:4*(x1-x0)]
+		for len(o) > 0 {
+			n := copy(o, fila[4*ii:])
+			o = o[n:]
+			ii = 0
+		}
+		return
+	}
+	t := f.t
+	W, H := float64(t.w), float64(t.h)
+	tw, th := t.w, t.h
+	px := t.px
+	// La transformación es afín: la posición en celdas de cada submuestra avanza de forma constante a lo
+	// largo de la fila.
+	m := f.inv
+	dfu, dfv := m[0]/f.xs, m[1]/f.ys
+	var fu0, fv0 [4]float64
+	for k, of := range subMuestras {
+		u, v := m.Aplicar(float64(x0)+of[0], float64(y)+of[1])
+		fu0[k] = (u - f.bx0) / f.xs
+		fv0[k] = (v - f.by0) / f.ys
+	}
+	for x := x0; x < x1; x++ {
+		var acc [4]float32
+		dx := float64(x - x0)
+		for k := 0; k < 4; k++ {
+			fu := fu0[k] + dx*dfu
+			fv := fv0[k] + dx*dfv
+			tu := (fu-math.Floor(fu))*W - 0.5
+			tv := (fv-math.Floor(fv))*H - 0.5
+			i0 := int(math.Floor(tu))
+			j0 := int(math.Floor(tv))
+			ax := float32(tu - float64(i0))
+			ay := float32(tv - float64(j0))
+			i1, j1 := i0+1, j0+1
+			if i0 < 0 {
+				i0 += tw
+			}
+			if j0 < 0 {
+				j0 += th
+			}
+			if i1 >= tw {
+				i1 -= tw
+			}
+			if j1 >= th {
+				j1 -= th
+			}
+			p00 := px[4*(j0*tw+i0) : 4*(j0*tw+i0)+4 : 4*(j0*tw+i0)+4]
+			p10 := px[4*(j0*tw+i1) : 4*(j0*tw+i1)+4 : 4*(j0*tw+i1)+4]
+			p01 := px[4*(j1*tw+i0) : 4*(j1*tw+i0)+4 : 4*(j1*tw+i0)+4]
+			p11 := px[4*(j1*tw+i1) : 4*(j1*tw+i1)+4 : 4*(j1*tw+i1)+4]
+			w00 := (1 - ax) * (1 - ay)
+			w10 := ax * (1 - ay)
+			w01 := (1 - ax) * ay
+			w11 := ax * ay
+			acc[0] += p00[0]*w00 + p10[0]*w10 + p01[0]*w01 + p11[0]*w11
+			acc[1] += p00[1]*w00 + p10[1]*w10 + p01[1]*w01 + p11[1]*w11
+			acc[2] += p00[2]*w00 + p10[2]*w10 + p01[2]*w01 + p11[2]*w11
+			acc[3] += p00[3]*w00 + p10[3]*w10 + p01[3]*w01 + p11[3]*w11
+		}
+		o := out[4*(x-x0) : 4*(x-x0)+4 : 4*(x-x0)+4]
+		a := acc[3] / 4
+		if a <= 1e-6 {
+			o[3] = 0
+			continue
+		}
+		o[0], o[1], o[2], o[3] = acc[0]/acc[3], acc[1]/acc[3], acc[2]/acc[3], min(a, 1)
+	}
+}
+
+var subMuestras = [4][2]float64{{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}}
+
+// fuenteLienzo lee los colores de un lienzo ya dibujado (premultiplicado).
+type fuenteLienzo struct{ l *Lienzo }
+
+func (f *fuenteLienzo) Fila(y, x0, x1 int, out []float32) {
+	l := f.l
+	for x := x0; x < x1; x++ {
+		o := out[4*(x-x0) : 4*(x-x0)+4]
+		if y < l.R.Y0 || y >= l.R.Y1 || x < l.R.X0 || x >= l.R.X1 {
+			o[3] = 0
+			continue
+		}
+		s := l.P[4*((y-l.R.Y0)*l.R.W()+(x-l.R.X0)):]
+		a := s[3]
+		if a <= 0 {
+			o[3] = 0
+			continue
+		}
+		o[0], o[1], o[2], o[3] = s[0]/a, s[1]/a, s[2]/a, a
+	}
+}
+
+// pintarPatronDirecto dibuja un patrón de celdas enormes celda a celda, dentro de la cobertura.
+func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color, alfa float32) {
+	if p.Tipo != 1 || it.prof >= profMax {
+		return
+	}
+	d := it.doc
+	D := p.M.Mul(p.Base)
+	inv, ok := D.Inversa()
+	if !ok {
+		return
+	}
+	caja := d.Nums(p.Dict["BBox"])
+	xs, _ := d.Num(p.Dict["XStep"])
+	ys, _ := d.Num(p.Dict["YStep"])
+	if len(caja) < 4 || xs == 0 || ys == 0 {
+		return
+	}
+	xs, ys = math.Abs(xs), math.Abs(ys)
+	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
+	// Zona visible en el espacio del patrón.
+	vis := Rect{float64(cov.R.X0), float64(cov.R.Y0), float64(cov.R.X1), float64(cov.R.Y1)}.Transformar(inv)
+	i0 := int(math.Floor((vis.X0 - cb.X1) / xs))
+	i1 := int(math.Ceil((vis.X1 - cb.X0) / xs))
+	j0 := int(math.Floor((vis.Y0 - cb.Y1) / ys))
+	j1 := int(math.Ceil((vis.Y1 - cb.Y0) / ys))
+	if (i1-i0)*(j1-j0) > 4096 || i1 < i0 || j1 < j0 {
+		return
+	}
+	contenido := it.c.contenido(d, p.St)
+	pt, _ := pdf.Int(d.Resolver(p.Dict["PaintType"]))
+	// Si la zona es un rectángulo cubierto del todo (lo normal: "re f") y se pinta opaco y en modo normal,
+	// las celdas van directas al destino con un recorte rectangular: sin lienzo intermedio. Pintar encima
+	// en orden es lo mismo que componer el lienzo intermedio, que es opaco donde se pintó.
+	directo := alfa >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && coberturaLlena(cov)
+	dest := it.dest
+	var rec *Recorte
+	if directo {
+		rec = &Recorte{R: cov.R}
+	} else {
+		dest = NuevoLienzo(cov.R)
+	}
+	for i := i0; i <= i1; i++ {
+		for j := j0; j <= j1; j++ {
+			ctm := Matriz{1, 0, 0, 1, float64(i) * xs, float64(j) * ys}.Mul(D)
+			gs := estadoInicial(ctm, rec)
+			if pt == 2 {
+				gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(col.r), float64(col.g), float64(col.b)}}
+				gs.Relleno.actualizar()
+				gs.Trazo = gs.Relleno
+			}
+			h := it.subinterprete(dest, gs, p.Recursos)
+			h.baseFija = &ctm
+			h.recortarCaja(caja)
+			if h.limite().Vacio() {
+				continue
+			}
+			h.Ejecutar(contenido)
+		}
+	}
+	if directo {
+		return
+	}
+	aplicarCoberturaLienzo(dest, cov)
+	it.dest.ComponerLienzo(dest, alfa, it.gs.Modo, it.gs.Mascara, cov.R)
+	dest.Liberar()
+}
+
+// coberturaLlena dice si la cobertura vale 1 en todo su rectángulo.
+func coberturaLlena(c *Cobertura) bool {
+	w := c.R.W()
+	for y := 0; y < c.R.H(); y++ {
+		if c.Fil != nil && (c.Fil[2*y] > 0 || int(c.Fil[2*y+1]) < w-1) {
+			return false
+		}
+		for _, v := range c.A[y*w : (y+1)*w] {
+			if v < 1 {
+				return false
+			}
+		}
+	}
+	return true
+}

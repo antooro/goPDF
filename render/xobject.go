@@ -1,0 +1,500 @@
+package render
+
+import (
+	"fmt"
+	"math"
+	"os"
+
+	"gopdf/pdf"
+)
+
+// xobjeto dibuja el XObject /nombre de los recursos.
+func (it *Interprete) xobjeto(nombre pdf.Name) {
+	d := it.doc
+	s := d.Str(d.Dic(it.recursos["XObject"])[nombre])
+	if s == nil {
+		return
+	}
+	if oc := s.Dict["OC"]; oc != nil && !it.visibleOC(oc) {
+		return
+	}
+	switch d.Nombre(s.Dict["Subtype"]) {
+	case "Form":
+		it.formulario(s, nil)
+	case "Image":
+		it.imagen(s)
+	case "PS":
+	}
+}
+
+// subinterprete crea un intérprete hijo que pinta en dest con el estado dado.
+func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) *Interprete {
+	if gs.Rec != nil && !gs.Rec.compartido {
+		gs.Rec.compartido = true
+	}
+	it.vaciarPend()
+	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest}
+	return h
+}
+
+// recortarCaja interseca el recorte del intérprete con un rectángulo en su espacio de usuario.
+func (h *Interprete) recortarCaja(caja []float64) {
+	if len(caja) < 4 {
+		return
+	}
+	x0, y0 := min(caja[0], caja[2]), min(caja[1], caja[3])
+	x1, y1 := max(caja[0], caja[2]), max(caja[1], caja[3])
+	h.tr.Reset()
+	h.tr.Rect(x0, y0, x1-x0, y1-y0)
+	h.recortar(false)
+	h.tr.Reset()
+}
+
+// formulario dibuja un Form XObject. extra, si no es nil, se ejecuta antes del contenido (para las máscaras).
+func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
+	if it.prof >= profMax {
+		return
+	}
+	d := it.doc
+	m := Identidad
+	if v := d.Nums(s.Dict["Matrix"]); len(v) == 6 {
+		m = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
+	}
+	ctm := m.Mul(it.gs.CTM)
+	if !ctm.Finita() {
+		return
+	}
+	caja := d.Nums(s.Dict["BBox"])
+	lim := it.limite()
+	if len(caja) >= 4 {
+		r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
+		lim = lim.Interseca(r.Transformar(ctm).Pixeles())
+	}
+	if lim.Vacio() {
+		return
+	}
+	recursos := d.Dic(s.Dict["Resources"])
+	if recursos == nil {
+		recursos = it.recursos
+	}
+	grupo := d.Dic(s.Dict["Group"])
+	esGrupo := grupo != nil && d.Nombre(grupo["S"]) == "Transparency"
+	contenido := it.c.contenido(d, s)
+
+	// Un grupo que se compone en modo normal, opaco y sin máscara sobre un lienzo aún vacío da lo mismo
+	// que dibujarlo directamente (en un grupo no aislado el fondo también es transparente). Sin /K: en
+	// un grupo de exclusión cada objeto borra los anteriores.
+	vacio := it.lienzoVacio
+	it.lienzoVacio = false
+	if esGrupo && vacio && extra == nil && it.gs.AlfaR >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil {
+		if k, _ := d.Resolver(grupo["K"]).(bool); !k {
+			esGrupo = false
+		}
+	}
+	if !esGrupo {
+		gs := it.gs
+		gs.CTM = ctm
+		gs.Estilo.Guiones = append([]float64(nil), gs.Estilo.Guiones...)
+		h := it.subinterprete(it.dest, gs, recursos)
+		h.baseFija = &ctm
+		h.recortarCaja(caja)
+		if extra != nil {
+			extra(h)
+		}
+		h.Ejecutar(contenido)
+		return
+	}
+	// Grupo de transparencia: se dibuja aparte y se compone con el alfa, el modo y la máscara actuales.
+	if it.gs.AlfaR <= 0 {
+		return
+	}
+	if extra == nil && it.grupoRemuestreado(s, ctm, lim, recursos, contenido, caja) {
+		return
+	}
+	if g := it.grupoCacheado(s, ctm, lim, recursos, contenido, caja); g != nil {
+		it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), lim)
+		return
+	}
+	g := NuevoLienzo(lim)
+	gs := it.estadoGrupo(ctm, it.gs.Rec)
+	h := it.subinterprete(g, gs, recursos)
+	h.baseFija = &ctm
+	h.recortarCaja(caja)
+	if extra != nil {
+		extra(h)
+	}
+	h.Ejecutar(contenido)
+	it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.gs.Mascara, lim)
+	g.Liberar()
+}
+
+// mascaraSuave dibuja la máscara de un /SMask de ExtGState con la CTM actual.
+// Copias canónicas a entre √2 y 2 veces la escala real: con 2x2 muestras al reducir, se ve igual que
+// a 2-2,8 veces (diferencia media 0,6) y cuesta la mitad.
+const factorCanonico = math.Sqrt2
+
+func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
+	d := it.doc
+	g := d.Str(sm["G"])
+	if g == nil {
+		return nil
+	}
+	lum := d.Nombre(sm["S"]) != "Alpha"
+	lim := it.dest.R
+	m := Identidad
+	if v := d.Nums(g.Dict["Matrix"]); len(v) == 6 {
+		m = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
+	}
+	ctm := m.Mul(it.gs.CTM)
+	if caja := d.Nums(g.Dict["BBox"]); len(caja) >= 4 {
+		r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
+		lim = lim.Interseca(r.Transformar(ctm).Pixeles())
+	}
+	if lim.Vacio() {
+		return &Cobertura{R: IRect{}}
+	}
+	l := NuevoLienzo(lim)
+	var bc [3]float32
+	if lum {
+		if v := d.Nums(sm["BC"]); len(v) > 0 {
+			grupo := d.Dic(g.Dict["Group"])
+			esp := it.c.espacio(d, grupo["CS"], it.recursos)
+			if esp != nil && len(v) >= esp.N() && esp.N() > 0 {
+				bc[0], bc[1], bc[2] = esp.RGB(v)
+			}
+		}
+	}
+	// Se dibuja el grupo con un estado limpio, sin la máscara que se está definiendo.
+	gs := estadoInicial(it.gs.CTM, nil)
+	h := it.subinterprete(l, gs, it.recursos)
+	h.lienzoVacio = true
+	h.formulario(g, nil)
+	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
+	tr := LeerFuncion(d, sm["TR"])
+	if d.Nombre(sm["TR"]) == "Identity" {
+		tr = nil
+	}
+	cov := &Cobertura{R: lim, A: make([]float32, lim.W()*lim.H())}
+	bcl := lum3(bc)
+	for i := range cov.A {
+		p := l.P[4*i : 4*i+4]
+		var v float32
+		if lum {
+			// Grupo compuesto sobre el fondo BC.
+			a := p[3]
+			r := p[0] + bc[0]*(1-a)
+			gg := p[1] + bc[1]*(1-a)
+			b := p[2] + bc[2]*(1-a)
+			v = 0.3*r + 0.59*gg + 0.11*b
+			_ = bcl
+		} else {
+			v = p[3]
+		}
+		if tr != nil {
+			var o [1]float64
+			tr.Eval([]float64{float64(v)}, o[:])
+			v = float32(o[0])
+		}
+		cov.A[i] = v
+	}
+	l.Liberar()
+	return cov
+}
+
+func lum3(c [3]float32) float32 { return 0.3*c[0] + 0.59*c[1] + 0.11*c[2] }
+
+// ---------------------------------------------------------------- caché de grupos
+
+// Un grupo aislado que se dibuja muchas veces con la misma parte lineal de la CTM (fractales, patrones
+// repetidos) se dibuja una vez y se reutiliza, desplazado un número entero de píxeles.
+type grupoClave struct {
+	s          *pdf.Stream
+	a, b, c, d int64
+	fx, fy     int8
+	heredado   string
+}
+
+// grupoRemClave: grupo dibujado una vez por escala (potencias de raíz de 2) y estado heredado.
+type grupoRemClave struct {
+	s        *pdf.Stream
+	escala   int
+	heredado string
+}
+
+// estadoGrupo es el estado con el que empieza un grupo de transparencia: hereda el del Do, salvo el alfa,
+// el modo de fusión y la máscara suave, que se aplican al componer el grupo.
+func (it *Interprete) estadoGrupo(ctm Matriz, rec *Recorte) Estado {
+	g := it.gs
+	g.CTM = ctm
+	g.Rec = rec
+	g.AlfaR, g.AlfaT = 1, 1
+	g.Modo = FNormal
+	g.Mascara = nil
+	g.Estilo.Guiones = append([]float64(nil), g.Estilo.Guiones...)
+	return g
+}
+
+// huellaHeredada resume la parte del estado que un grupo hereda y puede usar sin fijarla.
+func (it *Interprete) huellaHeredada() string {
+	g := &it.gs
+	return fmt.Sprintf("%T%v%p|%T%v%p|%v|%p%v", g.Relleno.Esp, g.Relleno.C, g.Relleno.Patron,
+		g.Trazo.Esp, g.Trazo.C, g.Trazo.Patron, g.Estilo, g.Texto.Fuente, g.Texto.Tam)
+}
+
+// grupoRemuestreado dibuja un grupo aislado pequeño a partir de una copia hecha una sola vez a una escala
+// canónica (sin giro), remuestreada con la transformación real. Así un grupo que se repite con mil giros y
+// posiciones distintas (fractales) se dibuja una vez por escala.
+func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64) bool {
+	d := it.doc
+	grupo := d.Dic(s.Dict["Group"])
+	aislado, _ := d.Resolver(grupo["I"]).(bool)
+	if !aislado || len(caja) < 4 || sinCacheGrupos {
+		return false
+	}
+	r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
+	dev := r.Transformar(ctm)
+	if dev.X1-dev.X0 > 300 || dev.Y1-dev.Y0 > 300 {
+		return false
+	}
+	inv, ok := ctm.Inversa()
+	if !ok {
+		return true // degenerado: no pinta nada
+	}
+	sm := ctm.EscalaMax()
+	if sm <= 0 || r.X1 <= r.X0 || r.Y1 <= r.Y0 {
+		return true
+	}
+	// it.sobre: cuántas veces más fino que el dispositivo real es el espacio actual. La copia canónica se
+	// dibuja a unas 2 veces la escala real (no la del nivel anterior), para que no se acumule el desenfoque
+	// ni crezca el tamaño de un nivel a otro.
+	f := it.sobre
+	if f <= 0 {
+		f = 1
+	}
+	real := sm / f
+	e := int(math.Ceil(2 * math.Log2(factorCanonico*real)))
+	// Pero nunca una copia diminuta: en un grupo hecho de copias de sí mismo (fractales), el color medio de
+	// cada nivel sale del de los niveles de debajo, y el error de dibujar a 1 o 2 píxeles un nivel que no
+	// cabe en ellos se arrastra hasta arriba. Con minCanonico píxeles de lado, y la reducción promediando
+	// toda el área (ver muestrasRemuestreo), cada nivel da su color medio correcto.
+	if lado := max(r.X1-r.X0, r.Y1-r.Y0); lado > 0 {
+		e = max(e, int(math.Ceil(2*math.Log2(minCanonico/lado))))
+	}
+	sb := math.Pow(2, float64(e)/2)
+	W := int(math.Ceil((r.X1 - r.X0) * sb))
+	H := int(math.Ceil((r.Y1 - r.Y0) * sb))
+	if W > 1024 || H > 1024 {
+		return false
+	}
+	W, H = max(W, 1), max(H, 1)
+	k := grupoRemClave{s, e, it.huellaHeredada()}
+	it.c.mu.Lock()
+	g, ok := it.c.gruposRem[k]
+	it.c.mu.Unlock()
+	can := Matriz{sb, 0, 0, -sb, -sb * r.X0, sb * r.Y1}
+	if !ok {
+		g = NuevoLienzo(IRect{0, 0, W, H})
+		gs := it.estadoGrupo(can, nil)
+		h := it.subinterprete(g, gs, recursos)
+		h.baseFija = &can
+		h.sobre = sb / real
+		h.recortarCaja(caja)
+		h.Ejecutar(contenido)
+		it.c.mu.Lock()
+		it.c.gruposRem[k] = g
+		it.c.mu.Unlock()
+	}
+	// Dispositivo -> copia canónica.
+	m := inv.Mul(can)
+	zona := lim.Interseca(it.dest.R)
+	if zona.Vacio() {
+		return true
+	}
+	tmp := NuevoLienzo(zona)
+	remuestrear(tmp, g, m, muestrasRemuestreo(sb/sm))
+	it.dest.ComponerLienzo(tmp, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), zona)
+	tmp.Liberar()
+	return true
+}
+
+// remuestrear llena dst con src visto a través de m (de píxeles de dst a píxeles de src), bilineal. Con
+// sub, cada píxel promedia 2x2 muestras (para reducir sin perder detalle).
+// minCanonico: lado mínimo en píxeles de la copia canónica de un grupo remuestreado.
+const minCanonico = 24
+
+// muestrasRemuestreo: muestras por eje al reducir una copia ratio veces más fina que el destino. Hasta 3,
+// 2x2 (las copias normales están a 2-2,8 veces); más, tantas como haga falta para cubrir el área.
+func muestrasRemuestreo(ratio float64) int {
+	switch {
+	case ratio <= 1.4:
+		return 1
+	case ratio <= 3:
+		return 2
+	}
+	return min(16, int(math.Ceil(ratio)))
+}
+
+func remuestrear(dst, src *Lienzo, m Matriz, n int) {
+	w := dst.R.W()
+	offs := make([][2]float64, 0, n*n)
+	for j := 0; j < n; j++ {
+		for i := 0; i < n; i++ {
+			offs = append(offs, [2]float64{(float64(i) + 0.5) / float64(n), (float64(j) + 0.5) / float64(n)})
+		}
+	}
+	peso := 1 / float32(len(offs))
+	sw, sh := src.R.W(), src.R.H()
+	// Coordenadas en píxeles de src, ya con el desplazamiento de medio píxel de muestraBilineal: la
+	// transformación es afín, así que u y v avanzan de forma constante a lo largo de la fila.
+	ox := 0.5 + float64(src.R.X0)
+	oy := 0.5 + float64(src.R.Y0)
+	du, dv := m[0], m[1]
+	paralelo(dst.R.Y0, dst.R.Y1, w*dst.R.H(), func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			fila := dst.P[4*(y-dst.R.Y0)*w : 4*(y-dst.R.Y0+1)*w]
+			clear(fila)
+			for _, of := range offs {
+				u0, v0 := m.Aplicar(float64(dst.R.X0)+of[0], float64(y)+of[1])
+				u0 -= ox
+				v0 -= oy
+				for x := 0; x < w; x++ {
+					u := u0 + float64(x)*du
+					v := v0 + float64(x)*dv
+					if u <= -1 || v <= -1 || u >= float64(sw) || v >= float64(sh) {
+						continue
+					}
+					o := fila[4*x : 4*x+4 : 4*x+4]
+					if u >= 0 && v >= 0 && u < float64(sw-1) && v < float64(sh-1) {
+						// Los cuatro vecinos dentro: sin comprobaciones.
+						x0, y0 := int(u), int(v)
+						fx, fy := float32(u-float64(x0)), float32(v-float64(y0))
+						i := 4 * (y0*sw + x0)
+						p := src.P[i : i+8 : i+8]
+						q := src.P[i+4*sw : i+4*sw+8 : i+4*sw+8]
+						w00 := (1 - fx) * (1 - fy) * peso
+						w01 := fx * (1 - fy) * peso
+						w10 := (1 - fx) * fy * peso
+						w11 := fx * fy * peso
+						o[0] += p[0]*w00 + p[4]*w01 + q[0]*w10 + q[4]*w11
+						o[1] += p[1]*w00 + p[5]*w01 + q[1]*w10 + q[5]*w11
+						o[2] += p[2]*w00 + p[6]*w01 + q[2]*w10 + q[6]*w11
+						o[3] += p[3]*w00 + p[7]*w01 + q[3]*w10 + q[7]*w11
+						continue
+					}
+					var acc [4]float32
+					muestraBilineal(src, u+ox, v+oy, peso, &acc)
+					o[0] += acc[0]
+					o[1] += acc[1]
+					o[2] += acc[2]
+					o[3] += acc[3]
+				}
+			}
+		}
+	})
+}
+
+// muestraBilineal suma a acc la muestra de src (premultiplicada) en (u, v), en píxeles de src, por peso.
+func muestraBilineal(src *Lienzo, u, v float64, peso float32, acc *[4]float32) {
+	sw, sh := src.R.W(), src.R.H()
+	u -= 0.5 + float64(src.R.X0)
+	v -= 0.5 + float64(src.R.Y0)
+	if u <= -1 || v <= -1 || u >= float64(sw) || v >= float64(sh) {
+		return
+	}
+	x0, y0 := int(math.Floor(u)), int(math.Floor(v))
+	fx, fy := float32(u-float64(x0)), float32(v-float64(y0))
+	for j := 0; j < 2; j++ {
+		yy := y0 + j
+		if yy < 0 || yy >= sh {
+			continue
+		}
+		wy := fy
+		if j == 0 {
+			wy = 1 - fy
+		}
+		for i := 0; i < 2; i++ {
+			xx := x0 + i
+			if xx < 0 || xx >= sw {
+				continue
+			}
+			wx := fx
+			if i == 0 {
+				wx = 1 - fx
+			}
+			p := src.P[4*(yy*sw+xx):]
+			wt := wx * wy * peso
+			acc[0] += p[0] * wt
+			acc[1] += p[1] * wt
+			acc[2] += p[2] * wt
+			acc[3] += p[3] * wt
+		}
+	}
+}
+
+func cuantizar(v float64) int64 { return int64(math.Round(v * 1e6)) }
+
+// grupoCacheado dibuja una vez un grupo aislado pequeño por cada transformación lineal y desplazamiento
+// fraccionario (a cuartos de píxel); el recorte y la máscara se aplican al componer.
+func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64) *Lienzo {
+	d := it.doc
+	grupo := d.Dic(s.Dict["Group"])
+	aislado, _ := d.Resolver(grupo["I"]).(bool)
+	if !aislado || len(caja) < 4 || sinCacheGrupos {
+		return nil
+	}
+	r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
+	dev := r.Transformar(ctm)
+	if dev.X1-dev.X0 > 400 || dev.Y1-dev.Y0 > 400 {
+		return nil
+	}
+	// Desplazamiento fraccionario cuantizado a cuartos de píxel.
+	ox, oy := math.Floor(ctm[4]), math.Floor(ctm[5])
+	fx, fy := int8(math.Floor((ctm[4]-ox)*4)), int8(math.Floor((ctm[5]-oy)*4))
+	k := grupoClave{s, cuantizar(ctm[0]), cuantizar(ctm[1]), cuantizar(ctm[2]), cuantizar(ctm[3]), fx, fy, it.huellaHeredada()}
+	it.c.mu.Lock()
+	g, ok := it.c.grupos[k]
+	it.c.mu.Unlock()
+	if !ok {
+		// Se dibuja en un origen canónico: la traslación entera se quita.
+		base := ctm
+		base[4] = ctm[4] - ox
+		base[5] = ctm[5] - oy
+		bdev := r.Transformar(base).Pixeles()
+		g = NuevoLienzo(bdev)
+		gs := it.estadoGrupo(base, nil)
+		h := it.subinterprete(g, gs, recursos)
+		h.baseFija = &base
+		h.recortarCaja(caja)
+		h.Ejecutar(contenido)
+		it.c.mu.Lock()
+		it.c.grupos[k] = g
+		it.c.mu.Unlock()
+	}
+	// Vista desplazada (comparte los píxeles).
+	dx, dy := int(ox), int(oy)
+	return &Lienzo{R: IRect{g.R.X0 + dx, g.R.Y0 + dy, g.R.X1 + dx, g.R.Y1 + dy}, P: g.P}
+}
+
+// mascaraConRecorte junta el recorte actual (si no es un rectángulo) con la máscara suave, para
+// componer de una vez algo dibujado sin recortar.
+func (it *Interprete) mascaraConRecorte() *Cobertura {
+	rc := it.gs.Rec
+	if rc.esRect() {
+		return it.gs.Mascara
+	}
+	if it.memoMasc.rc == rc && it.memoMasc.m == it.gs.Mascara {
+		return it.memoMasc.res
+	}
+	cov := rc.cobertura()
+	res := &Cobertura{R: cov.R, A: append([]float32(nil), cov.A...)}
+	if it.gs.Mascara != nil {
+		res = multiplicar(res, it.gs.Mascara)
+		if res == nil {
+			res = &Cobertura{}
+		}
+	}
+	it.memoMasc.rc, it.memoMasc.m, it.memoMasc.res = rc, it.gs.Mascara, res
+	return res
+}
+
+var sinCacheGrupos = os.Getenv("GOPDF_SINCACHE") != ""

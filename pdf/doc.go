@@ -1,0 +1,667 @@
+package pdf
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"runtime"
+	"sync"
+	"syscall"
+)
+
+// Entrada de la tabla xref. tipo 1: off es la posición en el fichero; tipo 2: off es el número del object
+// stream e idx el índice dentro de él.
+type entrada struct {
+	off  int64
+	idx  int32
+	tipo uint8
+}
+
+type objStm struct {
+	datos []byte
+	offs  []int32 // posición de cada objeto dentro de datos
+	nums  []int32
+	err   error
+	once  sync.Once
+}
+
+// Doc es un documento abierto. Es seguro usarlo desde varias goroutines.
+type Doc struct {
+	Datos   []byte
+	Trailer Dict
+	xref    []entrada
+
+	mu      sync.Mutex
+	cache   map[int]any
+	stms    map[int]*objStm
+	mapeo   bool
+	paginas *arbol
+	// Tras PrecargarObjStms: object streams por número de objeto.
+	precarga sync.Once
+	stmDir   []*objStm
+	nodos    []nodoIdx // índice de nodos del árbol de páginas, por número de objeto (tras la precarga)
+}
+
+// Abrir mapea el fichero en memoria y lee su tabla xref.
+func Abrir(ruta string) (*Doc, error) {
+	f, err := os.Open(ruta)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	n := st.Size()
+	if n == 0 {
+		return nil, errors.New("fichero vacío")
+	}
+	datos, err := syscall.Mmap(int(f.Fd()), 0, int(n), syscall.PROT_READ, syscall.MAP_SHARED)
+	if err != nil {
+		return nil, err
+	}
+	d := &Doc{Datos: datos, cache: map[int]any{}, stms: map[int]*objStm{}, mapeo: true}
+	if err := d.leerXref(); err != nil || d.Trailer["Root"] == nil {
+		if err2 := d.reconstruir(); err2 != nil {
+			if err == nil {
+				err = err2
+			}
+			return nil, fmt.Errorf("xref: %v", err)
+		}
+	}
+	return d, nil
+}
+
+// Cerrar libera el mapa del fichero.
+func (d *Doc) Cerrar() {
+	if d.mapeo {
+		syscall.Munmap(d.Datos)
+		d.mapeo = false
+	}
+}
+
+func (d *Doc) ponerEntrada(num int, e entrada) {
+	if num < 0 || num > 1<<28 {
+		return
+	}
+	if num >= len(d.xref) {
+		n := len(d.xref)*2 + 16
+		if n <= num {
+			n = num + 16
+		}
+		nx := make([]entrada, n)
+		copy(nx, d.xref)
+		d.xref = nx
+	}
+	if d.xref[num].tipo == 0 {
+		d.xref[num] = e
+	}
+}
+
+func (d *Doc) leerXref() error {
+	b := d.Datos
+	ini := len(b) - 2048
+	if ini < 0 {
+		ini = 0
+	}
+	k := bytes.LastIndex(b[ini:], []byte("startxref"))
+	if k < 0 {
+		return errors.New("sin startxref")
+	}
+	off, _, ok := LeerNumero(b, SaltarBlancos(b, ini+k+9))
+	o, ok2 := off.(int)
+	if !ok || !ok2 {
+		return errors.New("startxref inválido")
+	}
+	vistos := map[int]bool{}
+	pos := o
+	for n := 0; n < 1000; n++ {
+		if pos <= 0 || pos >= len(b) || vistos[pos] {
+			break
+		}
+		vistos[pos] = true
+		var tr Dict
+		var err error
+		i := SaltarBlancos(b, pos)
+		if bytes.HasPrefix(b[i:], []byte("xref")) {
+			tr, err = d.xrefClasica(i + 4)
+		} else {
+			tr, err = d.xrefStream(i)
+		}
+		if err != nil {
+			if d.Trailer == nil {
+				return err
+			}
+			break
+		}
+		if d.Trailer == nil {
+			d.Trailer = tr
+		}
+		if xs, ok := tr["XRefStm"].(int); ok {
+			if _, err := d.xrefStream(xs); err != nil {
+				_ = err
+			}
+		}
+		prev, ok := Int(tr["Prev"])
+		if !ok {
+			break
+		}
+		pos = prev
+	}
+	if d.Trailer == nil {
+		return errors.New("sin trailer")
+	}
+	return nil
+}
+
+func (d *Doc) xrefClasica(i int) (Dict, error) {
+	b := d.Datos
+	for {
+		i = SaltarBlancos(b, i)
+		if i >= len(b) {
+			return nil, errors.New("xref truncada")
+		}
+		if bytes.HasPrefix(b[i:], []byte("trailer")) {
+			p := &parser{b: b, i: i + 7}
+			o, err := p.objeto(0)
+			if err != nil {
+				return nil, err
+			}
+			tr, ok := o.(Dict)
+			if !ok {
+				return nil, errors.New("trailer inválido")
+			}
+			return tr, nil
+		}
+		a, j, ok := LeerNumero(b, i)
+		if !ok {
+			return nil, errors.New("subsección xref inválida")
+		}
+		c, j2, ok2 := LeerNumero(b, SaltarBlancos(b, j))
+		primero, okA := a.(int)
+		cuenta, okC := c.(int)
+		if !ok2 || !okA || !okC || cuenta < 0 {
+			return nil, errors.New("subsección xref inválida")
+		}
+		i = j2
+		if cuenta > 0 {
+			d.ponerEntrada(primero+cuenta-1, entrada{}) // reserva
+		}
+		for k := 0; k < cuenta; k++ {
+			i = SaltarBlancos(b, i)
+			// "oooooooooo ggggg n" (lo leemos con tolerancia por si no mide 20 bytes)
+			ov, j, ok := LeerNumero(b, i)
+			if !ok {
+				return nil, errors.New("entrada xref inválida")
+			}
+			j = SaltarBlancos(b, j)
+			_, j, _ = LeerNumero(b, j)
+			j = SaltarBlancos(b, j)
+			if j >= len(b) {
+				return nil, errors.New("xref truncada")
+			}
+			tipo := b[j]
+			i = j + 1
+			num := primero + k
+			if num == 0 {
+				continue
+			}
+			ofs, _ := Int(ov)
+			if tipo == 'n' && num < len(d.xref) && d.xref[num].tipo == 0 {
+				d.xref[num] = entrada{off: int64(ofs), tipo: 1}
+			} else if tipo == 'f' && num < len(d.xref) && d.xref[num].tipo == 0 {
+				d.xref[num].tipo = 3 // libre: bloquea entradas más antiguas
+			}
+		}
+	}
+}
+
+func (d *Doc) xrefStream(i int) (Dict, error) {
+	b := d.Datos
+	// "n g obj"
+	_, j, ok := LeerNumero(b, SaltarBlancos(b, i))
+	if !ok {
+		return nil, errors.New("xref stream: sin número")
+	}
+	_, j, ok = LeerNumero(b, SaltarBlancos(b, j))
+	if !ok {
+		return nil, errors.New("xref stream: sin generación")
+	}
+	j = SaltarBlancos(b, j)
+	if !bytes.HasPrefix(b[j:], []byte("obj")) {
+		return nil, errors.New("xref stream: sin obj")
+	}
+	p := &parser{b: b, i: j + 3, doc: nil}
+	o, err := p.objeto(0)
+	if err != nil {
+		return nil, err
+	}
+	s, ok := o.(*Stream)
+	if !ok {
+		return nil, errors.New("xref stream: no es un stream")
+	}
+	datos, err := Decodificar(s, nil)
+	if err != nil {
+		return nil, err
+	}
+	w, ok := s.Dict["W"].(Array)
+	if !ok || len(w) < 3 {
+		return nil, errors.New("xref stream: /W inválido")
+	}
+	var ws [3]int
+	total := 0
+	for k := 0; k < 3; k++ {
+		ws[k], _ = Int(w[k])
+		if ws[k] < 0 || ws[k] > 8 {
+			return nil, errors.New("xref stream: /W inválido")
+		}
+		total += ws[k]
+	}
+	if total == 0 {
+		return nil, errors.New("xref stream: /W vacío")
+	}
+	size, _ := Int(s.Dict["Size"])
+	indice := []int{0, size}
+	if ix, ok := s.Dict["Index"].(Array); ok && len(ix) >= 2 {
+		indice = indice[:0]
+		for _, v := range ix {
+			n, _ := Int(v)
+			indice = append(indice, n)
+		}
+	}
+	campo := func(p []byte) int64 {
+		var v int64
+		for _, c := range p {
+			v = v<<8 | int64(c)
+		}
+		return v
+	}
+	pos := 0
+	for k := 0; k+1 < len(indice); k += 2 {
+		primero, cuenta := indice[k], indice[k+1]
+		if cuenta > 0 {
+			d.ponerEntrada(primero+cuenta-1, entrada{})
+		}
+		for n := 0; n < cuenta; n++ {
+			if pos+total > len(datos) {
+				break
+			}
+			fila := datos[pos : pos+total]
+			pos += total
+			tipo := int64(1)
+			if ws[0] > 0 {
+				tipo = campo(fila[:ws[0]])
+			}
+			f1 := campo(fila[ws[0] : ws[0]+ws[1]])
+			f2 := campo(fila[ws[0]+ws[1]:])
+			num := primero + n
+			if num == 0 || num >= len(d.xref) || d.xref[num].tipo != 0 {
+				continue
+			}
+			switch tipo {
+			case 0:
+				d.xref[num].tipo = 3
+			case 1:
+				d.xref[num] = entrada{off: f1, tipo: 1}
+			case 2:
+				d.xref[num] = entrada{off: f1, idx: int32(f2), tipo: 2}
+			}
+		}
+	}
+	return s.Dict, nil
+}
+
+// reconstruir busca "n g obj" en todo el fichero cuando la xref está rota.
+func (d *Doc) reconstruir() error {
+	b := d.Datos
+	d.xref = nil
+	d.Trailer = nil
+	var tr Dict
+	for i := 0; i < len(b); {
+		k := bytes.Index(b[i:], []byte("obj"))
+		if k < 0 {
+			break
+		}
+		k += i
+		i = k + 3
+		// Retrocede: blancos, generación, blancos, número.
+		j := k - 1
+		for j >= 0 && esBlanco[b[j]] {
+			j--
+		}
+		fg := j + 1
+		for j >= 0 && b[j] >= '0' && b[j] <= '9' {
+			j--
+		}
+		if j+1 == fg {
+			continue
+		}
+		fn := j
+		for j >= 0 && esBlanco[b[j]] {
+			j--
+		}
+		if j == fn {
+			continue
+		}
+		fin := j + 1
+		for j >= 0 && b[j] >= '0' && b[j] <= '9' {
+			j--
+		}
+		if j+1 == fin {
+			continue
+		}
+		num := 0
+		for _, c := range b[j+1 : fin] {
+			num = num*10 + int(c-'0')
+			if num > 1<<28 {
+				break
+			}
+		}
+		if num <= 0 || num > 1<<28 {
+			continue
+		}
+		if num >= len(d.xref) {
+			nx := make([]entrada, num*2+16)
+			copy(nx, d.xref)
+			d.xref = nx
+		}
+		d.xref[num] = entrada{off: int64(j + 1), tipo: 1}
+	}
+	for i := 0; ; {
+		k := bytes.Index(b[i:], []byte("trailer"))
+		if k < 0 {
+			break
+		}
+		p := &parser{b: b, i: i + k + 7}
+		if o, err := p.objeto(0); err == nil {
+			if t, ok := o.(Dict); ok && t["Root"] != nil {
+				tr = t
+			}
+		}
+		i += k + 7
+	}
+	if tr == nil {
+		// Busca un catálogo a mano.
+		for n := range d.xref {
+			if d.xref[n].tipo != 1 {
+				continue
+			}
+			if dd, ok := d.Obj(n).(Dict); ok && dd["Type"] == Name("Catalog") {
+				tr = Dict{"Root": Ref{n, 0}}
+				break
+			}
+		}
+	}
+	if tr == nil {
+		return errors.New("no se encuentra el catálogo")
+	}
+	d.Trailer = tr
+	return nil
+}
+
+// NumObjetos es el tamaño de la tabla xref.
+func (d *Doc) NumObjetos() int { return len(d.xref) }
+
+// Obj devuelve el objeto indirecto número n (nil si no existe).
+func (d *Doc) Obj(n int) any {
+	if n <= 0 || n >= len(d.xref) {
+		return nil
+	}
+	d.mu.Lock()
+	if o, ok := d.cache[n]; ok {
+		d.mu.Unlock()
+		return o
+	}
+	d.mu.Unlock()
+	o := d.leerObj(n)
+	d.mu.Lock()
+	d.cache[n] = o
+	d.mu.Unlock()
+	return o
+}
+
+func (d *Doc) leerObj(n int) any {
+	e := d.xref[n]
+	switch e.tipo {
+	case 1:
+		b := d.Datos
+		i := int(e.off)
+		if i < 0 || i >= len(b) {
+			return nil
+		}
+		_, j, ok := LeerNumero(b, SaltarBlancos(b, i))
+		if !ok {
+			return nil
+		}
+		_, j, ok = LeerNumero(b, SaltarBlancos(b, j))
+		if !ok {
+			return nil
+		}
+		j = SaltarBlancos(b, j)
+		if !bytes.HasPrefix(b[j:], []byte("obj")) {
+			return nil
+		}
+		p := &parser{b: b, i: j + 3, doc: d}
+		o, err := p.objeto(0)
+		if err != nil {
+			return nil
+		}
+		if s, ok := o.(*Stream); ok {
+			s.Ref = Ref{n, 0}
+		}
+		return o
+	case 4:
+		p := &parser{b: d.stmDir[e.off].datos, i: int(e.idx), doc: d}
+		o, err := p.objeto(0)
+		if err != nil {
+			return nil
+		}
+		return o
+	case 2:
+		st := d.objStream(int(e.off))
+		if st == nil || st.err != nil {
+			return nil
+		}
+		k := int(e.idx)
+		if k < 0 || k >= len(st.offs) || int(st.nums[k]) != n {
+			// El índice no cuadra: búsqueda lineal.
+			k = -1
+			for t, m := range st.nums {
+				if int(m) == n {
+					k = t
+					break
+				}
+			}
+			if k < 0 {
+				return nil
+			}
+		}
+		p := &parser{b: st.datos, i: int(st.offs[k]), doc: d}
+		o, err := p.objeto(0)
+		if err != nil {
+			return nil
+		}
+		return o
+	}
+	return nil
+}
+
+func (d *Doc) objStream(n int) *objStm {
+	d.mu.Lock()
+	st := d.stms[n]
+	if st == nil {
+		st = &objStm{}
+		d.stms[n] = st
+	}
+	d.mu.Unlock()
+	st.once.Do(func() { st.cargar(d, n) })
+	return st
+}
+
+func (st *objStm) cargar(d *Doc, n int) {
+	s, ok := d.Obj(n).(*Stream)
+	if !ok {
+		st.err = errors.New("object stream ausente")
+		return
+	}
+	datos, err := Decodificar(s, d)
+	if err != nil {
+		st.err = err
+		return
+	}
+	cuantos, _ := Int(d.Resolver(s.Dict["N"]))
+	first, _ := Int(d.Resolver(s.Dict["First"]))
+	if cuantos < 0 || cuantos > 1<<24 || first < 0 || first > len(datos) {
+		st.err = errors.New("object stream inválido")
+		return
+	}
+	st.datos = datos
+	st.offs = make([]int32, 0, cuantos)
+	st.nums = make([]int32, 0, cuantos)
+	i := 0
+	for k := 0; k < cuantos; k++ {
+		na, j, ok := leerEntero(datos, SaltarBlancos(datos, i))
+		if !ok {
+			a, j1, ok := LeerNumero(datos, SaltarBlancos(datos, i))
+			if !ok {
+				break
+			}
+			na, _ = Int(a)
+			j = j1
+		}
+		nb, j2, ok := leerEntero(datos, SaltarBlancos(datos, j))
+		if !ok {
+			b, j3, ok := LeerNumero(datos, SaltarBlancos(datos, j))
+			if !ok {
+				break
+			}
+			nb, _ = Int(b)
+			j2 = j3
+		}
+		i = j2
+		st.nums = append(st.nums, int32(na))
+		st.offs = append(st.offs, int32(first+nb))
+	}
+}
+
+// PrecargarObjStms descomprime en paralelo todos los object streams del documento. Sirve cuando hay que
+// recorrer muchos objetos repartidos por ellos (árboles de páginas enormes).
+func (d *Doc) PrecargarObjStms() {
+	d.precarga.Do(d.precargar)
+}
+
+func (d *Doc) precargar() {
+	vistos := make([]bool, len(d.xref))
+	var lista []int
+	for _, e := range d.xref {
+		if e.tipo == 2 && e.off > 0 && int(e.off) < len(vistos) && !vistos[e.off] {
+			vistos[e.off] = true
+			lista = append(lista, int(e.off))
+		}
+	}
+	if len(lista) < 8 {
+		return
+	}
+	var wg sync.WaitGroup
+	trabajos := make(chan int, len(lista))
+	for _, n := range lista {
+		trabajos <- n
+	}
+	close(trabajos)
+	nodos := make([]nodoIdx, len(d.xref))
+	for w := 0; w < runtime.NumCPU(); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for n := range trabajos {
+				// Cada stream se indexa nada más descomprimirlo, mientras sigue en la caché.
+				indexarStm(d.objStream(n), nodos)
+			}
+		}()
+	}
+	wg.Wait()
+	d.nodos = nodos
+	// Acceso directo: cada entrada de un objeto comprimido apunta ya a su posición dentro de los datos
+	// descomprimidos (tipo 4), sin cerrojo ni búsqueda.
+	dir := make([]*objStm, len(d.xref))
+	for _, n := range lista {
+		if st := d.stms[n]; st != nil && st.err == nil {
+			dir[n] = st
+		}
+	}
+	for n, e := range d.xref {
+		ok := e.tipo == 2 && int(e.off) < len(dir)
+		var st *objStm
+		k := int(e.idx)
+		if ok {
+			st = dir[e.off]
+			ok = st != nil && k >= 0 && k < len(st.offs) && int(st.nums[k]) == n
+		}
+		if !ok {
+			// Un nodo indexado desde un stream que la tabla no reconoce como suyo (una revisión posterior
+			// lo cambió, por ejemplo) no vale: así el recorrido no tiene que mirar la tabla en cada salto.
+			if n < len(nodos) && nodos[n].fl != 0 {
+				nodos[n] = nodoIdx{}
+			}
+			continue
+		}
+		d.xref[n] = entrada{off: e.off, idx: st.offs[k], tipo: 4}
+	}
+	d.stmDir = dir
+}
+
+// Resolver sigue las referencias indirectas.
+func (d *Doc) Resolver(o any) any {
+	for k := 0; k < 32; k++ {
+		r, ok := o.(Ref)
+		if !ok {
+			return o
+		}
+		o = d.Obj(r.N)
+	}
+	return nil
+}
+
+// Atajos para leer valores ya resueltos.
+func (d *Doc) Dic(o any) Dict {
+	switch v := d.Resolver(o).(type) {
+	case Dict:
+		return v
+	case *Stream:
+		return v.Dict
+	}
+	return nil
+}
+
+func (d *Doc) Arr(o any) Array {
+	a, _ := d.Resolver(o).(Array)
+	return a
+}
+
+func (d *Doc) Num(o any) (float64, bool) { return Num(d.Resolver(o)) }
+
+func (d *Doc) Nombre(o any) Name {
+	n, _ := d.Resolver(o).(Name)
+	return n
+}
+
+func (d *Doc) Str(o any) *Stream {
+	s, _ := d.Resolver(o).(*Stream)
+	return s
+}
+
+// Nums lee un array de números.
+func (d *Doc) Nums(o any) []float64 {
+	a := d.Arr(o)
+	out := make([]float64, 0, len(a))
+	for _, v := range a {
+		f, _ := d.Num(v)
+		out = append(out, f)
+	}
+	return out
+}
+
+// Catalogo devuelve el diccionario /Root.
+func (d *Doc) Catalogo() Dict { return d.Dic(d.Trailer["Root"]) }

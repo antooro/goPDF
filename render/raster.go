@@ -1,0 +1,598 @@
+package render
+
+import (
+	"math"
+	"runtime"
+	"sync"
+	"sync/atomic"
+)
+
+// Cobertura es una máscara densa de valores en [0, 1] sobre el rectángulo R (fila a fila).
+type Cobertura struct {
+	R IRect
+	A []float32
+	// Fil, si no es nil, da para cada fila el intervalo [a, b] (relativo a R.X0) fuera del cual la cobertura
+	// es cero. Sirve para no recorrer la caja entera de figuras finas y en diagonal.
+	Fil []int32
+	// retenida: la usa una grabación (ver Lienzo.grab), no vuelve al pool.
+	retenida bool
+}
+
+func (c *Cobertura) retener() {
+	if c != nil {
+		c.retenida = true
+	}
+}
+
+// areaFilas suma la anchura de los intervalos de cada fila.
+func areaFilas(rng []int32) int {
+	t := 0
+	for y := 0; 2*y+1 < len(rng); y++ {
+		if a, b := rng[2*y], rng[2*y+1]; a <= b {
+			t += int(b-a) + 1
+		}
+	}
+	return t
+}
+
+// Util es el número de píxeles que pueden tener cobertura.
+func (c *Cobertura) Util() int {
+	if c.Fil == nil {
+		return c.R.W() * c.R.H()
+	}
+	return areaFilas(c.Fil)
+}
+
+func rangosVacios(h int) []int32 {
+	r := make([]int32, 2*h)
+	for i := 0; i < h; i++ {
+		r[2*i], r[2*i+1] = 1<<30, -1
+	}
+	return r
+}
+
+// devolverAcc deja a cero lo tocado del acumulador y lo devuelve al pool.
+func devolverAcc(acc []float32, rng []int32, w int) {
+	st := w + 2
+	for y := 0; 2*y+1 < len(rng); y++ {
+		a, b := int(rng[2*y]), int(rng[2*y+1])
+		if a > b {
+			continue
+		}
+		clear(acc[y*st+a : y*st+min(st, b+1)])
+	}
+	poolAcc.Put(acc[:0])
+}
+
+// Lineas es una lista de segmentos en coordenadas de dispositivo: x0 y0 x1 y1 seguidos.
+type Lineas struct {
+	S                      []float64
+	MinX, MinY, MaxX, MaxY float64
+	// Trozos: más segmentos, que van detrás de S y en este orden (los contornos de un trazo enorme hechos
+	// en paralelo, sin copiarlos a S). Solo los lee el rasterizador; quien encola mira NSegs.
+	Trozos [][]float64
+	// Memoria de trabajo de circulo (aparte: no hace falta ponerla a cero en cada llamada).
+	tmp    *[128]float64
+	limpio []float64 // memoria de trabajo de trazarPoli
+}
+
+// NSegs: número de segmentos, con los de los trozos.
+func (l *Lineas) NSegs() int {
+	n := len(l.S) / 4
+	for _, t := range l.Trozos {
+		n += len(t) / 4
+	}
+	return n
+}
+
+// listas: S y los trozos, en orden.
+func (l *Lineas) listas() [][]float64 {
+	if len(l.Trozos) == 0 {
+		return [][]float64{l.S}
+	}
+	return append([][]float64{l.S}, l.Trozos...)
+}
+
+func NuevasLineas() *Lineas {
+	return &Lineas{MinX: math.Inf(1), MinY: math.Inf(1), MaxX: math.Inf(-1), MaxY: math.Inf(-1)}
+}
+
+func (l *Lineas) Add(x0, y0, x1, y1 float64) {
+	if y0 == y1 {
+		// Las horizontales no aportan área, pero sí caja (para trazos finos da igual).
+		return
+	}
+	if math.IsNaN(x0+y0+x1+y1) || math.IsInf(x0+y0+x1+y1, 0) {
+		return
+	}
+	l.S = append(l.S, x0, y0, x1, y1)
+	l.MinX = min(l.MinX, x0, x1)
+	l.MaxX = max(l.MaxX, x0, x1)
+	l.MinY = min(l.MinY, y0, y1)
+	l.MaxY = max(l.MaxY, y0, y1)
+}
+
+// Reiniciar vacía las líneas conservando la memoria.
+func (l *Lineas) Reiniciar() *Lineas {
+	l.S = l.S[:0]
+	clear(l.Trozos)
+	l.Trozos = l.Trozos[:0]
+	l.MinX, l.MinY, l.MaxX, l.MaxY = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
+	return l
+}
+
+var poolCov = sync.Pool{}
+
+// pedirCov da un búfer de cobertura a cero. Lo que vuelve al pool vuelve a cero (ver Soltar).
+func pedirCov(n int) []float32 {
+	if n < 1<<14 {
+		return make([]float32, n) // las pequeñas (glifos) no pasan por el pool
+	}
+	if v := poolCov.Get(); v != nil {
+		b := v.([]float32)
+		if cap(b) >= n {
+			return b[:n]
+		}
+	}
+	// Capacidad redondeada a potencia de dos: así las coberturas de tamaños parecidos se reutilizan.
+	c := 1 << 14
+	for c < n {
+		c <<= 1
+	}
+	return make([]float32, n, c)
+}
+
+// Soltar devuelve la memoria de una cobertura que ya no se va a usar.
+func (c *Cobertura) Soltar() {
+	if c == nil || c.retenida || cap(c.A) < 1<<14 {
+		return
+	}
+	w := c.R.W()
+	if c.Fil == nil || len(c.Fil) != 2*c.R.H() {
+		clear(c.A)
+	} else {
+		for y := 0; y < c.R.H(); y++ {
+			a, b := int(c.Fil[2*y]), int(c.Fil[2*y+1])
+			if a <= b {
+				clear(c.A[y*w+a : y*w+min(w, b+1)])
+			}
+		}
+	}
+	poolCov.Put(c.A[:0])
+	c.A = nil
+}
+
+func (l *Lineas) Caja() Rect { return Rect{l.MinX, l.MinY, l.MaxX, l.MaxY} }
+
+func (l *Lineas) Vacia() bool { return len(l.S) == 0 && len(l.Trozos) == 0 }
+
+var poolAcc = sync.Pool{}
+
+func pedirAcc(n int) []float32 {
+	if v := poolAcc.Get(); v != nil {
+		b := v.([]float32)
+		if cap(b) >= n {
+			// Lo que vuelve al pool vuelve a cero (ver devolverAcc).
+			return b[:n]
+		}
+	}
+	return make([]float32, n)
+}
+
+// Rasterizar calcula la cobertura de las líneas dentro de lim, con la regla no nula o par-impar.
+func Rasterizar(l *Lineas, lim IRect, parImpar bool) *Cobertura {
+	m := modoNoNulo
+	if parImpar {
+		m = modoParImpar
+	}
+	return RasterizarModo(l, lim, m)
+}
+
+const (
+	modoNoNulo = iota
+	modoParImpar
+	// modoDensidad: la suma de áreas se toma como densidad de muchos subtrazados finos e independientes
+	// (cobertura 1 - e^-a), que es lo que se ve cuando miles de figuras menores que un píxel se solapan.
+	modoDensidad
+)
+
+func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
+	parImpar := modo
+	if l.Vacia() {
+		return nil
+	}
+	r := l.Caja().Pixeles()
+	r.X1++ // la última columna puede recibir área
+	r = r.Interseca(lim)
+	if r.Vacio() {
+		return nil
+	}
+	w, h := r.W(), r.H()
+	cov := &Cobertura{R: r, A: pedirCov(w * h)}
+	// Para máscaras grandes repartimos por franjas horizontales.
+	listas := l.listas()
+	nseg := l.NSegs()
+	trabajo := nseg*8 + w*h
+	nw := runtime.NumCPU()
+	// Lo que cuesta acumular es proporcional al perímetro en celdas, no a la caja: una línea diagonal fina
+	// tiene una caja enorme y casi nada que hacer.
+	perim := 0.0
+	if trabajo >= 1<<20 && h >= 64 && nseg*8 < 1<<20 {
+		// (con nseg·8 >= 2^20 el perímetro no cambia la decisión)
+		for _, S := range listas {
+			for k := 0; k+3 < len(S); k += 4 {
+				perim += math.Abs(S[k+2]-S[k]) + math.Abs(S[k+3]-S[k+1])
+			}
+		}
+	}
+	if trabajo < 1<<20 || h < 64 || nw == 1 || float64(nseg)*8+perim*4 < 1<<20 {
+		acc := pedirAcc((w + 2) * h)
+		rng := rangosVacios(h)
+		for _, S := range listas {
+			acumular(S, acc, rng, r.X0, r.Y0, w, h, 0, h)
+		}
+		// Integrar sí escala con el área tocada: en paralelo si es mucha.
+		paralelo(0, h, areaFilas(rng), func(ya, yb int) {
+			integrar(acc, rng, cov.A, w, h, ya, yb, parImpar)
+		})
+		devolverAcc(acc, rng, w)
+		cov.Fil = rng
+		return cov
+	}
+	// Franjas: cada una recorre los segmentos que la cruzan.
+	nf := nw * 4
+	if nf > h {
+		nf = h
+	}
+	alto := (h + nf - 1) / nf
+	fil := make([]int32, 2*h)
+	if nseg >= 1<<16 {
+		rasterizarClasificado(listas, nseg, r, alto, cov, fil, modo, nw)
+		cov.Fil = fil
+		return cov
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, nw)
+	for f := 0; f < nf; f++ {
+		ya, yb := f*alto, min((f+1)*alto, h)
+		if ya >= yb {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(f, ya, yb int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			// Cada franja recorre todos los segmentos (acumular descarta deprisa los que no la cruzan), en
+			// el mismo orden: sin repartir ni copiar nada antes.
+			acc := pedirAcc((w + 2) * (yb - ya))
+			rng := rangosVacios(yb - ya)
+			acumular(l.S, acc, rng, r.X0, r.Y0+ya, w, yb-ya, 0, yb-ya)
+			integrar(acc, rng, cov.A[ya*w:yb*w], w, yb-ya, 0, yb-ya, parImpar)
+			devolverAcc(acc, rng, w)
+			copy(fil[2*ya:2*yb], rng)
+		}(f, ya, yb)
+	}
+	wg.Wait()
+	cov.Fil = fil
+	return cov
+}
+
+// rasterizarClasificado es el reparto por franjas para muchos segmentos: en vez de que cada franja
+// recorra todos, primero se apunta (en paralelo, por piezas seguidas) qué segmentos cruza cada franja, y
+// luego cada franja acumula solo los suyos, en el mismo orden relativo. Los que no la cruzan no le
+// aportan nada (acumular los descarta), así que el resultado es idéntico.
+func rasterizarClasificado(listas [][]float64, nseg int, r IRect, alto int, cov *Cobertura, fil []int32, modo, nw int) {
+	w, h := r.W(), r.H()
+	nf := (h + alto - 1) / alto
+	type pieza struct {
+		s   []float64
+		cub [][]int32 // por franja, desplazamientos (en float64) de sus segmentos en s
+	}
+	objetivo := 4 * max(1<<14, nseg/(2*nw)+1)
+	var piezas []*pieza
+	for _, S := range listas {
+		for a := 0; a+3 < len(S); a += objetivo {
+			piezas = append(piezas, &pieza{s: S[a:min(len(S), a+objetivo)]})
+		}
+	}
+	// Franja f: filas absolutas [Y0 + f·alto, Y0 + min((f+1)·alto, h)), las mismas que abajo.
+	aya := func(f int) float64 { return float64(r.Y0 + f*alto) }
+	ayb := func(f int) float64 { return float64(r.Y0 + min((f+1)*alto, h)) }
+	var sig atomic.Int64
+	var wg sync.WaitGroup
+	for g := 0; g < min(nw, len(piezas)); g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(sig.Add(1)) - 1
+				if i >= len(piezas) {
+					return
+				}
+				pz := piezas[i]
+				pz.cub = make([][]int32, nf)
+				s := pz.s
+				for k := 0; k+3 < len(s); k += 4 {
+					lo, hi := min(s[k+1], s[k+3]), max(s[k+1], s[k+3])
+					// La franja f cuenta si hi > aya(f) y lo < ayb(f) (como el filtro de acumular).
+					fa := int(math.Floor((lo - float64(r.Y0)) / float64(alto)))
+					fa = max(0, min(fa, nf-1))
+					for fa > 0 && ayb(fa-1) > lo {
+						fa--
+					}
+					for fa < nf && !(ayb(fa) > lo) {
+						fa++
+					}
+					for f := fa; f < nf && aya(f) < hi; f++ {
+						pz.cub[f] = append(pz.cub[f], int32(k))
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	sig.Store(0)
+	for g := 0; g < min(nw, nf); g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				f := int(sig.Add(1)) - 1
+				if f >= nf {
+					return
+				}
+				ya, yb := f*alto, min((f+1)*alto, h)
+				acc := pedirAcc((w + 2) * (yb - ya))
+				rng := rangosVacios(yb - ya)
+				for _, pz := range piezas {
+					for _, k := range pz.cub[f] {
+						acumular(pz.s[k:k+4], acc, rng, r.X0, r.Y0+ya, w, yb-ya, 0, yb-ya)
+					}
+				}
+				integrar(acc, rng, cov.A[ya*w:yb*w], w, yb-ya, 0, yb-ya, modo)
+				devolverAcc(acc, rng, w)
+				copy(fil[2*ya:2*yb], rng)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// integrar convierte las áreas acumuladas en cobertura, fila a fila.
+func integrar(acc []float32, rng []int32, out []float32, w, h, ya, yb int, modo int) {
+	st := w + 2
+	for y := ya; y < yb; y++ {
+		x0, x1 := 0, w
+		if rng != nil {
+			if rng[2*y] > rng[2*y+1] {
+				continue
+			}
+			x0, x1 = int(rng[2*y]), min(w, int(rng[2*y+1])+1)
+		}
+		fila := acc[y*st+x0 : y*st+st]
+		o := out[y*w+x0 : y*w+w]
+		w := x1 - x0
+		var s float32
+		if modo == modoDensidad {
+			for x := 0; x < w; x++ {
+				s += fila[x]
+				t := s
+				if t < 0 {
+					t = -t
+				}
+				o[x] = 1 - float32(math.Exp(-float64(t)))
+			}
+			continue
+		}
+		if modo == modoParImpar {
+			for x := 0; x < w; x++ {
+				s += fila[x]
+				t := s
+				if t < 0 {
+					t = -t
+				}
+				t = t - 2*float32(math.Floor(float64(t*0.5)))
+				if t > 1 {
+					t = 2 - t
+				}
+				o[x] = t
+			}
+		} else {
+			for x := 0; x < w; x++ {
+				s += fila[x]
+				t := s
+				if t < 0 {
+					t = -t
+				}
+				if t > 1 {
+					t = 1
+				}
+				o[x] = t
+			}
+		}
+	}
+}
+
+// acumular reparte el área con signo de cada segmento en acc (w+2 columnas por fila), relativo a (ox, oy).
+// Solo se tocan las filas [ya, yb).
+func acumular(segs []float64, acc []float32, rng []int32, ox, oy, w, h, ya, yb int) {
+	fw := float64(w)
+	// Filas [ya, yb) en coordenadas absolutas: un segmento entero por encima o por debajo no aporta nada.
+	aya, ayb := float64(ya+oy), float64(yb+oy)
+	for k := 0; k+3 < len(segs); k += 4 {
+		if sy0, sy1 := segs[k+1], segs[k+3]; (sy0 <= aya && sy1 <= aya) || (sy0 >= ayb && sy1 >= ayb) {
+			continue
+		}
+		x0, y0 := segs[k]-float64(ox), segs[k+1]-float64(oy)
+		x1, y1 := segs[k+2]-float64(ox), segs[k+3]-float64(oy)
+		// Recorte horizontal: lo que queda a la izquierda se pega a x = 0; a la derecha, a x = w.
+		if x0 < 0 && x1 < 0 {
+			linea(acc, rng, w, ya, yb, 0, y0, 0, y1)
+			continue
+		}
+		if x0 >= fw && x1 >= fw {
+			// A la derecha: no cubre nada, pero lo de su izquierda sigue cubierto hasta el final de la fila.
+			marcarDerecha(rng, w, ya, yb, y0, y1)
+			continue
+		}
+		if (x0 < 0) != (x1 < 0) || (x0 > fw) != (x1 > fw) {
+			// Partimos en los bordes.
+			cortes := [4]float64{}
+			nc := 0
+			if (x0 < 0) != (x1 < 0) {
+				cortes[nc] = (0 - x0) / (x1 - x0)
+				nc++
+			}
+			if (x0 > fw) != (x1 > fw) {
+				cortes[nc] = (fw - x0) / (x1 - x0)
+				nc++
+			}
+			if nc == 2 && cortes[0] > cortes[1] {
+				cortes[0], cortes[1] = cortes[1], cortes[0]
+			}
+			px, py := x0, y0
+			for c := 0; c <= nc; c++ {
+				t := 1.0
+				if c < nc {
+					t = cortes[c]
+				}
+				qx, qy := x0+(x1-x0)*t, y0+(y1-y0)*t
+				mx := (px + qx) / 2
+				if mx < 0 {
+					linea(acc, rng, w, ya, yb, 0, py, 0, qy)
+				} else if mx > fw {
+					marcarDerecha(rng, w, ya, yb, py, qy)
+				} else {
+					linea(acc, rng, w, ya, yb, clampf(px, 0, fw), py, clampf(qx, 0, fw), qy)
+				}
+				px, py = qx, qy
+			}
+			continue
+		}
+		linea(acc, rng, w, ya, yb, x0, y0, x1, y1)
+	}
+}
+
+func clampf(v, a, b float64) float64 {
+	if v < a {
+		return a
+	}
+	if v > b {
+		return b
+	}
+	return v
+}
+
+// linea acumula un segmento ya recortado en horizontal (0 <= x <= w).
+func linea(acc []float32, rng []int32, w, ya, yb int, x0, y0, x1, y1 float64) {
+	if y0 == y1 {
+		return
+	}
+	dir := float64(1)
+	if y0 > y1 {
+		dir = -1
+		x0, y0, x1, y1 = x1, y1, x0, y0
+	}
+	fya, fyb := float64(ya), float64(yb)
+	if y1 <= fya || y0 >= fyb {
+		return
+	}
+	dxdy := (x1 - x0) / (y1 - y0)
+	x := x0
+	if y0 < fya {
+		x += (fya - y0) * dxdy
+		y0 = fya
+	}
+	if y1 > fyb {
+		y1 = fyb
+	}
+	st := w + 2
+	yi0 := int(y0)
+	yi1 := int(math.Ceil(y1))
+	for y := yi0; y < yi1; y++ {
+		fy := float64(y)
+		dy := min(fy+1, y1) - max(fy, y0)
+		if dy <= 0 {
+			continue
+		}
+		xn := x + dxdy*dy
+		// Errores de redondeo del recorte horizontal: siempre dentro de [0, w].
+		if xn < 0 {
+			xn = 0
+		} else if xn > float64(w) {
+			xn = float64(w)
+		}
+		if x < 0 {
+			x = 0
+		} else if x > float64(w) {
+			x = float64(w)
+		}
+		d := dy * dir
+		base := y * st
+		xa, xb := x, xn
+		if xa > xb {
+			xa, xb = xb, xa
+		}
+		if xb > float64(w) {
+			xb = float64(w)
+		}
+		if xa > xb {
+			xa = xb
+		}
+		xaf := math.Floor(xa)
+		xai := int(xaf)
+		xbc := math.Ceil(xb)
+		xbi := int(xbc)
+		// Celdas tocadas en esta fila: de xai a max(xbi, xai+1).
+		if rng != nil {
+			if int32(xai) < rng[2*y] {
+				rng[2*y] = int32(xai)
+			}
+			if t := int32(max(xbi, xai+1)); t > rng[2*y+1] {
+				rng[2*y+1] = t
+			}
+		}
+		if xbi <= xai+1 {
+			xmf := 0.5*(x+xn) - xaf
+			acc[base+xai] += float32(d - d*xmf)
+			acc[base+xai+1] += float32(d * xmf)
+		} else {
+			s := 1 / (xb - xa)
+			x0f := xa - xaf
+			a0 := 0.5 * s * (1 - x0f) * (1 - x0f)
+			x1f := xb - xbc + 1
+			am := 0.5 * s * x1f * x1f
+			acc[base+xai] += float32(d * a0)
+			if xbi == xai+2 {
+				acc[base+xai+1] += float32(d * (1 - a0 - am))
+			} else {
+				a1 := s * (1.5 - x0f)
+				acc[base+xai+1] += float32(d * (a1 - a0))
+				ds := float32(d * s)
+				for xi := xai + 2; xi < xbi-1; xi++ {
+					acc[base+xi] += ds
+				}
+				a2 := a1 + float64(xbi-xai-3)*s
+				acc[base+xbi-1] += float32(d * (1 - a2 - am))
+			}
+			acc[base+xbi] += float32(d * am)
+		}
+		x = xn
+	}
+}
+
+// marcarDerecha extiende hasta el final las filas que cruza un segmento descartado por estar a la derecha.
+func marcarDerecha(rng []int32, w, ya, yb int, y0, y1 float64) {
+	if rng == nil {
+		return
+	}
+	if y0 > y1 {
+		y0, y1 = y1, y0
+	}
+	a := max(ya, int(math.Floor(y0)))
+	b := min(yb, int(math.Ceil(y1)))
+	for y := a; y < b; y++ {
+		rng[2*y+1] = int32(w + 1)
+	}
+}

@@ -1,0 +1,55 @@
+package pdf
+
+import (
+	"bytes"
+	"compress/zlib"
+	"crypto/sha256"
+	"math/rand"
+	"sync"
+	"testing"
+)
+
+func datosPrueba(n int) []byte {
+	r := rand.New(rand.NewSource(1))
+	b := make([]byte, n)
+	for i := range b {
+		switch {
+		case (i/7000)%3 == 0:
+			b[i] = byte(r.Intn(4) + 100 + (i/3)%50)
+		case (i/7000)%3 == 1:
+			b[i] = b[max(0, i-30000)]
+		default:
+			b[i] = byte(r.Intn(256))
+		}
+	}
+	return b
+}
+
+func TestInflarParalelo(t *testing.T) {
+	for _, nivel := range []int{1, 6, 9} {
+		orig := datosPrueba(60 << 20)
+		var z bytes.Buffer
+		w, _ := zlib.NewWriterLevel(&z, nivel)
+		w.Write(orig)
+		w.Close()
+		sal := make([]byte, len(orig))
+		var mu sync.Mutex
+		total, err := InflarParalelo(z.Bytes(), func(off int64, b []byte) {
+			mu.Lock()
+			copy(sal[off:], b)
+			mu.Unlock()
+		})
+		if err != nil {
+			t.Fatal(nivel, err)
+		}
+		if total != int64(len(orig)) || sha256.Sum256(sal) != sha256.Sum256(orig) {
+			for i := range orig {
+				if sal[i] != orig[i] {
+					t.Fatalf("nivel %d: total %d/%d, primera diferencia en %d", nivel, total, len(orig), i)
+				}
+			}
+			t.Fatalf("nivel %d: total %d/%d", nivel, total, len(orig))
+		}
+		t.Logf("nivel %d: %d -> %d bien", nivel, z.Len(), total)
+	}
+}

@@ -1,0 +1,1024 @@
+package render
+
+import (
+	"fmt"
+	"math"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"gopdf/pdf"
+)
+
+// Sombreado ya leído.
+type Sombreado struct {
+	Tipo  int
+	Esp   EspacioColor
+	F     Funcion
+	Dict  pdf.Dict
+	St    *pdf.Stream
+	Caja  []float64
+	Fondo []float64
+}
+
+func (it *Interprete) leerSombreado(o any) *Sombreado {
+	d := it.doc
+	var dic pdf.Dict
+	st := d.Str(o)
+	if st != nil {
+		dic = st.Dict
+	} else {
+		dic = d.Dic(o)
+	}
+	if dic == nil {
+		return nil
+	}
+	t, _ := pdf.Int(d.Resolver(dic["ShadingType"]))
+	s := &Sombreado{Tipo: t, Dict: dic, St: st}
+	s.Esp = it.c.espacio(d, dic["ColorSpace"], it.recursos)
+	if s.Esp == nil || s.Esp.N() == 0 {
+		s.Esp = esRGB{}
+	}
+	if fo := dic["Function"]; fo != nil {
+		s.F = it.c.funcion(d, fo)
+	}
+	s.Caja = d.Nums(dic["BBox"])
+	s.Fondo = d.Nums(dic["Background"])
+	return s
+}
+
+// sombreado ejecuta el operador sh: pinta el sombreado en toda la zona recortada.
+func (it *Interprete) sombreado(nombre pdf.Name) {
+	d := it.doc
+	o := d.Dic(it.recursos["Shading"])[nombre]
+	sh := it.leerSombreado(o)
+	if sh == nil {
+		return
+	}
+	lim := it.limite()
+	if len(sh.Caja) >= 4 {
+		r := Rect{min(sh.Caja[0], sh.Caja[2]), min(sh.Caja[1], sh.Caja[3]), max(sh.Caja[0], sh.Caja[2]), max(sh.Caja[1], sh.Caja[3])}
+		lim = lim.Interseca(r.Transformar(it.gs.CTM).Pixeles())
+	}
+	if lim.Vacio() {
+		return
+	}
+	var cov *Cobertura
+	if !it.gs.Rec.esRect() {
+		cov = it.gs.Rec.cobertura()
+	}
+	it.pintarSombreado(sh, it.gs.CTM, lim, cov, it.gs.AlfaR, false)
+}
+
+// pintarSombreado pinta sh (en el espacio que da ctm) dentro de lim y la cobertura cov (nil = todo).
+// conFondo: para patrones de sombreado, pintar /Background fuera de la forma.
+func (it *Interprete) pintarSombreado(sh *Sombreado, ctm Matriz, lim IRect, cov *Cobertura, alfa float32, conFondo bool) {
+	switch sh.Tipo {
+	case 1, 2, 3:
+		f := it.fuenteSombreado(sh, ctm)
+		if f == nil {
+			return
+		}
+		it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+	case 4, 5, 6, 7:
+		l := it.mallaEnLienzo(sh, ctm, lim)
+		if l == nil {
+			return
+		}
+		if cov != nil {
+			// El lienzo está en la caché: se trabaja sobre una copia.
+			l = &Lienzo{R: l.R, P: append([]float32(nil), l.P...)}
+			aplicarCoberturaLienzo(l, cov)
+		}
+		it.dest.ComponerLienzo(l, alfa, it.gs.Modo, it.gs.Mascara, lim)
+	}
+}
+
+// aplicarCoberturaLienzo multiplica un lienzo premultiplicado por una cobertura.
+func aplicarCoberturaLienzo(l *Lienzo, cov *Cobertura) {
+	for y := l.R.Y0; y < l.R.Y1; y++ {
+		for x := l.R.X0; x < l.R.X1; x++ {
+			var c float32
+			if y >= cov.R.Y0 && y < cov.R.Y1 && x >= cov.R.X0 && x < cov.R.X1 {
+				c = cov.A[(y-cov.R.Y0)*cov.R.W()+(x-cov.R.X0)]
+			}
+			p := l.P[4*((y-l.R.Y0)*l.R.W()+(x-l.R.X0)):]
+			p[0] *= c
+			p[1] *= c
+			p[2] *= c
+			p[3] *= c
+		}
+	}
+}
+
+// fuenteSombreado da una fuente de color para los sombreados 1, 2 y 3.
+func (it *Interprete) fuenteSombreado(sh *Sombreado, ctm Matriz) Fuente {
+	d := it.doc
+	switch sh.Tipo {
+	case 1:
+		if sh.F == nil {
+			return nil
+		}
+		dom := d.Nums(sh.Dict["Domain"])
+		if len(dom) < 4 {
+			dom = []float64{0, 1, 0, 1}
+		}
+		m := Identidad
+		if v := d.Nums(sh.Dict["Matrix"]); len(v) == 6 {
+			m = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
+		}
+		inv, ok := m.Mul(ctm).Inversa()
+		if !ok {
+			return nil
+		}
+		return &fuenteFuncion{inv: inv, dom: [4]float64{dom[0], dom[1], dom[2], dom[3]}, f: sh.F, esp: sh.Esp}
+	case 2, 3:
+		if sh.F == nil {
+			return nil
+		}
+		coords := d.Nums(sh.Dict["Coords"])
+		dom := d.Nums(sh.Dict["Domain"])
+		if len(dom) < 2 {
+			dom = []float64{0, 1}
+		}
+		ext := [2]bool{}
+		if e := d.Arr(sh.Dict["Extend"]); len(e) >= 2 {
+			ext[0], _ = d.Resolver(e[0]).(bool)
+			ext[1], _ = d.Resolver(e[1]).(bool)
+		}
+		inv, ok := ctm.Inversa()
+		if !ok {
+			return nil
+		}
+		f := &fuenteGradiente{inv: inv, tipo: sh.Tipo, t0: dom[0], t1: dom[1], ext: ext}
+		if sh.Tipo == 2 {
+			if len(coords) < 4 {
+				return nil
+			}
+			copy(f.c[:4], coords)
+		} else {
+			if len(coords) < 6 {
+				return nil
+			}
+			copy(f.c[:], coords)
+		}
+		// Tabla de colores.
+		var in [1]float64
+		out := make([]float64, 8)
+		n := sh.Esp.N()
+		for k := 0; k < len(f.lut)/3; k++ {
+			in[0] = f.t0 + (f.t1-f.t0)*float64(k)/float64(len(f.lut)/3-1)
+			sh.F.Eval(in[:], out[:max(n, sh.F.NumSalidas())])
+			r, g, b := sh.Esp.RGB(out[:n])
+			f.lut[3*k], f.lut[3*k+1], f.lut[3*k+2] = r, g, b
+		}
+		return f
+	}
+	return nil
+}
+
+type fuenteFuncion struct {
+	inv Matriz
+	dom [4]float64
+	f   Funcion
+	esp EspacioColor
+}
+
+// FuncionLote evalúa muchos puntos a la vez.
+type FuncionLote interface {
+	EvalLote(ins, outs [][]float64, n int)
+}
+
+func (s *fuenteFuncion) Fila(y, x0, x1 int, out []float32) {
+	if fl, ok := s.f.(FuncionLote); ok {
+		s.filaLote(fl, y, x0, x1, out)
+		return
+	}
+	n := s.esp.N()
+	var in [2]float64
+	var res [16]float64
+	nf := max(n, s.f.NumSalidas())
+	if nf > 16 {
+		nf = 16
+	}
+	py := float64(y) + 0.5
+	for x := x0; x < x1; x++ {
+		u, v := s.inv.Aplicar(float64(x)+0.5, py)
+		o := out[4*(x-x0) : 4*(x-x0)+4]
+		if u < s.dom[0] || u > s.dom[1] || v < s.dom[2] || v > s.dom[3] {
+			o[3] = 0
+			continue
+		}
+		in[0], in[1] = u, v
+		s.f.Eval(in[:], res[:nf])
+		o[0], o[1], o[2] = s.esp.RGB(res[:n])
+		o[3] = 1
+	}
+}
+
+type fuenteGradiente struct {
+	inv    Matriz
+	tipo   int
+	c      [6]float64
+	t0, t1 float64
+	ext    [2]bool
+	lut    [3 * 1024]float32
+}
+
+func (g *fuenteGradiente) Fila(y, x0, x1 int, out []float32) {
+	py := float64(y) + 0.5
+	n := len(g.lut)/3 - 1
+	for x := x0; x < x1; x++ {
+		u, v := g.inv.Aplicar(float64(x)+0.5, py)
+		o := out[4*(x-x0) : 4*(x-x0)+4]
+		s, ok := g.parametro(u, v)
+		if !ok {
+			o[3] = 0
+			continue
+		}
+		k := int(s*float64(n) + 0.5)
+		if k < 0 {
+			k = 0
+		}
+		if k > n {
+			k = n
+		}
+		o[0], o[1], o[2], o[3] = g.lut[3*k], g.lut[3*k+1], g.lut[3*k+2], 1
+	}
+}
+
+// parametro devuelve la posición normalizada [0,1] del punto en el gradiente.
+func (g *fuenteGradiente) parametro(u, v float64) (float64, bool) {
+	if g.tipo == 2 {
+		dx, dy := g.c[2]-g.c[0], g.c[3]-g.c[1]
+		den := dx*dx + dy*dy
+		var t float64
+		if den > 0 {
+			t = ((u-g.c[0])*dx + (v-g.c[1])*dy) / den
+		}
+		if t < 0 {
+			if !g.ext[0] {
+				return 0, false
+			}
+			t = 0
+		}
+		if t > 1 {
+			if !g.ext[1] {
+				return 0, false
+			}
+			t = 1
+		}
+		return t, true
+	}
+	// Radial: buscar el mayor s con |p - c(s)| = r(s), r(s) >= 0.
+	x0, y0, r0, x1, y1, r1 := g.c[0], g.c[1], g.c[2], g.c[3], g.c[4], g.c[5]
+	cdx, cdy, dr := x1-x0, y1-y0, r1-r0
+	pdx, pdy := u-x0, v-y0
+	a := cdx*cdx + cdy*cdy - dr*dr
+	b := pdx*cdx + pdy*cdy + r0*dr
+	c := pdx*pdx + pdy*pdy - r0*r0
+	var cand [2]float64
+	nc := 0
+	if math.Abs(a) < 1e-12 {
+		if b != 0 {
+			cand[0] = c / (2 * b)
+			nc = 1
+		}
+	} else {
+		disc := b*b - a*c
+		if disc < 0 {
+			return 0, false
+		}
+		sq := math.Sqrt(disc)
+		s1, s2 := (b+sq)/a, (b-sq)/a
+		if s1 < s2 {
+			s1, s2 = s2, s1
+		}
+		cand[0], cand[1] = s1, s2
+		nc = 2
+	}
+	for k := 0; k < nc; k++ {
+		s := cand[k]
+		if r0+s*dr < 0 {
+			continue
+		}
+		if s > 1 {
+			if !g.ext[1] {
+				continue
+			}
+			return 1, true
+		}
+		if s < 0 {
+			if !g.ext[0] {
+				continue
+			}
+			return 0, true
+		}
+		return s, true
+	}
+	return 0, false
+}
+
+// ---------------------------------------------------------------- mallas
+
+// lectorBits lee enteros de n bits de un stream de malla.
+type lectorBits struct {
+	b   []byte
+	pos int // en bits
+}
+
+func (l *lectorBits) leer(n int) (uint64, bool) {
+	if n <= 0 {
+		return 0, true
+	}
+	if (l.pos+n+7)/8 > len(l.b) {
+		return 0, false
+	}
+	if n == 8 && l.pos&7 == 0 {
+		v := uint64(l.b[l.pos>>3])
+		l.pos += 8
+		return v, true
+	}
+	if n == 16 && l.pos&7 == 0 {
+		i := l.pos >> 3
+		v := uint64(l.b[i])<<8 | uint64(l.b[i+1])
+		l.pos += 16
+		return v, true
+	}
+	var v uint64
+	for k := 0; k < n; k++ {
+		i := l.pos >> 3
+		bit := (l.b[i] >> (7 - uint(l.pos&7))) & 1
+		v = v<<1 | uint64(bit)
+		l.pos++
+	}
+	return v, true
+}
+
+func (l *lectorBits) alinear() { l.pos = (l.pos + 7) &^ 7 }
+
+type vertice struct {
+	x, y float64
+	c    [8]float64
+}
+
+// mallaEnLienzo dibuja los triángulos de una malla en un lienzo del tamaño de lim (premultiplicado).
+func (it *Interprete) mallaEnLienzo(sh *Sombreado, ctm Matriz, lim IRect) *Lienzo {
+	if sh.St == nil {
+		return nil
+	}
+	k := mallaClave{sh.St, ctm, lim}
+	it.c.mu.Lock()
+	l, ok := it.c.mallas[k]
+	it.c.mu.Unlock()
+	if ok {
+		return l
+	}
+	l = it.mallaEnLienzoSin(sh, ctm, lim)
+	it.c.mu.Lock()
+	it.c.mallas[k] = l
+	it.c.mu.Unlock()
+	return l
+}
+
+type mallaClave struct {
+	s   *pdf.Stream
+	ctm Matriz
+	lim IRect
+}
+
+func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Lienzo {
+	d := it.doc
+	t0 := time.Now()
+	datos, err := pdf.Decodificar(sh.St, d)
+	if err != nil {
+		return nil
+	}
+	if tiempos {
+		fmt.Fprintln(os.Stderr, "malla: inflar", len(datos)>>20, "MB en", time.Since(t0))
+		defer func() { fmt.Fprintln(os.Stderr, "malla: total", time.Since(t0)) }()
+	}
+	dic := sh.Dict
+	bpc, _ := pdf.Int(d.Resolver(dic["BitsPerCoordinate"]))
+	bpcomp, _ := pdf.Int(d.Resolver(dic["BitsPerComponent"]))
+	bpf, _ := pdf.Int(d.Resolver(dic["BitsPerFlag"]))
+	dec := d.Nums(dic["Decode"])
+	ncomp := sh.Esp.N()
+	if sh.F != nil {
+		ncomp = 1
+	}
+	if len(dec) < 4+2*ncomp || bpc <= 0 || bpcomp <= 0 || ncomp > 8 {
+		return nil
+	}
+	maxC := math.Pow(2, float64(bpc)) - 1
+	maxK := math.Pow(2, float64(bpcomp)) - 1
+	lb := &lectorBits{b: datos}
+	leerV := func(v *vertice) bool {
+		xr, ok1 := lb.leer(bpc)
+		yr, ok2 := lb.leer(bpc)
+		if !ok1 || !ok2 {
+			return false
+		}
+		x := dec[0] + float64(xr)*(dec[1]-dec[0])/maxC
+		y := dec[2] + float64(yr)*(dec[3]-dec[2])/maxC
+		v.x, v.y = ctm.Aplicar(x, y)
+		for k := 0; k < ncomp; k++ {
+			cr, ok := lb.leer(bpcomp)
+			if !ok {
+				return false
+			}
+			v.c[k] = dec[4+2*k] + float64(cr)*(dec[5+2*k]-dec[4+2*k])/maxK
+		}
+		return true
+	}
+	l := NuevoLienzo(lim)
+	ras := &rasTri{l: l, sh: sh, ncomp: ncomp}
+	switch sh.Tipo {
+	case 4:
+		var a, b, c vertice
+		var nuevo vertice
+		hay := 0
+		for {
+			f, ok := lb.leer(bpf)
+			if !ok {
+				break
+			}
+			if !leerV(&nuevo) {
+				break
+			}
+			switch {
+			case f == 0 || hay < 2:
+				if f == 0 {
+					a = nuevo
+					// Los dos siguientes son del mismo triángulo.
+					var v2, v3 vertice
+					if _, ok := lb.leer(bpf); !ok || !leerV(&v2) {
+						break
+					}
+					if _, ok := lb.leer(bpf); !ok || !leerV(&v3) {
+						break
+					}
+					b, c = v2, v3
+					hay = 3
+					ras.tri(&a, &b, &c)
+				}
+			case f == 1:
+				a, b, c = b, c, nuevo
+				ras.tri(&a, &b, &c)
+			case f == 2:
+				b, c = c, nuevo
+				ras.tri(&a, &b, &c)
+			}
+		}
+	case 5:
+		vpr, _ := pdf.Int(d.Resolver(dic["VerticesPerRow"]))
+		if vpr < 2 {
+			return nil
+		}
+		if vpr >= 64 && len(datos) > 1<<20 {
+			mallaReticulaParalela(l, sh, datos, vpr, bpc, bpcomp, ncomp, dec, ctm)
+			return l
+		}
+		prev := make([]vertice, vpr)
+		cur := make([]vertice, vpr)
+		fila := 0
+		for {
+			ok := true
+			for k := 0; k < vpr; k++ {
+				if !leerV(&cur[k]) {
+					ok = false
+					break
+				}
+			}
+			if !ok {
+				break
+			}
+			if fila > 0 {
+				for k := 0; k+1 < vpr; k++ {
+					ras.tri(&prev[k], &prev[k+1], &cur[k])
+					ras.tri(&prev[k+1], &cur[k+1], &cur[k])
+				}
+			}
+			prev, cur = cur, prev
+			fila++
+		}
+	case 6, 7:
+		it.parches(sh, lb, bpf, ctm, ras)
+	}
+	return l
+}
+
+// rasTri pinta triángulos de Gouraud muestreando el centro de cada píxel. Los posteriores tapan a los
+// anteriores, como manda la especificación.
+type rasTri struct {
+	l        *Lienzo
+	sh       *Sombreado
+	ncomp    int
+	col, out [8]float64
+	y0, y1   int // franja de filas que se puede escribir (si y1 > 0)
+}
+
+func (r *rasTri) color(c []float64) (float32, float32, float32) {
+	if r.sh.F != nil {
+		n := r.sh.Esp.N()
+		r.sh.F.Eval(c[:1], r.out[:max(n, r.sh.F.NumSalidas())])
+		return r.sh.Esp.RGB(r.out[:n])
+	}
+	return r.sh.Esp.RGB(c[:r.ncomp])
+}
+
+func (r *rasTri) tri(a, b, c *vertice) {
+	R := r.l.R
+	miny := min(a.y, b.y, c.y)
+	maxy := max(a.y, b.y, c.y)
+	if r.y1 > 0 && (maxy < float64(r.y0) || miny > float64(r.y1)) {
+		return
+	}
+	minx := min(a.x, b.x, c.x)
+	maxx := max(a.x, b.x, c.x)
+	// Centros de píxel dentro de la caja: x + 0.5 en [minx, maxx].
+	x0 := int(math.Ceil(minx - 0.5))
+	x1 := int(math.Floor(maxx - 0.5))
+	y0 := int(math.Ceil(miny - 0.5))
+	y1 := int(math.Floor(maxy - 0.5))
+	if x0 < R.X0 {
+		x0 = R.X0
+	}
+	if y0 < R.Y0 {
+		y0 = R.Y0
+	}
+	if x1 >= R.X1 {
+		x1 = R.X1 - 1
+	}
+	if y1 >= R.Y1 {
+		y1 = R.Y1 - 1
+	}
+	if r.y1 > 0 {
+		y0 = max(y0, r.y0)
+		y1 = min(y1, r.y1-1)
+	}
+	if x0 > x1 || y0 > y1 {
+		return
+	}
+	den := (b.y-c.y)*(a.x-c.x) + (c.x-b.x)*(a.y-c.y)
+	if den == 0 {
+		return
+	}
+	inv := 1 / den
+	col := &r.col
+	for y := y0; y <= y1; y++ {
+		py := float64(y) + 0.5
+		for x := x0; x <= x1; x++ {
+			px := float64(x) + 0.5
+			w0 := ((b.y-c.y)*(px-c.x) + (c.x-b.x)*(py-c.y)) * inv
+			w1 := ((c.y-a.y)*(px-c.x) + (a.x-c.x)*(py-c.y)) * inv
+			w2 := 1 - w0 - w1
+			const eps = -1e-9
+			if w0 < eps || w1 < eps || w2 < eps {
+				continue
+			}
+			for k := 0; k < r.ncomp; k++ {
+				col[k] = w0*a.c[k] + w1*b.c[k] + w2*c.c[k]
+			}
+			rr, gg, bb := r.color(col[:])
+			p := r.l.P[4*((y-R.Y0)*R.W()+(x-R.X0)):]
+			p[0], p[1], p[2], p[3] = rr, gg, bb, 1
+		}
+	}
+}
+
+// parches convierte los parches de Coons (6) y tensoriales (7) en triángulos.
+func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz, ras *rasTri) {
+	npts := 12
+	if sh.Tipo == 7 {
+		npts = 16
+	}
+	var prev [16]vertice
+	var prevCol [4][8]float64
+	hay := false
+	for {
+		f, ok := lb.leer(bpf)
+		if !ok {
+			return
+		}
+		var p [16]vertice
+		var col [4][8]float64
+		ini := 0
+		ncol := 0
+		if f != 0 && hay {
+			// Comparte un borde con el parche anterior.
+			var idx [4]int
+			var cidx [2]int
+			switch f {
+			case 1:
+				idx = [4]int{3, 4, 5, 6}
+				cidx = [2]int{1, 2}
+			case 2:
+				idx = [4]int{6, 7, 8, 9}
+				cidx = [2]int{2, 3}
+			default:
+				idx = [4]int{9, 10, 11, 0}
+				cidx = [2]int{3, 0}
+			}
+			for k := 0; k < 4; k++ {
+				p[k] = prev[idx[k]]
+			}
+			col[0] = prevCol[cidx[0]]
+			col[1] = prevCol[cidx[1]]
+			ini = 4
+			ncol = 2
+		}
+		ok = true
+		for k := ini; k < npts; k++ {
+			// Las coordenadas van seguidas; los colores, al final.
+			var v vertice
+			if !leerSoloPunto(lb, &v, it, sh, ctm) {
+				ok = false
+				break
+			}
+			p[k] = v
+		}
+		if !ok {
+			return
+		}
+		for k := ncol; k < 4; k++ {
+			if !leerSoloColor(lb, col[k][:], ras.ncomp, sh, it) {
+				return
+			}
+		}
+		prev = p
+		prevCol = col
+		hay = true
+		// Subdivisión del parche de Coons en una rejilla.
+		const N = 8
+		var g [N + 1][N + 1]vertice
+		for i := 0; i <= N; i++ {
+			for j := 0; j <= N; j++ {
+				u, v := float64(i)/N, float64(j)/N
+				g[i][j] = coons(&p, u, v)
+				for k := 0; k < ras.ncomp; k++ {
+					// Esquinas: 0 (0,0), 1 (0,1), 2 (1,1), 3 (1,0) según el orden del parche.
+					c00, c01, c11, c10 := col[0][k], col[1][k], col[2][k], col[3][k]
+					g[i][j].c[k] = (1-u)*(1-v)*c00 + (1-u)*v*c01 + u*v*c11 + u*(1-v)*c10
+				}
+			}
+		}
+		for i := 0; i < N; i++ {
+			for j := 0; j < N; j++ {
+				ras.tri(&g[i][j], &g[i+1][j], &g[i][j+1])
+				ras.tri(&g[i+1][j], &g[i+1][j+1], &g[i][j+1])
+			}
+		}
+	}
+}
+
+func leerSoloPunto(lb *lectorBits, v *vertice, it *Interprete, sh *Sombreado, ctm Matriz) bool {
+	d := it.doc
+	bpc, _ := pdf.Int(d.Resolver(sh.Dict["BitsPerCoordinate"]))
+	dec := d.Nums(sh.Dict["Decode"])
+	maxC := math.Pow(2, float64(bpc)) - 1
+	xr, ok1 := lb.leer(bpc)
+	yr, ok2 := lb.leer(bpc)
+	if !ok1 || !ok2 || len(dec) < 4 {
+		return false
+	}
+	v.x = dec[0] + float64(xr)*(dec[1]-dec[0])/maxC
+	v.y = dec[2] + float64(yr)*(dec[3]-dec[2])/maxC
+	v.x, v.y = ctm.Aplicar(v.x, v.y)
+	return true
+}
+
+func leerSoloColor(lb *lectorBits, c []float64, n int, sh *Sombreado, it *Interprete) bool {
+	d := it.doc
+	bpcomp, _ := pdf.Int(d.Resolver(sh.Dict["BitsPerComponent"]))
+	dec := d.Nums(sh.Dict["Decode"])
+	maxK := math.Pow(2, float64(bpcomp)) - 1
+	for k := 0; k < n; k++ {
+		cr, ok := lb.leer(bpcomp)
+		if !ok || len(dec) < 6+2*k {
+			return false
+		}
+		c[k] = dec[4+2*k] + float64(cr)*(dec[5+2*k]-dec[4+2*k])/maxK
+	}
+	return true
+}
+
+// coons evalúa la superficie de Coons de los 12 puntos de control del borde.
+func coons(p *[16]vertice, u, v float64) vertice {
+	bez := func(a, b, c, d vertice, t float64) (float64, float64) {
+		s := 1 - t
+		return s*s*s*a.x + 3*s*s*t*b.x + 3*s*t*t*c.x + t*t*t*d.x, s*s*s*a.y + 3*s*s*t*b.y + 3*s*t*t*c.y + t*t*t*d.y
+	}
+	// Bordes: D1 (v=0) p0..p3? Orden de la especificación: p00=p[0], p01=p[3], p11=p[6], p10=p[9].
+	// C1(u) = borde de p[0] a p[9] por p[11], p[10]; C2(u) = de p[3] a p[6] por p[4], p[5].
+	// D1(v) = de p[0] a p[3] por p[1], p[2]; D2(v) = de p[9] a p[6] por p[8], p[7].
+	c1x, c1y := bez(p[0], p[11], p[10], p[9], u)
+	c2x, c2y := bez(p[3], p[4], p[5], p[6], u)
+	d1x, d1y := bez(p[0], p[1], p[2], p[3], v)
+	d2x, d2y := bez(p[9], p[8], p[7], p[6], v)
+	sx := (1-v)*c1x + v*c2x + (1-u)*d1x + u*d2x -
+		((1-u)*(1-v)*p[0].x + (1-u)*v*p[3].x + u*v*p[6].x + u*(1-v)*p[9].x)
+	sy := (1-v)*c1y + v*c2y + (1-u)*d1y + u*d2y -
+		((1-u)*(1-v)*p[0].y + (1-u)*v*p[3].y + u*v*p[6].y + u*(1-v)*p[9].y)
+	return vertice{x: sx, y: sy}
+}
+
+// FuenteFilas es una fuente que sabe calcular varias filas de una vez (más barato que fila a fila).
+type FuenteFilas interface {
+	Filas(ya, yb, x0, x1 int, out []float32)
+}
+
+// Filas evalúa las filas [ya, yb) como un solo lote: con funciones caras de duración muy desigual por
+// píxel, un lote grande reparte mejor el coste fijo de cada paso entre los píxeles lentos.
+func (s *fuenteFuncion) Filas(ya, yb, x0, x1 int, out []float32) {
+	fl, ok := s.f.(FuncionLote)
+	if !ok {
+		w := x1 - x0
+		for y := ya; y < yb; y++ {
+			s.Fila(y, x0, x1, out[4*w*(y-ya):4*w*(y-ya+1)])
+		}
+		return
+	}
+	w := x1 - x0
+	total := w * (yb - ya)
+	bf, _ := poolFilas.Get().(*bufFilas)
+	if bf == nil {
+		bf = &bufFilas{}
+	}
+	defer poolFilas.Put(bf)
+	u, v, pos := bf.u[:0], bf.v[:0], bf.pos[:0]
+	if cap(u) < total {
+		u, v, pos = make([]float64, 0, total), make([]float64, 0, total), make([]int32, 0, total)
+	}
+	for y := ya; y < yb; y++ {
+		py := float64(y) + 0.5
+		for x := x0; x < x1; x++ {
+			i := (y-ya)*w + (x - x0)
+			a, b := s.inv.Aplicar(float64(x)+0.5, py)
+			if a < s.dom[0] || a > s.dom[1] || b < s.dom[2] || b > s.dom[3] {
+				out[4*i+3] = 0
+				continue
+			}
+			u = append(u, a)
+			v = append(v, b)
+			pos = append(pos, int32(i))
+		}
+	}
+	bf.u, bf.v, bf.pos = u, v, pos
+	k := len(pos)
+	if k == 0 {
+		return
+	}
+	nf := max(s.esp.N(), s.f.NumSalidas())
+	for len(bf.outs) < nf {
+		bf.outs = append(bf.outs, nil)
+	}
+	outs := bf.outs[:nf]
+	for i := range outs {
+		if cap(outs[i]) < k {
+			outs[i] = make([]float64, k)
+		}
+		outs[i] = outs[i][:k]
+		if i >= s.f.NumSalidas() {
+			clear(outs[i]) // salidas que la función no escribe
+		}
+	}
+	fl.EvalLote([][]float64{u, v}, outs, k)
+	n := s.esp.N()
+	c := make([]float64, n)
+	for i, p := range pos {
+		for j := 0; j < n; j++ {
+			c[j] = outs[j][i]
+		}
+		o := out[4*p : 4*p+4]
+		o[0], o[1], o[2] = s.esp.RGB(c)
+		o[3] = 1
+	}
+}
+
+// bufFilas son los búferes de Filas, que se reutilizan de una llamada a otra.
+type bufFilas struct {
+	u, v []float64
+	pos  []int32
+	outs [][]float64
+}
+
+var poolFilas sync.Pool
+
+func (s *fuenteFuncion) filaLote(fl FuncionLote, y, x0, x1 int, out []float32) {
+	w := x1 - x0
+	u := make([]float64, w)
+	v := make([]float64, w)
+	pos := make([]int32, 0, w)
+	py := float64(y) + 0.5
+	k := 0
+	for x := x0; x < x1; x++ {
+		a, b := s.inv.Aplicar(float64(x)+0.5, py)
+		if a < s.dom[0] || a > s.dom[1] || b < s.dom[2] || b > s.dom[3] {
+			out[4*(x-x0)+3] = 0
+			continue
+		}
+		u[k], v[k] = a, b
+		pos = append(pos, int32(x-x0))
+		k++
+	}
+	if k == 0 {
+		return
+	}
+	nf := max(s.esp.N(), s.f.NumSalidas())
+	outs := make([][]float64, nf)
+	for i := range outs {
+		outs[i] = make([]float64, k)
+	}
+	fl.EvalLote([][]float64{u[:k], v[:k]}, outs, k)
+	n := s.esp.N()
+	c := make([]float64, n)
+	for i, p := range pos {
+		for j := 0; j < n; j++ {
+			c[j] = outs[j][i]
+		}
+		o := out[4*p : 4*p+4]
+		o[0], o[1], o[2] = s.esp.RGB(c)
+		o[3] = 1
+	}
+}
+
+// mallaReticulaParalela pinta una malla en retícula (tipo 5) grande. Los vértices se decodifican una vez, en
+// paralelo y por filas (cada fila ocupa un número fijo de bits); luego cada hilo pinta una franja horizontal
+// del lienzo recorriendo todos los triángulos en orden (así se respeta que los posteriores tapen a los
+// anteriores), saltándose las filas de la malla que no tocan su franja.
+func mallaReticulaParalela(l *Lienzo, sh *Sombreado, datos []byte, vpr, bpc, bpcomp, ncomp int, dec []float64, ctm Matriz) {
+	bitsV := 2*bpc + ncomp*bpcomp
+	bitsFila := bitsV * vpr
+	filas := len(datos) * 8 / bitsFila
+	if filas < 2 {
+		return
+	}
+	t0 := time.Now()
+	maxC := math.Pow(2, float64(bpc)) - 1
+	maxK := math.Pow(2, float64(bpcomp)) - 1
+	ex, ey := (dec[1]-dec[0])/maxC, (dec[3]-dec[2])/maxC
+	var ek [8]float64
+	for c := 0; c < ncomp; c++ {
+		ek[c] = (dec[5+2*c] - dec[4+2*c]) / maxK
+	}
+	// Lo habitual: coordenadas de 16 bits y componentes de 8, todo alineado a byte. Entonces el color de
+	// cada vértice se lee de los datos cuando hace falta y solo se guardan las posiciones.
+	rapido := bpc == 16 && bpcomp == 8
+	bytesV := 4 + ncomp
+	xy := make([]float64, 2*filas*vpr)
+	var cols [][8]float64
+	if !rapido {
+		cols = make([][8]float64, filas*vpr)
+	}
+	// Caja vertical de cada fila de vértices.
+	ymin := make([]float64, filas)
+	ymax := make([]float64, filas)
+	paralelo(0, filas, filas*vpr, func(fa, fb int) {
+		for f := fa; f < fb; f++ {
+			lo, hi := math.Inf(1), math.Inf(-1)
+			if rapido {
+				o := f * vpr * bytesV
+				for k := 0; k < vpr; k++ {
+					xr := int(datos[o])<<8 | int(datos[o+1])
+					yr := int(datos[o+2])<<8 | int(datos[o+3])
+					o += bytesV
+					x, y := ctm.Aplicar(dec[0]+float64(xr)*ex, dec[2]+float64(yr)*ey)
+					xy[2*(f*vpr+k)], xy[2*(f*vpr+k)+1] = x, y
+					lo, hi = min(lo, y), max(hi, y)
+				}
+			} else {
+				lb := &lectorBits{b: datos, pos: f * bitsFila}
+				for k := 0; k < vpr; k++ {
+					xr, _ := lb.leer(bpc)
+					yr, _ := lb.leer(bpc)
+					x, y := ctm.Aplicar(dec[0]+float64(xr)*ex, dec[2]+float64(yr)*ey)
+					xy[2*(f*vpr+k)], xy[2*(f*vpr+k)+1] = x, y
+					for c := 0; c < ncomp; c++ {
+						cr, _ := lb.leer(bpcomp)
+						cols[f*vpr+k][c] = dec[4+2*c] + float64(cr)*ek[c]
+					}
+					lo, hi = min(lo, y), max(hi, y)
+				}
+			}
+			ymin[f], ymax[f] = lo, hi
+		}
+	})
+	if tiempos {
+		fmt.Fprintln(os.Stderr, "malla: vértices", time.Since(t0))
+		defer func() { fmt.Fprintln(os.Stderr, "malla: pintar", time.Since(t0)) }()
+	}
+	R := l.R
+	W, H := R.W(), R.H()
+	// Paso 1: para cada centro de píxel, el último triángulo que lo cubre (índice + 1; 0 es ninguno). Los
+	// triángulos se reparten por filas de la malla; el orden se respeta con un máximo atómico.
+	gan := make([]uint32, W*H)
+	ntri := filas - 1
+	paralelo(0, ntri, ntri*vpr*4, func(fa, fb int) {
+		for f := fa; f < fb; f++ {
+			if max(ymax[f], ymax[f+1]) < float64(R.Y0)-1 || min(ymin[f], ymin[f+1]) > float64(R.Y1)+1 {
+				continue
+			}
+			p := xy[2*f*vpr : 2*(f+1)*vpr]
+			q := xy[2*(f+1)*vpr : 2*(f+2)*vpr]
+			base := uint32(f*(vpr-1)) * 2
+			for k := 0; k+1 < vpr; k++ {
+				t := base + uint32(2*k)
+				marcarTri(gan, R, p[2*k], p[2*k+1], p[2*k+2], p[2*k+3], q[2*k], q[2*k+1], t+1)
+				marcarTri(gan, R, p[2*k+2], p[2*k+3], q[2*k+2], q[2*k+3], q[2*k], q[2*k+1], t+2)
+			}
+		}
+	})
+	// Paso 2: el color de cada píxel sale de su triángulo ganador, con las mismas cuentas que rasTri.
+	paralelo(0, H, W*H, func(ya, yb int) {
+		ras := &rasTri{l: l, sh: sh, ncomp: ncomp}
+		var cv [3][8]float64
+		color := func(v, slot int) *[8]float64 {
+			if !rapido {
+				return &cols[v]
+			}
+			o := v*bytesV + 4
+			for c := 0; c < ncomp; c++ {
+				cv[slot][c] = dec[4+2*c] + float64(datos[o+c])*ek[c]
+			}
+			return &cv[slot]
+		}
+		for y := ya; y < yb; y++ {
+			py := float64(y+R.Y0) + 0.5
+			for x := 0; x < W; x++ {
+				g := gan[y*W+x]
+				if g == 0 {
+					continue
+				}
+				t := int(g - 1)
+				f, k := t/2/(vpr-1), t/2%(vpr-1)
+				var va, vb, vc int
+				if t%2 == 0 {
+					va, vb, vc = f*vpr+k, f*vpr+k+1, (f+1)*vpr+k
+				} else {
+					va, vb, vc = f*vpr+k+1, (f+1)*vpr+k+1, (f+1)*vpr+k
+				}
+				ax, ay := xy[2*va], xy[2*va+1]
+				bx, by := xy[2*vb], xy[2*vb+1]
+				cx, cy := xy[2*vc], xy[2*vc+1]
+				ca, cb, cc := color(va, 0), color(vb, 1), color(vc, 2)
+				den := (by-cy)*(ax-cx) + (cx-bx)*(ay-cy)
+				inv := 1 / den
+				px := float64(x+R.X0) + 0.5
+				w0 := ((by-cy)*(px-cx) + (cx-bx)*(py-cy)) * inv
+				w1 := ((cy-ay)*(px-cx) + (ax-cx)*(py-cy)) * inv
+				w2 := 1 - w0 - w1
+				for q := 0; q < ncomp; q++ {
+					ras.col[q] = w0*ca[q] + w1*cb[q] + w2*cc[q]
+				}
+				rr, gg, bb := ras.color(ras.col[:])
+				p := l.P[4*(y*W+x):]
+				p[0], p[1], p[2], p[3] = rr, gg, bb, 1
+			}
+		}
+	})
+}
+
+// marcarTri apunta el triángulo t en los centros de píxel que cubre, si es posterior al que ya había. La
+// prueba de dentro es la misma que la de rasTri.tri, para que el resultado no cambie.
+func marcarTri(gan []uint32, R IRect, ax, ay, bx, by, cx, cy float64, t uint32) {
+	y0 := int(math.Ceil(min(ay, by, cy) - 0.5))
+	y1 := int(math.Floor(max(ay, by, cy) - 0.5))
+	y0, y1 = max(y0, R.Y0), min(y1, R.Y1-1)
+	if y0 > y1 {
+		return
+	}
+	x0 := int(math.Ceil(min(ax, bx, cx) - 0.5))
+	x1 := int(math.Floor(max(ax, bx, cx) - 0.5))
+	x0, x1 = max(x0, R.X0), min(x1, R.X1-1)
+	if x0 > x1 {
+		return
+	}
+	den := (by-cy)*(ax-cx) + (cx-bx)*(ay-cy)
+	if den == 0 {
+		return
+	}
+	inv := 1 / den
+	W := R.W()
+	for y := y0; y <= y1; y++ {
+		py := float64(y) + 0.5
+		for x := x0; x <= x1; x++ {
+			px := float64(x) + 0.5
+			w0 := ((by-cy)*(px-cx) + (cx-bx)*(py-cy)) * inv
+			w1 := ((cy-ay)*(px-cx) + (ax-cx)*(py-cy)) * inv
+			w2 := 1 - w0 - w1
+			const eps = -1e-9
+			if w0 < eps || w1 < eps || w2 < eps {
+				continue
+			}
+			p := &gan[(y-R.Y0)*W+(x-R.X0)]
+			for {
+				v := atomic.LoadUint32(p)
+				if v >= t || atomic.CompareAndSwapUint32(p, v, t) {
+					break
+				}
+			}
+		}
+	}
+}

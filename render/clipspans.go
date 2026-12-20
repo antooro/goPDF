@@ -1,0 +1,638 @@
+package render
+
+import (
+	"math"
+	"sort"
+)
+
+// Recortes como intervalos exactos en x por subfila (SUB subfilas por píxel). Intersecar dos recortes
+// cuesta lo que sus filas, no lo que su área, así que se pueden encadenar cientos de miles de recortes.
+//
+// Pinturas opacas aplazadas: un relleno opaco que cubre todo el recorte se apunta sin pintarlo. Si el
+// recorte se estrecha y después llega otro relleno igual, solo hace falta pintar el anillo que queda fuera
+// del recorte nuevo con el color anterior. Los anillos se acumulan por área (cada trozo del píxel con su
+// color), que es el filtrado de caja exacto de la escena, y se componen de una vez al final.
+
+const SUB = 4
+
+type tramos struct {
+	sy0, sy1 int       // subfilas [sy0, sy1)
+	ini      []int32   // len (sy1-sy0)+1: inicio de cada fila en iv
+	iv       []float64 // pares x0, x1 ordenados y disjuntos
+}
+
+func (t *tramos) fila(sy int) []float64 {
+	if sy < t.sy0 || sy >= t.sy1 {
+		return nil
+	}
+	k := sy - t.sy0
+	return t.iv[t.ini[k]:t.ini[k+1]]
+}
+
+func (t *tramos) caja() IRect {
+	x0, x1 := math.Inf(1), math.Inf(-1)
+	y0, y1 := 0, 0
+	hay := false
+	for sy := t.sy0; sy < t.sy1; sy++ {
+		f := t.fila(sy)
+		if len(f) == 0 {
+			continue
+		}
+		if !hay {
+			y0, hay = sy, true
+		}
+		y1 = sy + 1
+		x0 = min(x0, f[0])
+		x1 = max(x1, f[len(f)-1])
+	}
+	if !hay {
+		return IRect{}
+	}
+	return IRect{int(math.Floor(x0)), divAbajo(y0, SUB), int(math.Ceil(x1)), divAbajo(y1+SUB-1, SUB)}
+}
+
+func tramosRect(r IRect) *tramos {
+	t := &tramos{sy0: r.Y0 * SUB, sy1: r.Y1 * SUB}
+	n := t.sy1 - t.sy0
+	if n <= 0 || r.W() <= 0 {
+		return &tramos{ini: []int32{0}}
+	}
+	t.ini = make([]int32, n+1)
+	t.iv = make([]float64, 0, 2*n)
+	for k := 0; k < n; k++ {
+		t.iv = append(t.iv, float64(r.X0), float64(r.X1))
+		t.ini[k+1] = int32(len(t.iv))
+	}
+	return t
+}
+
+// tramosDeTrazado calcula los intervalos de un trazado ya aplanado (en píxeles) dentro de lim.
+// Solo se calculan las subfilas [syLo, syHi); dst, si no es nil, presta su memoria.
+func tramosDeTrazado(ps []Polilinea, lim IRect, parImpar bool, syLo, syHi int, dst *tramos) *tramos {
+	miny, maxy := math.Inf(1), math.Inf(-1)
+	for _, p := range ps {
+		for k := 1; k < len(p.P); k += 2 {
+			miny = min(miny, p.P[k])
+			maxy = max(maxy, p.P[k])
+		}
+	}
+	sy0 := max(int(math.Ceil(miny*SUB-0.5)), lim.Y0*SUB, syLo)
+	sy1 := min(int(math.Ceil(maxy*SUB-0.5)), lim.Y1*SUB, syHi)
+	t := dst
+	if t == nil {
+		t = &tramos{}
+	}
+	t.sy0, t.sy1 = sy0, max(sy0, sy1)
+	n := t.sy1 - t.sy0
+	if cap(t.ini) >= n+1 {
+		t.ini = t.ini[:n+1]
+		t.ini[0] = 0
+	} else {
+		t.ini = make([]int32, n+1)
+	}
+	t.iv = t.iv[:0]
+	if n == 0 {
+		return t
+	}
+	if len(ps) == 1 && tramosMonotono(ps[0].P, t, lim) {
+		return t
+	}
+	// Cruces por fila (CSR): primero contar, luego rellenar.
+	cuenta := make([]int32, n+1)
+	recorrer := func(f func(sy int, x float64, dir int8)) {
+		for _, p := range ps {
+			m := len(p.P) / 2
+			if m < 2 {
+				continue
+			}
+			for k := 0; k < m; k++ {
+				j := (k + 1) % m
+				x0, y0, x1, y1 := p.P[2*k], p.P[2*k+1], p.P[2*j], p.P[2*j+1]
+				var dir int8 = 1
+				if y0 > y1 {
+					x0, y0, x1, y1 = x1, y1, x0, y0
+					dir = -1
+				}
+				a := max(int(math.Ceil(y0*SUB-0.5)), sy0)
+				b := min(int(math.Ceil(y1*SUB-0.5)), t.sy1)
+				if a >= b {
+					continue
+				}
+				dxdy := (x1 - x0) / (y1 - y0)
+				for sy := a; sy < b; sy++ {
+					yc := (float64(sy) + 0.5) / SUB
+					f(sy, x0+(yc-y0)*dxdy, dir)
+				}
+			}
+		}
+	}
+	recorrer(func(sy int, x float64, dir int8) { cuenta[sy-sy0+1]++ })
+	for k := 1; k <= n; k++ {
+		cuenta[k] += cuenta[k-1]
+	}
+	xs := make([]float64, cuenta[n])
+	ds := make([]int8, cuenta[n])
+	pos := append([]int32(nil), cuenta[:n]...)
+	recorrer(func(sy int, x float64, dir int8) {
+		k := sy - sy0
+		xs[pos[k]] = x
+		ds[pos[k]] = dir
+		pos[k]++
+	})
+	lx0, lx1 := float64(lim.X0), float64(lim.X1)
+	for k := 0; k < n; k++ {
+		a, b := cuenta[k], cuenta[k+1]
+		fx, fd := xs[a:b], ds[a:b]
+		if len(fx) == 2 {
+			if fx[0] > fx[1] {
+				fx[0], fx[1] = fx[1], fx[0]
+			}
+		} else if len(fx) > 2 {
+			sort.Sort(&crucesPorX{fx, fd})
+		}
+		w := 0
+		for i := 0; i < len(fx); i++ {
+			antes := w
+			if parImpar {
+				w ^= 1
+			} else {
+				w += int(fd[i])
+			}
+			if antes == 0 && w != 0 {
+				t.iv = append(t.iv, fx[i])
+			} else if antes != 0 && w == 0 {
+				t.iv = append(t.iv, fx[i])
+				// Recortar al límite y descartar vacíos.
+				m := len(t.iv)
+				x0, x1 := max(t.iv[m-2], lx0), min(t.iv[m-1], lx1)
+				if x1 <= x0 {
+					t.iv = t.iv[:m-2]
+				} else {
+					t.iv[m-2], t.iv[m-1] = x0, x1
+				}
+			}
+		}
+		if len(t.iv)%2 == 1 {
+			t.iv = t.iv[:len(t.iv)-1]
+		}
+		t.ini[k+1] = int32(len(t.iv))
+	}
+	return t
+}
+
+// tramosMonotono es el caso de un polígono cerrado que sube por un lado y baja por el otro (un convexo, por
+// ejemplo): cada subfila tiene exactamente dos cruces, uno por cadena, y no hace falta contar ni ordenar.
+// Devuelve false si el polígono no es así; entonces t no se ha tocado.
+func tramosMonotono(P []float64, t *tramos, lim IRect) bool {
+	m := len(P) / 2
+	if m < 3 {
+		return false
+	}
+	// Cambios de sentido en y (ignorando tramos horizontales): tiene que haber exactamente dos.
+	cambios := 0
+	prev := 0
+	primero := 0
+	for k := 0; k < m; k++ {
+		j := (k + 1) % m
+		d := 0
+		if P[2*j+1] > P[2*k+1] {
+			d = 1
+		} else if P[2*j+1] < P[2*k+1] {
+			d = -1
+		}
+		if d == 0 {
+			continue
+		}
+		if prev == 0 {
+			primero = d
+		} else if d != prev {
+			cambios++
+		}
+		prev = d
+	}
+	if prev != 0 && prev != primero {
+		cambios++
+	}
+	if cambios != 2 {
+		return false
+	}
+	n := t.sy1 - t.sy0
+	if cap(t.iv) >= 2*n {
+		t.iv = t.iv[:2*n]
+	} else {
+		t.iv = make([]float64, 2*n)
+	}
+	// Cada subfila recibe un cruce de la cadena que sube y otro de la que baja: se guardan en iv[2k] e
+	// iv[2k+1] y luego se ordenan. Las subfilas sin dos cruces (no debería haberlas dentro de la caja) se
+	// marcan con NaN.
+	for k := range t.iv {
+		t.iv[k] = math.NaN()
+	}
+	sy0, sy1 := t.sy0, t.sy1
+	for k := 0; k < m; k++ {
+		j := (k + 1) % m
+		x0, y0, x1, y1 := P[2*k], P[2*k+1], P[2*j], P[2*j+1]
+		lado := 0
+		if y0 > y1 {
+			x0, y0, x1, y1 = x1, y1, x0, y0
+			lado = 1
+		}
+		a := max(int(math.Ceil(y0*SUB-0.5)), sy0)
+		b := min(int(math.Ceil(y1*SUB-0.5)), sy1)
+		if a >= b {
+			continue
+		}
+		dxdy := (x1 - x0) / (y1 - y0)
+		for sy := a; sy < b; sy++ {
+			yc := (float64(sy) + 0.5) / SUB
+			t.iv[2*(sy-sy0)+lado] = x0 + (yc-y0)*dxdy
+		}
+	}
+	lx0, lx1 := float64(lim.X0), float64(lim.X1)
+	w := 0
+	for k := 0; k < n; k++ {
+		x0, x1 := t.iv[2*k], t.iv[2*k+1]
+		if x0 > x1 {
+			x0, x1 = x1, x0
+		}
+		x0, x1 = max(x0, lx0), min(x1, lx1)
+		if x1 > x0 { // falso también con NaN
+			t.iv[w], t.iv[w+1] = x0, x1
+			w += 2
+		}
+		t.ini[k+1] = int32(w)
+	}
+	t.iv = t.iv[:w]
+	return true
+}
+
+type crucesPorX struct {
+	x []float64
+	d []int8
+}
+
+func (c *crucesPorX) Len() int           { return len(c.x) }
+func (c *crucesPorX) Less(i, j int) bool { return c.x[i] < c.x[j] }
+func (c *crucesPorX) Swap(i, j int) {
+	c.x[i], c.x[j] = c.x[j], c.x[i]
+	c.d[i], c.d[j] = c.d[j], c.d[i]
+}
+
+// intersecar devuelve a ∩ b. Si quitado no es nil, se le llama con lo que a pierde en cada fila.
+func intersecar(a, b *tramos, dst *tramos, quitado func(sy int, x0, x1 float64)) *tramos {
+	sy0, sy1 := max(a.sy0, b.sy0), min(a.sy1, b.sy1)
+	if quitado != nil {
+		for sy := a.sy0; sy < a.sy1; sy++ {
+			if sy < sy0 || sy >= sy1 {
+				f := a.fila(sy)
+				for i := 0; i+1 < len(f); i += 2 {
+					quitado(sy, f[i], f[i+1])
+				}
+			}
+		}
+	}
+	if dst == nil {
+		dst = &tramos{}
+	}
+	if sy1 < sy0 {
+		sy1 = sy0
+	}
+	n := sy1 - sy0
+	ini := dst.ini[:0]
+	iv := dst.iv[:0]
+	ini = append(ini, 0)
+	for sy := sy0; sy < sy1; sy++ {
+		fa, fb := a.fila(sy), b.fila(sy)
+		if len(fa) == 2 && len(fb) == 2 {
+			// Lo más común: un intervalo en cada uno.
+			x0, x1 := max(fa[0], fb[0]), min(fa[1], fb[1])
+			if x1 > x0 {
+				iv = append(iv, x0, x1)
+				if quitado != nil {
+					if fa[0] < x0 {
+						quitado(sy, fa[0], x0)
+					}
+					if x1 < fa[1] {
+						quitado(sy, x1, fa[1])
+					}
+				}
+			} else if quitado != nil {
+				quitado(sy, fa[0], fa[1])
+			}
+			ini = append(ini, int32(len(iv)))
+			continue
+		}
+		inicio := len(iv)
+		i, j := 0, 0
+		for i+1 < len(fa) && j+1 < len(fb) {
+			x0 := max(fa[i], fb[j])
+			x1 := min(fa[i+1], fb[j+1])
+			if x1 > x0 {
+				iv = append(iv, x0, x1)
+			}
+			if fa[i+1] < fb[j+1] {
+				i += 2
+			} else {
+				j += 2
+			}
+		}
+		if quitado != nil {
+			// a menos la intersección de esta fila.
+			res := iv[inicio:]
+			k := 0
+			for i := 0; i+1 < len(fa); i += 2 {
+				x := fa[i]
+				for k+1 < len(res) && res[k+1] <= fa[i] {
+					k += 2
+				}
+				kk := k
+				for kk+1 < len(res) && res[kk] < fa[i+1] {
+					if res[kk] > x {
+						quitado(sy, x, res[kk])
+					}
+					x = max(x, res[kk+1])
+					kk += 2
+				}
+				if x < fa[i+1] {
+					quitado(sy, x, fa[i+1])
+				}
+			}
+		}
+		ini = append(ini, int32(len(iv)))
+	}
+	_ = n
+	dst.sy0, dst.sy1, dst.ini, dst.iv = sy0, sy1, ini, iv
+	return dst
+}
+
+// sumarTramo añade a acc (RGBA premultiplicado sobre r) el color c en el intervalo [x0, x1) de la subfila sy.
+func sumarTramo(acc []float32, r IRect, sy int, x0, x1 float64, c [3]float32) {
+	y := divAbajo(sy, SUB)
+	if y < r.Y0 || y >= r.Y1 {
+		return
+	}
+	x0 = max(x0, float64(r.X0))
+	x1 = min(x1, float64(r.X1))
+	if x1 <= x0 {
+		return
+	}
+	fila := acc[4*(y-r.Y0)*r.W():]
+	const w = 1.0 / SUB
+	xa, xb := int(math.Floor(x0)), int(math.Ceil(x1))-1
+	if xa == xb {
+		v := float32((x1 - x0) * w)
+		p := fila[4*(xa-r.X0):]
+		p[0] += c[0] * v
+		p[1] += c[1] * v
+		p[2] += c[2] * v
+		p[3] += v
+		return
+	}
+	add := func(x int, v float32) {
+		p := fila[4*(x-r.X0) : 4*(x-r.X0)+4]
+		p[0] += c[0] * v
+		p[1] += c[1] * v
+		p[2] += c[2] * v
+		p[3] += v
+	}
+	add(xa, float32((float64(xa+1)-x0)*w))
+	for x := xa + 1; x < xb; x++ {
+		add(x, w)
+	}
+	add(xb, float32((x1-float64(xb))*w))
+}
+
+// cobertura de unos tramos (por área, con SUB subfilas).
+func (t *tramos) cobertura(r IRect) *Cobertura {
+	if r.Vacio() {
+		return nil
+	}
+	cov := &Cobertura{R: r, A: make([]float32, r.W()*r.H())}
+	paralelo(r.Y0, r.Y1, r.W()*r.H(), func(ya, yb int) {
+		for sy := ya * SUB; sy < yb*SUB; sy++ {
+			f := t.fila(sy)
+			y := divAbajo(sy, SUB)
+			fila := cov.A[(y-r.Y0)*r.W() : (y-r.Y0+1)*r.W()]
+			for i := 0; i+1 < len(f); i += 2 {
+				x0 := max(f[i], float64(r.X0))
+				x1 := min(f[i+1], float64(r.X1))
+				if x1 <= x0 {
+					continue
+				}
+				const w = 1.0 / SUB
+				xa, xb := int(math.Floor(x0)), int(math.Ceil(x1))-1
+				if xa == xb {
+					fila[xa-r.X0] += float32((x1 - x0) * w)
+					continue
+				}
+				fila[xa-r.X0] += float32((float64(xa+1) - x0) * w)
+				for x := xa + 1; x < xb; x++ {
+					fila[x-r.X0] += w
+				}
+				fila[xb-r.X0] += float32((x1 - float64(xb)) * w)
+			}
+		}
+	})
+	return cov
+}
+
+// ---------------------------------------------------------------- recorte
+
+func (rc *Recorte) cobertura() *Cobertura {
+	if rc == nil {
+		return nil
+	}
+	// Un recorte compartido puede pedirse desde varios hilos (ver interpar.go).
+	rc.muCov.Lock()
+	defer rc.muCov.Unlock()
+	if rc.Cov == nil && rc.tr != nil {
+		rc.Cov = rc.tramos().cobertura(rc.R)
+		if rc.Cov == nil {
+			rc.Cov = &Cobertura{R: IRect{}}
+		}
+	}
+	return rc.Cov
+}
+
+// esRect: el recorte es exactamente el rectángulo R.
+func (rc *Recorte) esRect() bool { return rc == nil || (rc.tr == nil && rc.Cov == nil) }
+
+// recortarTramos interseca el recorte con el trazado actual usando intervalos. Devuelve falso si el
+// recorte actual no se puede expresar con intervalos (es una máscara).
+func (it *Interprete) recortarTramos(parImpar bool) bool {
+	rc := it.gs.Rec
+	if rc != nil && rc.tr == nil && rc.Cov != nil {
+		return false
+	}
+	lim := it.dest.R
+	var base *tramos
+	if rc == nil {
+		base = tramosRect(lim)
+	} else if rc.tr == nil {
+		base = tramosRect(rc.R.Interseca(lim))
+	} else {
+		base = rc.tr
+	}
+	propio := rc != nil && rc.tr != nil && rc.dueño == it && !rc.compartido
+	if propio && !sinClipAplazado {
+		// Se apunta y se aplica más tarde, por franjas en paralelo (ver clipaplazado.go).
+		var pp *pinturaPend
+		if p := it.pend; p != nil && p.rc == rc {
+			pp = p
+		}
+		rc.aplazar(it.tr.Aplanar(it.gs.CTM, tolAplanado), lim, parImpar, pp)
+		return true
+	}
+	if rc != nil && rc.tr != nil {
+		base = rc.tramos()
+	}
+	// Solo hacen falta las subfilas en las que el recorte actual tiene algo.
+	syLo, syHi := base.sy0, base.sy1
+	for syLo < syHi && base.ini[syLo-base.sy0] == base.ini[syLo-base.sy0+1] {
+		syLo++
+	}
+	for syHi > syLo && base.ini[syHi-1-base.sy0] == base.ini[syHi-base.sy0] {
+		syHi--
+	}
+	nuevo := tramosDeTrazado(it.tr.Aplanar(it.gs.CTM, tolAplanado), lim, parImpar, syLo, syHi, it.trTemp)
+	it.trTemp = nuevo
+	var quitado func(sy int, x0, x1 float64)
+	if p := it.pend; p != nil && p.rc == rc && rc != nil {
+		if propio {
+			quitado = func(sy int, x0, x1 float64) { sumarTramo(p.acc, p.r, sy, x0, x1, p.color) }
+		} else {
+			it.vaciarPend()
+		}
+	}
+	if propio {
+		rc.tr = intersecar(base, nuevo, rc.repuesto, quitado)
+		rc.repuesto = base
+		rc.Cov = nil
+		rc.R = rc.tr.caja()
+		return true
+	}
+	t := intersecar(base, nuevo, nil, nil)
+	it.gs.Rec = &Recorte{R: t.caja(), tr: t, dueño: it}
+	return true
+}
+
+// ---------------------------------------------------------------- pintura aplazada
+
+type pinturaPend struct {
+	rc    *Recorte
+	color [3]float32
+	r     IRect
+	acc   []float32
+}
+
+// rellenoAplazable: relleno opaco y liso que cubre todo un recorte de intervalos.
+func (it *Interprete) rellenoAplazable() bool {
+	gs := &it.gs
+	rc := gs.Rec
+	if rc == nil || rc.tr == nil || gs.AlfaR < 1 || gs.Modo != FNormal || gs.Mascara != nil || gs.Relleno.Patron != nil {
+		return false
+	}
+	if _, ok := gs.Relleno.Esp.(esPatron); ok {
+		return false
+	}
+	var p []float64
+	for _, q := range it.tr.Aplanar(gs.CTM, tolAplanado) {
+		if len(q.P) < 6 {
+			continue // subtrazados de un punto o una línea: no pintan
+		}
+		if p != nil {
+			return false
+		}
+		p = q.P
+	}
+	if p == nil {
+		return false
+	}
+	n := len(p) / 2
+	if n > 4 && p[0] == p[2*n-2] && p[1] == p[2*n-1] {
+		n--
+	}
+	if n != 4 {
+		return false
+	}
+	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
+	for k := 0; k < 4; k++ {
+		x0, x1 = min(x0, p[2*k]), max(x1, p[2*k])
+		y0, y1 = min(y0, p[2*k+1]), max(y1, p[2*k+1])
+	}
+	for k := 0; k < 4; k++ {
+		x, y := p[2*k], p[2*k+1]
+		if (x != x0 && x != x1) || (y != y0 && y != y1) {
+			return false
+		}
+	}
+	r := rc.R
+	return x0 <= float64(r.X0) && x1 >= float64(r.X1) && y0 <= float64(r.Y0) && y1 >= float64(r.Y1)
+}
+
+func (it *Interprete) aplazarRelleno() {
+	rc := it.gs.Rec
+	col := [3]float32{it.gs.Relleno.r, it.gs.Relleno.g, it.gs.Relleno.b}
+	if p := it.pend; p != nil && p.rc == rc {
+		p.color = col
+		return
+	}
+	it.vaciarPend()
+	r := rc.R.Interseca(it.dest.R)
+	if r.Vacio() {
+		return
+	}
+	it.pend = &pinturaPend{rc: rc, color: col, r: r, acc: make([]float32, 4*r.W()*r.H())}
+}
+
+// vaciarPend pinta la pintura aplazada en el lienzo.
+func (it *Interprete) vaciarPend() {
+	p := it.pend
+	if p == nil {
+		return
+	}
+	it.pend = nil
+	t := p.rc.tramos()
+	for sy := t.sy0; sy < t.sy1; sy++ {
+		f := t.fila(sy)
+		for i := 0; i+1 < len(f); i += 2 {
+			sumarTramo(p.acc, p.r, sy, f[i], f[i+1], p.color)
+		}
+	}
+	it.dest.directo(func(d *Lienzo) { p.componer(d) })
+}
+
+// componer pinta en d lo acumulado.
+func (p *pinturaPend) componer(d *Lienzo) {
+	r := p.r
+	paralelo(r.Y0, r.Y1, r.W()*r.H(), func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			a := p.acc[4*(y-r.Y0)*r.W() : 4*(y-r.Y0+1)*r.W()]
+			o := d.P[4*((y-d.R.Y0)*d.R.W()+(r.X0-d.R.X0)):]
+			for x := 0; x < r.W(); x++ {
+				c := a[4*x+3]
+				if c <= 0 {
+					continue
+				}
+				if c > 1 {
+					c = 1
+				}
+				k := 1 - c
+				q := o[4*x : 4*x+4]
+				q[0] = q[0]*k + a[4*x]
+				q[1] = q[1]*k + a[4*x+1]
+				q[2] = q[2]*k + a[4*x+2]
+				q[3] = q[3]*k + c
+			}
+		}
+	})
+}
+
+// divAbajo divide redondeando hacia menos infinito (también con negativos).
+func divAbajo(a, b int) int {
+	q := a / b
+	if (a%b != 0) && ((a < 0) != (b < 0)) {
+		q--
+	}
+	return q
+}
