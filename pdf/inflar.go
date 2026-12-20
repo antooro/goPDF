@@ -445,19 +445,30 @@ func huffman[T uint16 | byte](f *inflador, out []T, sinVentana bool) ([]T, error
 		}
 		// Recarga sin mirar cuántos bits quedan (la fórmula vale para cualquier nbit < 64): después hay al
 		// menos 56, bastantes para un símbolo de longitud y uno de distancia con sus bits extra (48).
-		if pos+8 <= len(b) {
+		//
+		// La entrada primaria se busca antes de recargar, con los bits que ya había (cada vuelta deja al
+		// menos bitsLit, ver abajo): así la búsqueda no espera a la lectura de la entrada, que va en paralelo.
+		var e uint32
+		if pos+8 <= len(b) && nbit >= bitsLit {
+			e = lp[buf&(1<<bitsLit-1)]
 			buf |= binary.LittleEndian.Uint64(b[pos:]) << nbit
 			pos += int((63 - nbit) >> 3)
 			nbit |= 56
-		} else if nbit < 48 {
-			cargar()
-			if pos > len(b)+16 {
-				// Datos agotados sin fin de bloque (flujo truncado): no seguir leyendo ceros.
-				guardar()
-				return out[:o], errDeflate
+		} else {
+			if pos+8 <= len(b) {
+				buf |= binary.LittleEndian.Uint64(b[pos:]) << nbit
+				pos += int((63 - nbit) >> 3)
+				nbit |= 56
+			} else if nbit < 48 {
+				cargar()
+				if pos > len(b)+16 {
+					// Datos agotados sin fin de bloque (flujo truncado): no seguir leyendo ceros.
+					guardar()
+					return out[:o], errDeflate
+				}
 			}
+			e = lp[buf&(1<<bitsLit-1)]
 		}
-		e := lp[buf&(1<<bitsLit-1)]
 		ln := e & 0xFF
 		if ln == 0 {
 			if e == 0 {
@@ -483,8 +494,8 @@ func huffman[T uint16 | byte](f *inflador, out []T, sinVentana bool) ([]T, error
 		if sym < 256 {
 			out[o] = T(sym)
 			o++
-			// Un segundo literal sin recargar, si hay bits de sobra.
-			if nbit >= 15 {
+			// Un segundo literal sin recargar, si hay bits de sobra (y quedan bitsLit para la vuelta siguiente).
+			if nbit >= 15+bitsLit {
 				e = lp[buf&(1<<bitsLit-1)]
 				if ln = e & 0xFF; ln != 0 && e>>8 < 256 {
 					buf >>= ln
@@ -512,7 +523,8 @@ func huffman[T uint16 | byte](f *inflador, out []T, sinVentana bool) ([]T, error
 		n := sym>>4 + int(buf&(1<<x-1))
 		buf >>= x
 		nbit -= x
-		if nbit < 30 {
+		// Distancia y sus bits extra: como mucho 28; recargar si no quedarían bitsLit para la vuelta siguiente.
+		if nbit < 28+bitsLit {
 			cargar()
 		}
 		e = dp[buf&(1<<bitsDist-1)]
