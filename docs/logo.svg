@@ -8,38 +8,60 @@
       <stop offset="0" stop-color="#00ADD8"/>
       <stop offset="1" stop-color="#5DC9E2"/>
     </linearGradient>
-    <clipPath id="hoja">
-      <path d="M210 70 H310 L350 110 V290 H210 Z"/>
-    </clipPath>
     <pattern id="rejilla" width="24" height="24" patternUnits="userSpaceOnUse">
       <path d="M24 0 H0 V24" fill="none" stroke="#00ADD8" stroke-width="1" opacity="0.07"/>
     </pattern>
+    <clipPath id="hoja"><path d="M300 84 H402 L442 124 V298 H300 Z"/></clipPath>
   </defs>
   <rect width="1280" height="360" rx="28" fill="url(#fondo)"/>
   <rect width="1280" height="360" rx="28" fill="url(#rejilla)"/>
   <!-- estelas -->
-  <g stroke="#00ADD8" stroke-linecap="round" stroke-width="12">
-    <line x1="88"  y1="132" x2="178" y2="132" opacity="0.95"/>
-    <line x1="120" y1="180" x2="178" y2="180" opacity="0.7"/>
-    <line x1="100" y1="228" x2="178" y2="228" opacity="0.45"/>
+  <g stroke="#00ADD8" stroke-linecap="round" stroke-width="11">
+    <line x1="34" y1="150" x2="96" y2="150" opacity="0.95"/>
+    <line x1="56" y1="196" x2="96" y2="196" opacity="0.7"/>
+    <line x1="42" y1="242" x2="96" y2="242" opacity="0.45"/>
   </g>
-  <!-- hoja -->
-  <path d="M210 70 H310 L350 110 V290 H210 Z" fill="#F4FBFD"/>
+  <!-- la hoja -->
+  <path d="M300 84 H402 L442 124 V298 H300 Z" fill="#F4FBFD"/>
   <g clip-path="url(#hoja)">
-    <rect x="210" y="128" width="140" height="20" fill="url(#franja)"/>
-    <rect x="210" y="156" width="104" height="20" fill="url(#franja)" opacity="0.85"/>
-    <rect x="210" y="184" width="128" height="20" fill="url(#franja)" opacity="0.7"/>
-    <rect x="210" y="212" width="78"  height="20" fill="url(#franja)" opacity="0.55"/>
-    <rect x="210" y="240" width="114" height="20" fill="url(#franja)" opacity="0.4"/>
+    <rect x="300" y="141.8" width="142.0" height="19.7" fill="url(#franja)" opacity="1"/>
+    <rect x="300" y="169.2" width="105.1" height="19.7" fill="url(#franja)" opacity="0.85"/>
+    <rect x="300" y="196.6" width="129.2" height="19.7" fill="url(#franja)" opacity="0.7"/>
+    <rect x="300" y="224.0" width="79.5" height="19.7" fill="url(#franja)" opacity="0.55"/>
+    <rect x="300" y="251.3" width="115.0" height="19.7" fill="url(#franja)" opacity="0.4"/>
   </g>
-  <path d="M310 70 V110 H350 Z" fill="#9ADCEB"/>
+  <path d="M402 84 V124 H442 Z" fill="#9ADCEB"/>
+  <!-- el gopher de Go (diseño original de Renee French, CC BY 4.0) -->
+  <g transform="translate(96 40)">
+  <g stroke="#111" stroke-width="4" stroke-linejoin="round">
+    <!-- orejas -->
+    <circle cx="48" cy="52" r="17" fill="#6AD7E5"/>
+    <circle cx="172" cy="52" r="17" fill="#6AD7E5"/>
+    <circle cx="48" cy="52" r="7" fill="#4BB8C8" stroke="none"/>
+    <circle cx="172" cy="52" r="7" fill="#4BB8C8" stroke="none"/>
+    <!-- brazos -->
+    <ellipse cx="36" cy="160" rx="11" ry="20" fill="#F6D2A2" transform="rotate(25 36 160)"/>
+    <ellipse cx="184" cy="150" rx="11" ry="20" fill="#F6D2A2" transform="rotate(-40 184 150)"/>
+    <!-- pies -->
+    <ellipse cx="78" cy="250" rx="20" ry="10" fill="#F6D2A2"/>
+    <ellipse cx="142" cy="250" rx="20" ry="10" fill="#F6D2A2"/>
+    <!-- cuerpo -->
+    <path d="M46 92 C46 24 174 24 174 92 L178 206 C178 262 42 262 42 206 Z" fill="#6AD7E5"/>
+    <!-- ojos -->
+    <circle cx="80" cy="92" r="27" fill="#fff"/>
+    <circle cx="140" cy="92" r="27" fill="#fff"/>
+    <circle cx="88" cy="96" r="10" fill="#111" stroke="none"/>
+    <circle cx="132" cy="96" r="10" fill="#111" stroke="none"/>
+    <circle cx="91" cy="92" r="3.2" fill="#fff" stroke="none"/>
+    <circle cx="135" cy="92" r="3.2" fill="#fff" stroke="none"/>
+    <!-- hocico -->
+    <ellipse cx="110" cy="134" rx="22" ry="15" fill="#F6D2A2"/>
+    <rect x="102" y="144" width="16" height="13" rx="2" fill="#fff" stroke-width="3"/>
+    <line x1="110" y1="144" x2="110" y2="157" stroke-width="2"/>
+    <ellipse cx="110" cy="124" rx="11" ry="7.5" fill="#3A2A1F"/>
+  </g>
+  </g>
   <!-- nombre -->
-  <g font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="800">
-    <text x="410" y="222" font-size="150" letter-spacing="-4">
-      <tspan fill="#00ADD8" font-style="italic">go</tspan><tspan fill="#F4FBFD">PDF</tspan>
-    </text>
-  </g>
-  <text x="416" y="292" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="30" font-weight="500" fill="#8FB3C2" letter-spacing="1">
-    Lector de PDF en Go puro · sin cgo · todos los núcleos
-  </text>
+  <text x="492" y="214" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-weight="800" font-size="150" letter-spacing="-4"><tspan fill="#00ADD8" font-style="italic">go</tspan><tspan fill="#F4FBFD">PDF</tspan></text>
+  <text x="498" y="284" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="26" font-weight="500" fill="#8FB3C2" letter-spacing="0.5">Lector de PDF en Go puro · sin cgo · todos los núcleos</text>
 </svg>

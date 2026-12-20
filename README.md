@@ -128,3 +128,7 @@ mediciones, en sesiones guiadas por su autor.
 ## Licencia
 
 MIT (ver [`LICENSE`](LICENSE)). `golang.org/x/image` y `golang.org/x/text` son BSD-3-Clause.
+
+El gopher del logo es un dibujo basado en el gopher de Go, diseñado por [Renee French](https://reneefrench.blogspot.com/)
+y publicado bajo la licencia [Creative Commons Atribución 4.0](https://creativecommons.org/licenses/by/4.0/).
+goPDF no es un proyecto oficial de Go.
