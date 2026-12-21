@@ -261,7 +261,24 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, rx, ry int, recur
 			}
 		}
 		_ = jpegRGB
-	} else if filtro == "JPXDecode" || filtro == "CCITTFaxDecode" || filtro == "CCF" || filtro == "JBIG2Decode" {
+	} else if filtro == "CCITTFaxDecode" || filtro == "CCF" {
+		if s == nil {
+			return nil
+		}
+		r, err = d.Lector(s)
+		if err != nil {
+			return nil
+		}
+		_, prm := d.UltimoFiltro(s)
+		r, err = pdf.NuevoLectorCCITT(r, prm, d, w, h)
+		if err != nil {
+			return nil
+		}
+		bpc = 1
+		if !esMascara {
+			esp = esGray{}
+		}
+	} else if filtro == "JPXDecode" || filtro == "JBIG2Decode" {
 		// Sin soporte: un gris neutro.
 		img := &imagenDec{w: 1, h: 1, px: []float32{0.5, 0.5, 0.5, 1}, mascara: esMascara}
 		return img
@@ -571,6 +588,7 @@ func abreviaturaEspacio(o any) any {
 
 // imagenEnLinea lee BI ... ID datos EI y la dibuja. Devuelve la posición tras EI.
 func (it *Interprete) imagenEnLinea(b []byte, i int) int {
+	it.pintarFondo() // no pasa por operador
 	it.vaciarPend()
 	it.dest.vaciarCola()
 	dic := pdf.Dict{}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gopdf/pdf"
@@ -40,6 +41,14 @@ type Color struct {
 	r, g, b float32
 }
 
+// fijar pone el color de componentes v en el espacio esp (len(v) == esp.N() > 0). Los componentes no se
+// guardan: lo único que se usa de ellos es su RGB, y guardarlos costaba memoria nueva por cada operador de
+// color (un millón en un plano enorme).
+func (c *Color) fijar(esp EspacioColor, v []float64) {
+	*c = Color{Esp: esp}
+	c.r, c.g, c.b = esp.RGB(v)
+}
+
 func (c *Color) actualizar() {
 	if c.Esp == nil || c.Esp.N() == 0 || len(c.C) < c.Esp.N() {
 		return
@@ -63,6 +72,14 @@ type Estado struct {
 
 // Interprete ejecuta un stream de contenido sobre un lienzo.
 type Interprete struct {
+	// fondo: el lienzo de la página aún no tiene su blanco. Se pinta antes de lo primero que pinte, salvo
+	// si eso es un relleno opaco que cubre la página entera: entonces se llena directamente con su color
+	// (una pasada de memoria en vez de dos). Solo en el intérprete de la página (ver DibujarPagina).
+	fondo *Lienzo
+	// enBandas: dibuja una banda de la página (ver dibujarPorBandas). Las cachés cuyo contenido depende de
+	// quién las llena primero (grupos, teselas) no se usan: ver salirDeBandas.
+	enBandas *atomic.Bool
+
 	lienzoVacio bool    // el destino no tiene nada pintado todavía (ver formulario)
 	lineas      Lineas  // búfer de segmentos que se reutiliza entre trazados
 	trTemp      *tramos // intervalos de un trazado de recorte, antes de intersecarlos
@@ -89,10 +106,7 @@ type Interprete struct {
 	sobre float64
 	// Lienzo del intérprete padre: si es el mismo, la cola de pintura la vacía él.
 	destPadre *Lienzo
-	// Bloque del que salen los componentes de color (inmutables): un trozo por color en vez de una
-	// reserva de memoria cada vez.
-	bloqueNums []float64
-	numsOp     [6]float64 // operandos numéricos del operador en curso (ver operador)
+	numsOp    [6]float64 // operandos numéricos del operador en curso (ver operador)
 	// Último espacio de color con nombre (cs/CS) y última fuente (Tf): en el contenido se repiten
 	// seguidos y así no se buscan otra vez en los recursos ni en las cachés compartidas.
 	ultCs struct {
@@ -116,17 +130,6 @@ type Interprete struct {
 	soloEstado bool
 	prefijo    []*parteTrazado
 	reinicios  int // trazados acabados (finTrazado)
-}
-
-// guardarNums copia v a un trozo del bloque de componentes. El trozo tiene la capacidad justa: un append
-// sobre él no pisa al siguiente.
-func (it *Interprete) guardarNums(v []float64) []float64 {
-	if cap(it.bloqueNums)-len(it.bloqueNums) < len(v) {
-		it.bloqueNums = make([]float64, 0, max(1024, len(v)))
-	}
-	n := len(it.bloqueNums)
-	it.bloqueNums = append(it.bloqueNums, v...)
-	return it.bloqueNums[n:len(it.bloqueNums):len(it.bloqueNums)]
 }
 
 func (it *Interprete) base() Matriz {
@@ -435,6 +438,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	if it.oculto > 0 && it.operadorOculto(op, ops) {
 		return
 	}
+	if it.fondo != nil && !opSinPintura(op) {
+		it.pintarFondo()
+	}
 	if it.pend != nil && !opSinPintura(op) {
 		it.vaciarPend()
 	}
@@ -568,33 +574,27 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	// ------------------------------------------------ color
 	case "g":
 		if v := a(1); v != nil {
-			gs.Relleno = Color{Esp: esGray{}, C: it.guardarNums(v)}
-			gs.Relleno.actualizar()
+			gs.Relleno.fijar(esGray{}, v)
 		}
 	case "G":
 		if v := a(1); v != nil {
-			gs.Trazo = Color{Esp: esGray{}, C: it.guardarNums(v)}
-			gs.Trazo.actualizar()
+			gs.Trazo.fijar(esGray{}, v)
 		}
 	case "rg":
 		if v := a(3); v != nil {
-			gs.Relleno = Color{Esp: esRGB{}, C: it.guardarNums(v)}
-			gs.Relleno.actualizar()
+			gs.Relleno.fijar(esRGB{}, v)
 		}
 	case "RG":
 		if v := a(3); v != nil {
-			gs.Trazo = Color{Esp: esRGB{}, C: it.guardarNums(v)}
-			gs.Trazo.actualizar()
+			gs.Trazo.fijar(esRGB{}, v)
 		}
 	case "k":
 		if v := a(4); v != nil {
-			gs.Relleno = Color{Esp: esCMYK{}, C: it.guardarNums(v)}
-			gs.Relleno.actualizar()
+			gs.Relleno.fijar(esCMYK{}, v)
 		}
 	case "K":
 		if v := a(4); v != nil {
-			gs.Trazo = Color{Esp: esCMYK{}, C: it.guardarNums(v)}
-			gs.Trazo.actualizar()
+			gs.Trazo.fijar(esCMYK{}, v)
 		}
 	case "cs", "CS":
 		if len(ops) >= 1 {
@@ -652,9 +652,7 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 			}
 		}
 		if col.Esp != nil && len(v) >= col.Esp.N() && col.Esp.N() > 0 {
-			col.C = it.guardarNums(v[len(v)-col.Esp.N():])
-			col.Patron = nil
-			col.actualizar()
+			col.fijar(col.Esp, v[len(v)-col.Esp.N():])
 		}
 	// ------------------------------------------------ objetos externos
 	case "Do":
@@ -712,6 +710,12 @@ func (it *Interprete) rellenar(parImpar bool) {
 	it.materializar()
 	if it.tr.Vacio() {
 		return
+	}
+	if it.fondo != nil {
+		if it.rellenoDeFondo() {
+			return
+		}
+		it.pintarFondo()
 	}
 	if it.rellenoAplazable() {
 		it.aplazarRelleno()
@@ -1239,6 +1243,31 @@ func opSinPintura(op []byte) bool {
 
 var tRecorte time.Duration
 
+// pintarFondo pinta el blanco de la página si aún no lo tiene.
+func (it *Interprete) pintarFondo() {
+	if l := it.fondo; l != nil {
+		it.fondo = nil
+		l.Llenar(1, 1, 1)
+	}
+}
+
+// rellenoDeFondo: con el fondo sin pintar, un relleno liso y opaco, en modo normal, sin máscara, que cubre
+// todo el lienzo de la página (y el recorte es la página entera) deja cada píxel exactamente de su color:
+// se llena el lienzo con él y no hace falta el blanco.
+func (it *Interprete) rellenoDeFondo() bool {
+	l := it.fondo
+	if it.dest != l || it.gs.AlfaR != 1 || it.limite() != l.R {
+		return false
+	}
+	col, ok := it.pinturaEncolable(&it.gs.Relleno)
+	if !ok || !it.convexoContiene(l.R) {
+		return false
+	}
+	it.fondo = nil
+	l.Llenar(col.R, col.G, col.B)
+	return true
+}
+
 // pinturaEncolable: color liso, modo normal, sin máscara y con recorte rectangular (o ninguno): se puede
 // pintar más tarde desde la cola del lienzo.
 func (it *Interprete) pinturaEncolable(col *Color) (Solida, bool) {
@@ -1289,14 +1318,23 @@ func (it *Interprete) convexoContiene(r IRect) bool {
 	if signo == 0 {
 		return false
 	}
-	// Cada esquina de r del lado de dentro de todas las aristas (y el polígono da una sola vuelta).
+	// Cada esquina de r del lado de dentro de todas las aristas (y el polígono da una sola vuelta). Una
+	// esquina sobre una arista, o fuera por menos de una millonésima de píxel (el redondeo de un BBox que
+	// cae justo en el borde de la página), también vale: la cobertura de esos píxeles no cambia.
 	esq := [4][2]float64{{float64(r.X0), float64(r.Y0)}, {float64(r.X1), float64(r.Y0)}, {float64(r.X0), float64(r.Y1)}, {float64(r.X1), float64(r.Y1)}}
 	for k := 0; k < n; k++ {
 		j := (k + 1) % n
 		ex, ey := p[2*j]-p[2*k], p[2*j+1]-p[2*k+1]
+		largo := math.Hypot(ex, ey)
+		if largo == 0 {
+			continue
+		}
 		for _, q := range esq {
 			cr := ex*(q[1]-p[2*k+1]) - ey*(q[0]-p[2*k])
-			if (cr > 0) != (signo > 0) || cr == 0 {
+			if signo < 0 {
+				cr = -cr
+			}
+			if cr < -1e-6*largo {
 				return false
 			}
 		}

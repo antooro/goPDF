@@ -33,7 +33,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		gs.Rec.compartido = true
 	}
 	it.vaciarPend()
-	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest}
+	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas}
 	return h
 }
 
@@ -237,8 +237,8 @@ func (it *Interprete) estadoGrupo(ctm Matriz, rec *Recorte) Estado {
 // huellaHeredada resume la parte del estado que un grupo hereda y puede usar sin fijarla.
 func (it *Interprete) huellaHeredada() string {
 	g := &it.gs
-	return fmt.Sprintf("%T%v%p|%T%v%p|%v|%p%v", g.Relleno.Esp, g.Relleno.C, g.Relleno.Patron,
-		g.Trazo.Esp, g.Trazo.C, g.Trazo.Patron, g.Estilo, g.Texto.Fuente, g.Texto.Tam)
+	return fmt.Sprintf("%T%v%v%p|%T%v%v%p|%v|%p%v", g.Relleno.Esp, g.Relleno.C, [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b}, g.Relleno.Patron,
+		g.Trazo.Esp, g.Trazo.C, [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, g.Trazo.Patron, g.Estilo, g.Texto.Fuente, g.Texto.Tam)
 }
 
 // grupoRemuestreado dibuja un grupo aislado pequeño a partir de una copia hecha una sola vez a una escala
@@ -256,6 +256,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 	if dev.X1-dev.X0 > 300 || dev.Y1-dev.Y0 > 300 {
 		return false
 	}
+	it.salirDeBandas()
 	inv, ok := ctm.Inversa()
 	if !ok {
 		return true // degenerado: no pinta nada
@@ -447,6 +448,7 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 	if dev.X1-dev.X0 > 400 || dev.Y1-dev.Y0 > 400 {
 		return nil
 	}
+	it.salirDeBandas()
 	// Desplazamiento fraccionario cuantizado a cuartos de píxel.
 	ox, oy := math.Floor(ctm[4]), math.Floor(ctm[5])
 	fx, fy := int8(math.Floor((ctm[4]-ox)*4)), int8(math.Floor((ctm[5]-oy)*4))

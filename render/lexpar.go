@@ -27,8 +27,9 @@ type fichas struct {
 	ini, fin int // [ini, fin) del contenido
 	para     int // límite con el que se leyó
 	nums     []float64
-	otros    []operando
+	otros    []otroOp
 	otrosN   []int32
+	raros    []operando // ver otroOp
 	ops      []fichaOp
 	bi       bool // hay una imagen en línea: no se usa este camino
 	w        bool // hay un recorte (W, W*): la pasada de estado necesita la geometría (ver interpar.go)
@@ -55,40 +56,72 @@ func opDe(b []byte, ini int, o fichaOp) []byte {
 	return b[p : p+int(o.pos&255)]
 }
 
-// nombreCrudo lee el nombre que empieza en b[i] ('/'). Sin '#' no se copia: es un trozo de b (que dura
-// lo que la página; nadie cambia los bytes de un operando).
-func nombreCrudo(b []byte, i int) ([]byte, int) {
-	j := i + 1
+// nombreCrudo lee el nombre que empieza en b[i] ('/'). Sin '#' no se copia: es b[a:z] (que dura lo que la
+// página; nadie cambia los bytes de un operando) y copia es nil. Devuelve también dónde sigue (j).
+func nombreCrudo(b []byte, i int) (a, z int, copia []byte, j int) {
+	j = i + 1
 	for j < len(b) && pdf.EsRegular(b[j]) {
 		if b[j] == '#' {
 			nm, j := pdf.LeerNombre(b, i)
-			return []byte(nm), j
+			return 0, 0, []byte(nm), j
 		}
 		j++
 	}
-	return b[i+1 : j : j], j
+	return i + 1, j, nil, j
 }
 
 // literalCruda lee la cadena entre paréntesis que empieza en b[i]. Sin escapes ni retornos de carro no se
 // copia (ver nombreCrudo).
-func literalCruda(b []byte, i int) ([]byte, int) {
+func literalCruda(b []byte, i int) (a, z int, copia []byte, j int) {
 	nivel := 1
 	for j := i + 1; j < len(b); j++ {
 		switch b[j] {
 		case '\\', '\r':
 			s, j := pdf.LeerLiteral(b, i)
-			return []byte(s), j
+			return 0, 0, []byte(s), j
 		case '(':
 			nivel++
 		case ')':
 			nivel--
 			if nivel == 0 {
-				return b[i+1 : j : j], j + 1
+				return i + 1, j, nil, j + 1
 			}
 		}
 	}
 	s, j := pdf.LeerLiteral(b, i)
-	return []byte(s), j
+	return 0, 0, []byte(s), j
+}
+
+// otroOp: un operando que no es un número, sin punteros (el recolector no recorre las listas de fichas ni
+// hay barreras al llenarlas). Un nombre o una cadena que están tal cual en el contenido son b[ini+a:ini+z]
+// (t es tNombre o tCadena); lo demás (copiado: con escapes, hexadecimal, arrays, diccionarios, true...) va en
+// raros[a] (t es tRaro).
+type otroOp struct {
+	t    uint8
+	a, z uint32
+}
+
+const tRaro = 255
+
+// otro añade a t un operando no numérico: el trozo [a, z) de b (desde t.ini) o, si raro no es nil, raro.
+func (t *fichas) otro(tipo uint8, a, z int, raro *operando) {
+	t.otrosN = append(t.otrosN, int32(len(t.nums)))
+	if raro != nil {
+		t.otros = append(t.otros, otroOp{t: tRaro, a: uint32(len(t.raros))})
+		t.raros = append(t.raros, *raro)
+		return
+	}
+	t.otros = append(t.otros, otroOp{t: tipo, a: uint32(a - t.ini), z: uint32(z - t.ini)})
+}
+
+// operandoOtro da el operando x de t (leídas de b).
+func (t *fichas) operandoOtro(b []byte, x int) operando {
+	o := t.otros[x]
+	if o.t == tRaro {
+		return t.raros[o.a]
+	}
+	a, z := t.ini+int(o.a), t.ini+int(o.z)
+	return operando{t: o.t, s: b[a:z:z]}
 }
 
 // umbralLexPar: tamaño a partir del cual el contenido se lee en paralelo.
@@ -104,7 +137,7 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 	t.nums = t.nums[:0]
 	t.ops = t.ops[:0]
 	finN, finX := 0, 0 // números y otros que había en el operador anterior
-	t.otros, t.otrosN = t.otros[:0], t.otrosN[:0]
+	t.otros, t.otrosN, t.raros = t.otros[:0], t.otrosN[:0], t.raros[:0]
 	i := ini
 	for i < len(b) {
 		c := b[i]
@@ -123,35 +156,38 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 		}
 		switch {
 		case c == '/':
-			nm, j := nombreCrudo(b, i)
+			a, z, copia, j := nombreCrudo(b, i)
 			i = j
-			t.otrosN = append(t.otrosN, int32(len(t.nums)))
-			t.otros = append(t.otros, operando{t: tNombre, s: nm})
+			if copia != nil {
+				t.otro(0, 0, 0, &operando{t: tNombre, s: copia})
+			} else {
+				t.otro(tNombre, a, z, nil)
+			}
 			continue
 		case c == '(':
-			s, j := literalCruda(b, i)
+			a, z, copia, j := literalCruda(b, i)
 			i = j
-			t.otrosN = append(t.otrosN, int32(len(t.nums)))
-			t.otros = append(t.otros, operando{t: tCadena, s: s})
+			if copia != nil {
+				t.otro(0, 0, 0, &operando{t: tCadena, s: copia})
+			} else {
+				t.otro(tCadena, a, z, nil)
+			}
 			continue
 		case c == '<':
 			if i+1 < len(b) && b[i+1] == '<' {
 				o, j := leerObjetoContenido(b, i)
 				i = j
-				t.otrosN = append(t.otrosN, int32(len(t.nums)))
-				t.otros = append(t.otros, operando{t: tObj, o: o})
+				t.otro(0, 0, 0, &operando{t: tObj, o: o})
 				continue
 			}
 			s, j := pdf.LeerHex(b, i)
 			i = j
-			t.otrosN = append(t.otrosN, int32(len(t.nums)))
-			t.otros = append(t.otros, operando{t: tCadena, s: []byte(s)})
+			t.otro(0, 0, 0, &operando{t: tCadena, s: []byte(s)})
 			continue
 		case c == '[':
 			o, j := leerObjetoContenido(b, i)
 			i = j
-			t.otrosN = append(t.otrosN, int32(len(t.nums)))
-			t.otros = append(t.otros, operando{t: tObj, o: o})
+			t.otro(0, 0, 0, &operando{t: tObj, o: o})
 			continue
 		case c == ']' || c == '>' || c == ')' || c == '{' || c == '}':
 			i++
@@ -179,8 +215,7 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 		}
 		switch string(op) {
 		case "true", "false", "null":
-			t.otrosN = append(t.otrosN, int32(len(t.nums)))
-			t.otros = append(t.otros, operando{t: tOtro, n: b2f(string(op) == "true")})
+			t.otro(0, 0, 0, &operando{t: tOtro, n: b2f(string(op) == "true")})
 			i = j
 			continue
 		}
@@ -249,8 +284,11 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 	// después de leerse (aún en caché) y la memoria no crece con el contenido (cientos de MB de fichas
 	// nuevas cuestan fallos de página).
 	tam := max(trozoMin, min(trozoMax, est/(4*nh)))
+	// Los primeros trozos, más pequeños (tam/16, tam/8...): la ejecución empieza cuando el primero está
+	// leído, y el contenido puede estar aún llegando (descomprimiéndose).
+	paso0 := max(64<<10, tam/16)
 	// Cota del número de trozos; si el contenido resulta mayor, lo que sobra se lee por el camino normal.
-	n := est/tam + 2
+	n := est/tam + 2 + 5
 	tr := make([]*fichas, n)
 	hechos := make([]chan struct{}, n)
 	for k := range hechos {
@@ -291,7 +329,8 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 			cortesMu.Unlock()
 		}
 		ultimo := 0
-		for p := tam; ; {
+		paso := min(paso0, tam)
+		for p := paso; ; {
 			if len(cortes) > n || parar.Load() {
 				publicar(len(src.todo()), true)
 				return
@@ -326,7 +365,8 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 				ultimo = q
 				p = q
 			}
-			p += tam
+			paso = min(2*paso, tam)
+			p += paso
 		}
 	}()
 	// corte espera al comienzo del trozo k (o al final del contenido si no lo hay: fin).
@@ -390,6 +430,7 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 	// en otro hilo.
 	var ip *interPar
 	if !sinInterPar && !tiempos && it.prof == 0 && it.destPadre == nil && it.oculto == 0 && !it.recorteIntervalos() {
+		it.pintarFondo() // los trozos se pintan desde otros hilos: el fondo, antes
 		ip = it.nuevoInterPar(n)
 		defer ip.cerrar() // por si se sale con un pánico: que no queden hilos esperando
 	}
@@ -423,7 +464,7 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 		usos.Store(1)
 		suelta := func() {
 			if usos.Add(-1) == 0 {
-				clear(orig.otros)
+				clear(orig.raros)
 				libres <- orig
 			}
 		}
@@ -506,7 +547,7 @@ func (it *Interprete) ejecutarFichas(t *fichas, b []byte, ops *[64]operando, m i
 			ni = ne
 		} else {
 			var hecho bool
-			m, ni, xi, hecho = it.fichasOperandos(t, int(o.n), int(o.x), ni, xi, ops, m, op)
+			m, ni, xi, hecho = it.fichasOperandos(t, b, int(o.n), int(o.x), ni, xi, ops, m, op)
 			if hecho {
 				continue
 			}
@@ -522,7 +563,7 @@ func (it *Interprete) ejecutarFichas(t *fichas, b []byte, ops *[64]operando, m i
 		m = 0
 	}
 	// Operandos al final del trozo, sin operador todavía.
-	m, _, _, _ = it.fichasOperandos(t, len(nums), len(t.otros), ni, xi, ops, m, nil)
+	m, _, _, _ = it.fichasOperandos(t, b, len(nums), len(t.otros), ni, xi, ops, m, nil)
 	return m
 }
 
@@ -615,7 +656,7 @@ func (it *Interprete) trazadoCod(cod uint8, v []float64) {
 // trazado que puede leer sus números sin copiarlos, lo ejecuta y devuelve rapido. Los números seguidos sin
 // otros operandos delante se quedan sin copiar (pn) hasta que hace falta: así, con más de 64 operandos,
 // quedan los mismos que leyendo en secuencia.
-func (it *Interprete) fichasOperandos(t *fichas, ne, xe, ni, xi int, ops *[64]operando, m int, op []byte) (int, int, int, bool) {
+func (it *Interprete) fichasOperandos(t *fichas, b []byte, ne, xe, ni, xi int, ops *[64]operando, m int, op []byte) (int, int, int, bool) {
 	nums := t.nums
 	pn := 0
 	volcar := func() {
@@ -646,7 +687,7 @@ func (it *Interprete) fichasOperandos(t *fichas, ne, xe, ni, xi int, ops *[64]op
 			volcar()
 		}
 		if m < len(ops) {
-			ops[m] = t.otros[xi]
+			ops[m] = t.operandoOtro(b, xi)
 			m++
 		}
 	}

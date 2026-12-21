@@ -139,6 +139,7 @@ func (f *fuenteMedia) Fila(y, x0, x1 int, out []float32) {
 // teselaPatron dibuja (o recupera) una celda del patrón.
 func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs, ys, sx, sy float64) *tesela {
 	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3])}
+	it.salirDeBandas()
 	pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"]))
 	if pt == 2 {
 		k.r, k.g, k.bb = int32(col.r*1e4), int32(col.g*1e4), int32(col.b*1e4)

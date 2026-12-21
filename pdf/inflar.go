@@ -748,30 +748,47 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 	}
 	// Si los datos vienen de un fichero proyectado en memoria que no está en la caché, que el sistema
 	// empiece ya a leerlo entero (en vez de una página cada vez, cuando cada hilo llega a ella).
-	precargar(datos)
-	// 1. Buscar comienzos de bloque en paralelo.
-	inicios := make([]int64, n)
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, nw)
-	for i := 1; i < n; i++ {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(i int) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			a := int64(i) * tamTrozo * 8
-			b := min(a+tamTrozo*8, int64(len(datos))*8-64)
-			inicios[i] = buscarBloque(datos, a, b)
-		}(i)
-	}
-	wg.Wait()
-	inicios[0] = ini
-	var lim []int64
-	for _, v := range inicios {
-		if v >= 0 {
-			lim = append(lim, v)
+	// (En otro hilo: madvise tarda milisegundos y aquí no hace falta esperarlo.)
+	go precargar(datos)
+	// 1. Buscar comienzos de bloque en paralelo, desde cada corte hasta el siguiente. Los primeros trozos
+	// son más pequeños (1/16, 1/16, 1/8, 1/4, 1/2 del normal): la salida solo se entrega cuando un trozo
+	// está entero, y quien la lee (el contenido de una página que se dibuja según llega) espera al primero.
+	cortes := []int64{0}
+	for _, c := range []int64{tamTrozo / 16, tamTrozo / 8, tamTrozo / 4, tamTrozo / 2} {
+		if c > 0 && c < int64(len(datos)) {
+			cortes = append(cortes, c)
 		}
 	}
+	for c := tamTrozo; c < int64(len(datos)); c += tamTrozo {
+		cortes = append(cortes, c)
+	}
+	n = len(cortes)
+	// La búsqueda va por delante de la descompresión: el trozo i empieza en cuanto se conoce su final (el
+	// comienzo encontrado tras el corte i+1), sin esperar a las demás búsquedas.
+	inicios := make([]int64, n)
+	buscado := make([]chan struct{}, n)
+	for i := range buscado {
+		buscado[i] = make(chan struct{})
+	}
+	close(buscado[0])
+	sem := make(chan struct{}, nw)
+	go func() {
+		for i := 1; i < n; i++ {
+			sem <- struct{}{}
+			go func(i int) {
+				defer close(buscado[i])
+				defer func() { <-sem }()
+				a := cortes[i] * 8
+				fin := int64(len(datos))
+				if i+1 < n {
+					fin = cortes[i+1]
+				}
+				b := min(fin*8, int64(len(datos))*8-64)
+				inicios[i] = buscarBloque(datos, a, b)
+			}(i)
+		}
+	}()
+	inicios[0] = ini
 	// Cadena sin barreras: un lanzador descomprime los trozos (con marcas) en paralelo, como mucho K a la
 	// vez; el encadenador recorre los trozos en orden y calcula la ventana de cada uno a partir de la del
 	// anterior (solo hace falta resolver la cola); luego otra goroutine resuelve las marcas y entrega.
@@ -796,21 +813,33 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 	var abortado atomic.Bool
 	go func() {
 		defer close(orden)
-		for i := range lim {
+		// Desde cur hasta el siguiente comienzo encontrado (los cortes sin ninguno se saltan).
+		cur, j := inicios[0], 1
+		for primero := true; ; primero = false {
+			fin := int64(-1)
+			for ; j < n; j++ {
+				<-buscado[j]
+				if inicios[j] >= 0 {
+					fin = inicios[j]
+					j++
+					break
+				}
+			}
 			o := <-libres
 			if abortado.Load() {
 				libres <- o
 				return
 			}
-			ta := &tarea{ini: lim[i], fin: -1, primero: i == 0, o: o, hecho: make(chan struct{})}
-			if i+1 < len(lim) {
-				ta.fin = lim[i+1]
-			}
+			ta := &tarea{ini: cur, fin: fin, primero: primero, o: o, hecho: make(chan struct{})}
 			go func() {
 				ta.final, ta.err = descomprimirTrozo(datos, ta.ini, ta.fin, ta.primero, ta.o)
 				close(ta.hecho)
 			}()
 			orden <- ta
+			if fin < 0 {
+				return
+			}
+			cur = fin
 		}
 	}()
 	var vent [ventana]byte

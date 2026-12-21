@@ -36,6 +36,8 @@ type colaFranjas struct {
 	coste int // segmentos por filas tocadas más píxeles: para decidir cuándo vaciar y si en paralelo
 	// futuros: elementos que esperan un trazo hecho en otro hilo.
 	futuros int
+	// Índice por franjas (ver indexarFranjas): los elementos de la franja f son idx[ini[f]:ini[f+1]].
+	ini, idx []int32
 }
 
 var sinCola = os.Getenv("GOPDF_SINCOLA") != ""
@@ -367,12 +369,17 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas) {
 	h := c.R.H()
 	n := runtime.NumCPU()
 	alto := 16
-	if coste < 1<<16 || n == 1 {
+	if coste < 1<<16 || n == 1 || c.serie {
 		alto = h // poco trabajo: todo en este hilo, de una vez
 	} else if h/alto < 4*n {
 		alto = max(1, h/(4*n))
 	}
 	nf := (h + alto - 1) / alto
+	if nf > 1 {
+		for _, q := range qs {
+			c.indexarFranjas(q, alto, nf)
+		}
+	}
 	franja := func(f int) {
 		ya, yb := c.R.Y0+f*alto, min(c.R.Y0+(f+1)*alto, c.R.Y1)
 		var t *trabajoFranja
@@ -382,7 +389,11 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas) {
 			t = &trabajoFranja{}
 		}
 		for _, q := range qs {
-			c.pintarFranja(q, ya, yb, t)
+			var lista []int32
+			if q.ini != nil {
+				lista = q.idx[q.ini[f]:q.ini[f+1]]
+			}
+			c.pintarFranja(q, ya, yb, t, lista)
 		}
 		poolFranja.Put(t)
 	}
@@ -421,13 +432,64 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas) {
 		q.cel = q.cel[:0]
 		q.elems = q.elems[:0]
 		q.coste = 0
+		q.ini = nil // (q.idx se queda: su memoria se reutiliza)
 	}
 }
 
-// pintarFranja rasteriza y compone, en orden, la parte de cada elemento entre las filas ya e yb.
-func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja) {
-	W := c.R.W()
+// indexarFranjas deja en q.ini y q.idx, para cada franja de alto filas, sus elementos en orden. Sin él cada
+// franja recorre la cola entera para quedarse con los suyos: con millones de elementos diminutos y decenas
+// de franjas, cada elemento se mira decenas de veces.
+func (c *Lienzo) indexarFranjas(q *colaFranjas, alto, nf int) {
+	if len(q.elems) < 256 {
+		q.ini = nil
+		return
+	}
+	ini := make([]int32, nf+2)
+	rango := func(e *elemCola) (int, int) {
+		y0, y1 := max(e.r.Y0, c.R.Y0), min(e.r.Y1, c.R.Y1)
+		if y0 >= y1 {
+			return 0, -1
+		}
+		return (y0 - c.R.Y0) / alto, (y1 - 1 - c.R.Y0) / alto
+	}
 	for i := range q.elems {
+		a, b := rango(&q.elems[i])
+		for f := a; f <= b; f++ {
+			ini[f+2]++
+		}
+	}
+	for f := 2; f < len(ini); f++ {
+		ini[f] += ini[f-1]
+	}
+	total := int(ini[nf+1])
+	if cap(q.idx) < total {
+		q.idx = make([]int32, total)
+	}
+	idx := q.idx[:total]
+	// ini[f+1] hace de posición de escritura de la franja f; al acabar, ini[f+1] es el comienzo de f+1.
+	for i := range q.elems {
+		a, b := rango(&q.elems[i])
+		for f := a; f <= b; f++ {
+			idx[ini[f+1]] = int32(i)
+			ini[f+1]++
+		}
+	}
+	q.ini, q.idx = ini[:nf+1], idx
+}
+
+// pintarFranja rasteriza y compone, en orden, la parte de cada elemento entre las filas ya e yb. Si lista
+// no es nil, solo esos elementos (los de la franja, ver indexarFranjas).
+func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, lista []int32) {
+	W := c.R.W()
+	n := len(q.elems)
+	if lista != nil {
+		n = len(lista)
+	}
+	for k := 0; k < n; k++ {
+		i := k
+		if lista != nil {
+			i = int(lista[k])
+		}
 		e := &q.elems[i]
 		y0, y1 := max(ya, e.r.Y0), min(yb, e.r.Y1)
 		if y0 >= y1 {

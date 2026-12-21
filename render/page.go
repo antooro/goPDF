@@ -1,8 +1,13 @@
 package render
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
+	"runtime"
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"gopdf/pdf"
@@ -83,6 +88,13 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 		m = Matriz{kx, 0, 0, -ky, -x0 * kx, y1 * ky}
 	}
 	r := IRect{0, 0, wpx, hpx}
+	recursos := p.Recursos
+	if recursos == nil {
+		recursos = pdf.Dict{}
+	}
+	if out := dibujarPorBandas(d, p, wpx, hpx, m, recursos, c); out != nil {
+		return out
+	}
 	t0 := time.Now()
 	// Un contenido grande se empieza a ejecutar mientras se descomprime. Antes que el lienzo: así su búfer
 	// (cientos de MB) se reserva antes de que el recolector deje páginas usadas libres en el montón, y Go no
@@ -92,8 +104,11 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 		flujo = d.ContenidoFlujo(p)
 	}
 	tl := time.Now()
-	l := NuevoLienzo(r)
-	l.Llenar(1, 1, 1)
+	// El blanco se aplaza (ver Interprete.fondo): sus píxeles se escriben antes de cualquier lectura.
+	l := &Lienzo{R: r, P: tomarPix(4*r.W()*r.H(), false)}
+	if sinFondoAplazado {
+		l.Llenar(1, 1, 1)
+	}
 	if tiempos {
 		fmt.Fprintln(os.Stderr, "lienzo:", time.Since(tl))
 	}
@@ -104,13 +119,12 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	if tiempos {
 		fmt.Fprintln(os.Stderr, "contenido:", len(contenido)>>20, "MB en", time.Since(t0))
 	}
-	recursos := p.Recursos
-	if recursos == nil {
-		recursos = pdf.Dict{}
-	}
 	it := nuevoInterprete(d, l, m, nil, recursos, c, r)
 	base := m
 	it.baseFija = &base
+	if !sinFondoAplazado {
+		it.fondo = l
+	}
 	t1 := time.Now()
 	if flujo != nil {
 		it.EjecutarFlujo(flujo)
@@ -122,6 +136,7 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 		fmt.Fprintf(os.Stderr, "componer: %d veces, %.1f Mpx; lienzos: %d veces, %.1f Mpx\n", cuentaComponer.Load(), float64(pixComponer.Load())/1e6, cuentaLienzo.Load(), float64(pixLienzo.Load())/1e6)
 		fmt.Fprintf(os.Stderr, "píxeles nuevos: %d lienzos, %.1f MB\n", fallosPool.Load(), float64(bytesPool.Load())/1e6)
 	}
+	it.pintarFondo() // página sin nada pintado
 	l.vaciarCola()
 	t2 := time.Now()
 	if tiempos {
@@ -129,14 +144,160 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	}
 	out := make([]byte, 3*wpx*hpx)
 	paralelo(0, hpx, wpx*hpx, func(ya, yb int) {
-		for i := ya * wpx; i < yb*wpx; i++ {
-			a := l.P[4*i+3]
-			for k := 0; k < 3; k++ {
-				v := l.P[4*i+k] + (1 - a)
-				out[3*i+k] = aByte(v)
+		convertirRGB(l.P[4*ya*wpx:4*yb*wpx], out[3*ya*wpx:3*yb*wpx])
+	})
+	// Los píxeles vuelven al almacén: la página siguiente (pasar páginas) los reutiliza ya tocados, sin un
+	// fallo de página cada 16 KB.
+	l.Liberar()
+	return out
+}
+
+// Bandas: una página grande con poco contenido (ampliar) se dibuja por franjas horizontales. Cada hilo
+// ejecuta el contenido entero recortado a su franja en un lienzo pequeño que reutiliza, y lo pasa a RGB
+// directamente: el lienzo de la página entera (16 bytes por píxel, cientos de MB a 4000 px) no llega a
+// existir, ni sus fallos de página ni sus pasadas por memoria. Cada píxel recibe lo mismo y en el mismo
+// orden que en el lienzo entero (el recorte a la franja no cambia la cobertura de un píxel).
+var (
+	minPixBandas       = 4 << 20 // píxeles de la página para ir por bandas
+	maxContenidoBandas = 1 << 20 // bytes de contenido (comprimido) como mucho: se ejecuta una vez por banda
+	// La primera banda se dibuja sola y se cronometra: si (su tiempo x bandas / hilos) pasa de esto, el
+	// contenido es caro de ejecutar (repetirlo por banda saldría peor) y se dibuja la página entera.
+	maxEstimadoBandas = 25 * time.Millisecond
+	bytesBanda        = 4 << 20 // tamaño del lienzo de una banda
+	sinBandas         = os.Getenv("GOPDF_SINBANDAS") != ""
+)
+
+func init() {
+	if v, err := strconv.Atoi(os.Getenv("GOPDF_BANDA_KB")); err == nil && v > 0 {
+		bytesBanda = v << 10
+	}
+}
+
+// tamContenido suma los bytes (comprimidos) de los flujos de contenido de la página; -1 si no se sabe.
+func tamContenido(d *pdf.Doc, p *pdf.Pagina) int {
+	switch c := d.Resolver(p.Dict["Contents"]).(type) {
+	case *pdf.Stream:
+		return len(c.Raw)
+	case pdf.Array:
+		n := 0
+		for _, x := range c {
+			if s := d.Str(x); s != nil {
+				n += len(s.Raw)
 			}
 		}
-	})
+		return n
+	}
+	return -1
+}
+
+// abortoBandas: pánico con el que una banda deja de dibujarse (ver salirDeBandas).
+type abortoBandas struct{}
+
+// salirDeBandas, en una banda, la abandona: lo que viene usa una caché cuyo contenido depende de quién la
+// llena primero (en la página entera, el orden del contenido; en bandas, la carrera entre hilos). Se marca
+// *enBandas y la página se dibuja entera, como si no hubiera bandas.
+func (it *Interprete) salirDeBandas() {
+	if it.enBandas != nil {
+		it.enBandas.Store(true)
+		panic(abortoBandas{})
+	}
+}
+
+func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, recursos pdf.Dict, c *Caches) []byte {
+	if sinBandas || tiempos || wpx*hpx < minPixBandas {
+		return nil
+	}
+	if n := tamContenido(d, p); n < 0 || n > maxContenidoBandas {
+		return nil
+	}
+	contenido, err := d.Contenido(p)
+	if err != nil || len(contenido) > 4*maxContenidoBandas {
+		return nil
+	}
+	alto := max(16, bytesBanda/(16*wpx))
+	nb := (hpx + alto - 1) / alto
+	nh := min(runtime.NumCPU(), nb)
+	if nh < 2 {
+		return nil
+	}
+	r := IRect{0, 0, wpx, hpx}
+	out := make([]byte, 3*wpx*hpx)
+	var sig atomic.Int64
+	var wg sync.WaitGroup
+	var fallo atomic.Value
+	var cachesOrden atomic.Bool // se usó una caché que depende del orden: la página, entera
+	// banda dibuja la banda k en buf y la pasa a RGB; false si se abandonó (ver salirDeBandas).
+	banda := func(k int, buf []float32) (ok bool) {
+		defer func() {
+			if e := recover(); e != nil {
+				if _, es := e.(abortoBandas); !es {
+					panic(e)
+				}
+				ok = false
+			}
+		}()
+		y0, y1 := k*alto, min((k+1)*alto, hpx)
+		l := &Lienzo{R: IRect{0, y0, wpx, y1}, P: buf[:4*wpx*(y1-y0)], serie: true}
+		it := nuevoInterprete(d, l, m, nil, recursos, c, r)
+		base := m
+		it.baseFija = &base
+		it.fondo = l
+		it.enBandas = &cachesOrden
+		it.Ejecutar(contenido)
+		it.pintarFondo()
+		l.vaciarCola()
+		convertirRGB(l.P, out[3*wpx*y0:3*wpx*y1])
+		return true
+	}
+	// Un búfer se devuelve al almacén solo si ninguna banda se abandonó (una abandonada puede dejar
+	// pintura en vuelo hacia él).
+	liberar := func(buf []float32) {
+		if !cachesOrden.Load() {
+			(&Lienzo{P: buf}).Liberar()
+		}
+	}
+	trabajar := func(buf []float32) {
+		defer func() {
+			if e := recover(); e != nil {
+				fallo.CompareAndSwap(nil, &e)
+			}
+		}()
+		for {
+			k := int(sig.Add(1)) - 1
+			if k >= nb || fallo.Load() != nil || cachesOrden.Load() || !banda(k, buf) {
+				return
+			}
+		}
+	}
+	// La primera banda, sola y cronometrada (de paso llena las cachés: fuentes, formularios...).
+	buf0 := tomarPix(4*wpx*alto, false)
+	t0 := time.Now()
+	if !banda(0, buf0) {
+		return nil
+	}
+	if time.Since(t0)*time.Duration(nb)/time.Duration(nh) > maxEstimadoBandas {
+		liberar(buf0)
+		return nil
+	}
+	sig.Store(1)
+	for h := 1; h < nh; h++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buf := tomarPix(4*wpx*alto, false)
+			trabajar(buf)
+			liberar(buf)
+		}()
+	}
+	trabajar(buf0)
+	liberar(buf0)
+	wg.Wait()
+	if e := fallo.Load(); e != nil {
+		panic(*e.(*any))
+	}
+	if cachesOrden.Load() {
+		return nil
+	}
 	return out
 }
 
@@ -154,3 +315,39 @@ var tiempos = os.Getenv("GOPDF_TIEMPOS") != ""
 
 // sinFlujo: descomprimir el contenido entero antes de ejecutarlo (para comparar).
 var sinFlujo = os.Getenv("GOPDF_SINFLUJO") != ""
+
+// sinFondoAplazado pinta el blanco de la página al crear el lienzo (para comparar).
+var sinFondoAplazado = os.Getenv("GOPDF_SINFONDO") != ""
+
+// convertirRGB pasa píxeles RGBA premultiplicados a RGB de 8 bits sobre blanco: v = P + (1 - a), lo mismo
+// que aByte, sin saltos y de cuatro en cuatro píxeles (doce bytes en tres escrituras).
+func convertirRGB(P []float32, out []byte) {
+	n := min(len(out)/3, len(P)/4)
+	i := 0
+	for ; i+4 <= n; i += 4 {
+		p := P[4*i : 4*i+16 : 4*i+16]
+		o := out[3*i : 3*i+12 : 3*i+12]
+		f0, f1, f2, f3 := 1-p[3], 1-p[7], 1-p[11], 1-p[15]
+		b0 := uint32(aByteSinSaltos(p[0]+f0)) | uint32(aByteSinSaltos(p[1]+f0))<<8 | uint32(aByteSinSaltos(p[2]+f0))<<16 | uint32(aByteSinSaltos(p[4]+f1))<<24
+		b1 := uint32(aByteSinSaltos(p[5]+f1)) | uint32(aByteSinSaltos(p[6]+f1))<<8 | uint32(aByteSinSaltos(p[8]+f2))<<16 | uint32(aByteSinSaltos(p[9]+f2))<<24
+		b2 := uint32(aByteSinSaltos(p[10]+f2)) | uint32(aByteSinSaltos(p[12]+f3))<<8 | uint32(aByteSinSaltos(p[13]+f3))<<16 | uint32(aByteSinSaltos(p[14]+f3))<<24
+		binary.LittleEndian.PutUint32(o[0:], b0)
+		binary.LittleEndian.PutUint32(o[4:], b1)
+		binary.LittleEndian.PutUint32(o[8:], b2)
+	}
+	for ; i < n; i++ {
+		p := P[4*i : 4*i+4 : 4*i+4]
+		o := out[3*i : 3*i+3 : 3*i+3]
+		f := 1 - p[3]
+		o[0] = aByteSinSaltos(p[0] + f)
+		o[1] = aByteSinSaltos(p[1] + f)
+		o[2] = aByteSinSaltos(p[2] + f)
+	}
+}
+
+// aByteSinSaltos es aByte sin saltos: recorta a [0, 1] (max y min de coma flotante) y redondea. Un NaN pasa
+// el recorte y la conversión a entero lo deja en 0 (arm64 y amd64), igual que aByte.
+func aByteSinSaltos(v float32) byte {
+	v = min(max(v, 0), 1)
+	return byte(uint32(v*255 + 0.5))
+}

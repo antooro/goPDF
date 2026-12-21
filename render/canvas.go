@@ -14,6 +14,9 @@ type Lienzo struct {
 	R IRect
 	P []float32
 	q *colaFranjas // pintura pendiente (ver cola.go)
+	// serie: llenar y pintar la cola en el hilo que llama (las bandas de una página ya van en paralelo,
+	// ver dibujarPorBandas: más hilos dentro de cada una solo compiten por los mismos núcleos).
+	serie bool
 	// Cola que se está pintando en otro hilo (ver vaciarColaAsinc) y la que quedó libre de la vez anterior.
 	vuelo  chan struct{}
 	qVuelo []*colaFranjas
@@ -27,7 +30,7 @@ type Lienzo struct {
 }
 
 func NuevoLienzo(r IRect) *Lienzo {
-	return &Lienzo{R: r, P: tomarPix(4 * r.W() * r.H())}
+	return &Lienzo{R: r, P: tomarPix(4*r.W()*r.H(), true)}
 }
 
 // Píxeles reutilizables. Los lienzos de paso (grupos de transparencia, copias remuestreadas, máscaras)
@@ -45,7 +48,8 @@ const (
 	maxPoolPix = 64 << 20 // float32 guardados como mucho (256 MB)
 )
 
-func tomarPix(n int) []float32 {
+// tomarPix da n float32, a cero si limpiar (si no, con lo que hubiera: el que llama los escribe todos).
+func tomarPix(n int, limpiar bool) []float32 {
 	if n < minPoolPix {
 		return make([]float32, n)
 	}
@@ -57,7 +61,9 @@ func tomarPix(n int) []float32 {
 		poolPix.total -= cap(b)
 		poolPix.mu.Unlock()
 		b = b[:n]
-		clear(b)
+		if limpiar {
+			clear(b)
+		}
 		return b
 	}
 	poolPix.mu.Unlock()
@@ -93,10 +99,24 @@ func (c *Lienzo) Liberar() {
 }
 
 // Llenar pinta todo el lienzo de un color opaco.
+//
+// Por filas en paralelo: en un lienzo grande lo que cuesta es el primer toque de cada página de memoria.
 func (c *Lienzo) Llenar(r, g, b float32) {
-	for i := 0; i < len(c.P); i += 4 {
-		c.P[i], c.P[i+1], c.P[i+2], c.P[i+3] = r, g, b, 1
+	w, h := c.R.W(), c.R.H()
+	if 4*w*h != len(c.P) {
+		w, h = 1, len(c.P)/4
 	}
+	llenar := func(ya, yb int) {
+		p := c.P[4*ya*w : 4*yb*w]
+		for i := 0; i < len(p); i += 4 {
+			p[i], p[i+1], p[i+2], p[i+3] = r, g, b, 1
+		}
+	}
+	if c.serie {
+		llenar(0, h)
+		return
+	}
+	paralelo(0, h, w*h, llenar)
 }
 
 // Fusion es un modo de fusión de PDF.
