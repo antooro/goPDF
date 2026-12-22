@@ -1,6 +1,8 @@
 package render
 
 import (
+	"maps"
+	"slices"
 	"sync"
 
 	"gopdf/pdf"
@@ -9,7 +11,7 @@ import (
 // Caches compartidas durante el dibujo de una página (y entre páginas del mismo documento).
 type Caches struct {
 	mu         sync.Mutex
-	contenidos map[*pdf.Stream][]byte
+	contenidos map[*pdf.Stream]*contenidoDec
 	funciones  map[any]Funcion
 	espacios   map[any]EspacioColor
 	fuentes    map[any]*Tipo
@@ -20,11 +22,98 @@ type Caches struct {
 	mallas     map[mallaClave]*Lienzo
 
 	estadoCapas *estadoCapas
+
+	pag uint32 // páginas empezadas (ver nuevaPagina)
+}
+
+// usada: la última página que usó una entrada (con Caches.mu cogido).
+type usada struct{ pag uint32 }
+
+type contenidoDec struct {
+	usada
+	b []byte
+}
+
+// maxBytesCaches: lo que pueden guardar las cachés de una página para otra. Sin tope, un documento con una foto por
+// página las retendría todas hasta cerrarlo.
+var maxBytesCaches = 256 << 20
+
+// podar quita de m lo que se usó por última vez en la página pag.
+func podar[K comparable, V any](m map[K]V, pag uint32, uso func(V) uint32) {
+	for k, v := range m {
+		if uso(v) == pag {
+			delete(m, k)
+		}
+	}
+}
+
+func usoLienzo(l *Lienzo) uint32 {
+	if l == nil {
+		return 0
+	}
+	return l.pag
+}
+
+func usoImagen(i *imagenDec) uint32 {
+	if i == nil {
+		return 0
+	}
+	return i.pag
+}
+
+// nuevaPagina se llama al empezar a dibujar una página: si las cachés pasan de maxBytesCaches suelta lo que hace más
+// páginas que no se usa. Lo de la página anterior se queda siempre: es lo que hace falta al volver a dibujarla (zoom).
+func (c *Caches) nuevaPagina() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	peso := map[uint32]int{}
+	total := 0
+	suma := func(pag uint32, n int) {
+		peso[pag] += n
+		total += n
+	}
+	for _, v := range c.contenidos {
+		suma(v.pag, len(v.b))
+	}
+	for _, v := range c.imagenes {
+		if v != nil {
+			suma(v.pag, 4*cap(v.px))
+		}
+	}
+	for _, v := range c.teselas {
+		suma(v.pag, v.bytes())
+	}
+	for _, v := range c.grupos {
+		suma(v.pag, 4*cap(v.P))
+	}
+	for _, v := range c.gruposRem {
+		suma(v.pag, 4*cap(v.P))
+	}
+	for _, v := range c.mallas {
+		if v != nil {
+			suma(v.pag, 4*cap(v.P))
+		}
+	}
+	if total > maxBytesCaches {
+		for _, pag := range slices.Sorted(maps.Keys(peso)) {
+			if total <= maxBytesCaches || pag == c.pag {
+				break
+			}
+			podar(c.contenidos, pag, func(v *contenidoDec) uint32 { return v.pag })
+			podar(c.imagenes, pag, usoImagen)
+			podar(c.teselas, pag, func(v *tesela) uint32 { return v.pag })
+			podar(c.grupos, pag, usoLienzo)
+			podar(c.gruposRem, pag, usoLienzo)
+			podar(c.mallas, pag, usoLienzo)
+			total -= peso[pag]
+		}
+	}
+	c.pag++
 }
 
 func NuevasCaches() *Caches {
 	return &Caches{
-		contenidos: map[*pdf.Stream][]byte{},
+		contenidos: map[*pdf.Stream]*contenidoDec{},
 		funciones:  map[any]Funcion{},
 		espacios:   map[any]EspacioColor{},
 		fuentes:    map[any]*Tipo{},
@@ -39,14 +128,15 @@ func NuevasCaches() *Caches {
 // contenido devuelve los bytes descomprimidos de un stream de contenido (formularios, patrones).
 func (c *Caches) contenido(d *pdf.Doc, s *pdf.Stream) []byte {
 	c.mu.Lock()
-	b, ok := c.contenidos[s]
-	c.mu.Unlock()
-	if ok {
-		return b
+	if v, ok := c.contenidos[s]; ok {
+		v.pag = c.pag
+		c.mu.Unlock()
+		return v.b
 	}
-	b, _ = pdf.Decodificar(s, d)
+	c.mu.Unlock()
+	b, _ := pdf.Decodificar(s, d)
 	c.mu.Lock()
-	c.contenidos[s] = b
+	c.contenidos[s] = &contenidoDec{usada{c.pag}, b}
 	c.mu.Unlock()
 	return b
 }

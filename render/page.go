@@ -70,6 +70,7 @@ func Encajar(w, h float64, lado int) (int, int) {
 
 // DibujarPagina dibuja la página en un lienzo de wpx x hpx y devuelve los píxeles RGB de 8 bits.
 func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
+	c.nuevaPagina()
 	b := cajaVisible(p)
 	x0, y0, x1, y1 := b[0], b[1], b[2], b[3]
 	var m Matriz

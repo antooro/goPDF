@@ -120,7 +120,15 @@ func (d *Doc) ContenidoFlujo(p *Pagina) *Flujo {
 func (d *Doc) flujoDe(partes []*Stream, varias bool, est int) *Flujo {
 	f := &Flujo{b: make([]byte, est), hechos: map[int]int{}, est: est}
 	f.cond.L = &f.mu
-	go f.producir(d, partes, varias)
+	if d == nil {
+		go f.producir(d, partes, varias)
+		return f
+	}
+	d.enCurso.Add(1)
+	go func() {
+		defer d.enCurso.Done()
+		f.producir(d, partes, varias)
+	}()
 	return f
 }
 
@@ -173,8 +181,7 @@ func (f *Flujo) producir(d *Doc, partes []*Stream, varias bool) {
 // inflarEn descomprime raw en paralelo dejándolo en el búfer desde base. Devuelve el largo y si fue bien.
 func (f *Flujo) inflarEn(base int, raw []byte) (int, bool) {
 	b := f.b // no cambia mientras dura: solo crece entre partes
-	var mu sync.Mutex
-	var fuera map[int][]byte
+	var fuera sobrante
 	total, err := inflarParalelo(raw, func(off int64, n int) []byte {
 		if o := base + int(off); o+n <= len(b) {
 			return b[o : o+n]
@@ -191,20 +198,15 @@ func (f *Flujo) inflarEn(base int, raw []byte) (int, bool) {
 			f.mu.Unlock()
 			return
 		}
-		mu.Lock()
-		if fuera == nil {
-			fuera = map[int][]byte{}
-		}
-		fuera[o] = append([]byte(nil), p...)
-		mu.Unlock()
+		fuera.guardar(off, p)
 	})
 	if err != nil {
 		return 0, false
 	}
-	if fuera != nil {
+	if fuera.tirado || fuera.partes != nil {
 		f.asegurar(base + int(total))
-		for o, p := range fuera {
-			copy(f.b[o:], p)
+		if err := fuera.poner(f.b[base:base+int(total)], f.listo-base, raw); err != nil {
+			return 0, false
 		}
 		f.mu.Lock()
 		clear(f.hechos)

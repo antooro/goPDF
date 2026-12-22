@@ -94,3 +94,39 @@ func TestInflarDoblesConMarcas(t *testing.T) {
 		}
 	}
 }
+
+// Un flujo diminuto que se infla mucho sale entero, sin guardar dos copias, y también con el búfer a medio llenar.
+func TestInflarMuyComprimido(t *testing.T) {
+	antes := maxSobrante
+	defer func() { maxSobrante = antes }()
+	for _, tope := range []int{antes, 1 << 20} {
+		maxSobrante = tope
+		for _, mb := range []int{1, 90} {
+			quiero := bytes.Repeat([]byte("0 0 m 10 10 l S\n"), mb<<16)
+			for i := 0; i < len(quiero); i += 100003 {
+				quiero[i] = byte('0' + i%10)
+			}
+			var z bytes.Buffer
+			zw, _ := zlib.NewWriterLevel(&z, 9)
+			zw.Write(quiero)
+			zw.Close()
+			b, err := InflarRapido(z.Bytes())
+			if err != nil || !bytes.Equal(b, quiero) {
+				t.Fatalf("tope %d, %d MB: InflarRapido da %d bytes de %d (%v)", tope, mb, len(b), len(quiero), err)
+			}
+			raw := z.Bytes()
+			for _, est := range []int{1, 5 << 20, len(quiero) + 1} {
+				f := &Flujo{b: make([]byte, est), hechos: map[int]int{}, est: est}
+				f.cond.L = &f.mu
+				n, ok := f.inflarEn(0, raw)
+				if !ok || !bytes.Equal(f.b[:n], quiero) || f.listo != n {
+					t.Fatalf("tope %d, %d MB, est %d: el flujo da %d bytes de %d", tope, mb, est, n, len(quiero))
+				}
+			}
+			// Cortado: error, no datos de menos dados por buenos.
+			if _, err := inflarParalelo(raw[:len(raw)/2], nil, func(int64, []byte) {}); err == nil {
+				t.Fatal("un flujo cortado no da error")
+			}
+		}
+	}
+}

@@ -533,7 +533,7 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		if len(it.pila) < 4096 {
 			it.pila = append(it.pila, *gs)
 			it.pila[len(it.pila)-1].recPropio = marcado
-			it.gs.Estilo.Guiones = append([]float64(nil), gs.Estilo.Guiones...)
+			// (Los guiones se comparten: nadie cambia una lista ya puesta, d y gs ponen otra.)
 		}
 	case "Q":
 		if len(it.pila) > 0 {

@@ -19,6 +19,7 @@ type imgClave struct {
 
 // imagenDec es una imagen decodificada (quizá reducida): RGBA no premultiplicado.
 type imagenDec struct {
+	usada
 	w, h    int
 	px      []float32
 	mascara bool // máscara de esténcil: solo alfa, el color es el de relleno
@@ -212,12 +213,18 @@ func (it *Interprete) decodificarImagen(s *pdf.Stream, g rejilla) *imagenDec {
 	k := imgClave{s, g}
 	it.c.mu.Lock()
 	img, ok := it.c.imagenes[k]
+	if ok && img != nil {
+		img.pag = it.c.pag
+	}
 	it.c.mu.Unlock()
 	if ok {
 		return img
 	}
 	img = it.decodificar(s, s.Dict, g, nil)
 	it.c.mu.Lock()
+	if img != nil {
+		img.pag = it.c.pag
+	}
 	it.c.imagenes[k] = img
 	it.c.mu.Unlock()
 	return img

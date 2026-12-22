@@ -772,12 +772,24 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 	}
 	close(buscado[0])
 	sem := make(chan struct{}, nw)
+	var abortado atomic.Bool
+	// Al volver nadie sigue leyendo datos, aunque se acabe antes de tiempo (quien llama puede liberarlos).
+	defer func() {
+		abortado.Store(true)
+		for _, b := range buscado {
+			<-b
+		}
+	}()
 	go func() {
 		for i := 1; i < n; i++ {
 			sem <- struct{}{}
 			go func(i int) {
 				defer close(buscado[i])
 				defer func() { <-sem }()
+				if abortado.Load() {
+					inicios[i] = -1
+					return
+				}
 				a := cortes[i] * 8
 				fin := int64(len(datos))
 				if i+1 < n {
@@ -810,7 +822,6 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 		libres <- &salidaTrozo{}
 	}
 	orden := make(chan *tarea, K)
-	var abortado atomic.Bool
 	go func() {
 		defer close(orden)
 		// Desde cur hasta el siguiente comienzo encontrado (los cortes sin ninguno se saltan).
@@ -1031,14 +1042,93 @@ func sinMarcas(v []uint16) bool {
 	return true
 }
 
-// inflarSecuencial: lo mismo en un solo hilo (flujos pequeños).
+// inflarSecuencial: lo mismo en un solo hilo (flujos pequeños). Entrega la salida según sale, y solo guarda la
+// ventana: unos pocos MB comprimidos pueden dar varios GB.
 func inflarSecuencial(datos []byte, ini int64, consumir func(off int64, b []byte)) (int64, error) {
-	var o salidaTrozo
-	if _, err := descomprimirTrozo(datos, ini, -1, true, &o); err != nil {
-		return 0, err
+	e := poolInf.Get().(*estadoInf)
+	defer func() { e.f.l.b = nil; poolInf.Put(e) }()
+	f := &e.f
+	f.l = lectorBits{b: datos}
+	f.fijas = false
+	f.l.ponerEn(ini)
+	const entrega = 4 << 20
+	out := make([]byte, 0, min(4*len(datos), 2*entrega)+ventana)
+	off, dado := int64(0), 0 // out[0] es el byte off; out[:dado] ya está entregado
+	for {
+		tipo, final, err := f.cabecera()
+		if err != nil {
+			return 0, err
+		}
+		if out, err = bloque(f, tipo, out, 0, true); err != nil {
+			return 0, err
+		}
+		if final || len(out) >= entrega {
+			consumir(off+int64(dado), out[dado:])
+			if final {
+				return off + int64(len(out)), nil
+			}
+			n := len(out) - ventana
+			copy(out, out[n:])
+			off += int64(n)
+			out, dado = out[:ventana], ventana
+		}
 	}
-	consumir(0, o.post)
-	return int64(len(o.post)), nil
+}
+
+// sobrante guarda lo que un flujo descomprimido se pasa del búfer previsto. Con más de maxSobrante solo se cuenta: se
+// descomprime otra vez cuando ya se sabe cuánto ocupa, que es mejor que tener dos copias de varios GB.
+type sobrante struct {
+	mu     sync.Mutex
+	partes map[int64][]byte
+	bytes  int
+	tirado bool
+}
+
+var maxSobrante = 64 << 20
+
+func (s *sobrante) guardar(off int64, b []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tirado || s.bytes+len(b) > maxSobrante {
+		s.tirado, s.partes = true, nil
+		return
+	}
+	if s.partes == nil {
+		s.partes = map[int64][]byte{}
+	}
+	s.partes[off] = append([]byte(nil), b...)
+	s.bytes += len(b)
+}
+
+// poner completa todo (el flujo datos descomprimido entero, del que ya están los primeros hay bytes).
+func (s *sobrante) poner(todo []byte, hay int, datos []byte) error {
+	if !s.tirado {
+		for off, b := range s.partes {
+			copy(todo[off:], b)
+		}
+		return nil
+	}
+	n, err := inflarParalelo(datos, func(off int64, n int) []byte {
+		if off >= int64(hay) && off+int64(n) <= int64(len(todo)) {
+			return todo[off : off+int64(n)]
+		}
+		return nil
+	}, func(off int64, b []byte) {
+		// Lo de antes de hay no se toca: puede haber quien lo esté leyendo.
+		if q := int64(hay) - off; q > 0 {
+			if q >= int64(len(b)) {
+				return
+			}
+			off, b = off+q, b[q:]
+		}
+		if off < int64(len(todo)) && len(b) > 0 && &todo[off] != &b[0] {
+			copy(todo[off:], b)
+		}
+	})
+	if err == nil && n != int64(len(todo)) {
+		err = errDeflate
+	}
+	return err
 }
 
 // completoODist: como completo, pero también vale sin ningún código (bloque solo de literales).
@@ -1057,8 +1147,7 @@ func InflarRapido(datos []byte) ([]byte, error) {
 	if len(datos) > umbralParalelo {
 		// En paralelo, sobre un búfer reservado de una vez; lo que no quepa va aparte y se junta al final.
 		out := make([]byte, 6*len(datos))
-		var mu sync.Mutex
-		var fuera map[int64][]byte
+		var fuera sobrante
 		total, err := inflarParalelo(datos, func(off int64, n int) []byte {
 			if off+int64(n) <= int64(len(out)) {
 				return out[off : off+int64(n)]
@@ -1072,12 +1161,7 @@ func InflarRapido(datos []byte) ([]byte, error) {
 				copy(out[off:], b)
 				return
 			}
-			mu.Lock()
-			if fuera == nil {
-				fuera = map[int64][]byte{}
-			}
-			fuera[off] = append([]byte(nil), b...)
-			mu.Unlock()
+			fuera.guardar(off, b)
 		})
 		if err != nil {
 			return nil, err
@@ -1086,9 +1170,12 @@ func InflarRapido(datos []byte) ([]byte, error) {
 			return out[:total], nil
 		}
 		todo := make([]byte, total)
-		copy(todo, out)
-		for off, b := range fuera {
-			copy(todo[off:], b)
+		if !fuera.tirado {
+			copy(todo, out)
+		}
+		out = nil
+		if err := fuera.poner(todo, 0, datos); err != nil {
+			return nil, err
 		}
 		return todo, nil
 	}

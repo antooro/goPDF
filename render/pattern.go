@@ -57,6 +57,7 @@ type teselaClave struct {
 }
 
 type tesela struct {
+	usada
 	w, h  int
 	px    []float32 // RGBA premultiplicado
 	media [4]float32
@@ -176,6 +177,9 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 	}
 	it.c.mu.Lock()
 	t, ok := it.c.teselas[k]
+	if ok {
+		t.pag = it.c.pag
+	}
 	it.c.mu.Unlock()
 	if ok {
 		return t
@@ -234,6 +238,7 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 		t.media[c] = float32(s[c] / n)
 	}
 	it.c.mu.Lock()
+	t.pag = it.c.pag
 	it.c.teselas[k] = t
 	it.c.mu.Unlock()
 	return t
@@ -598,4 +603,17 @@ func coberturaLlena(c *Cobertura) bool {
 		}
 	}
 	return true
+}
+
+// bytes: la memoria que ocupa la tesela con sus copias alineadas.
+func (t *tesela) bytes() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := cap(t.px)
+	for _, a := range t.alin {
+		if a != nil {
+			n += cap(a.px)
+		}
+	}
+	return 4 * n
 }

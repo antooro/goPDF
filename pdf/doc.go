@@ -36,7 +36,8 @@ type Doc struct {
 	cache   map[int]any
 	stms    map[int]*objStm
 	mapeo   bool
-	cif     *cifrado // nil si no está cifrado
+	enCurso sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
+	cif     *cifrado       // nil si no está cifrado
 	paginas *arbol
 	// Tras PrecargarObjStms: object streams por número de objeto.
 	precarga sync.Once
@@ -45,7 +46,7 @@ type Doc struct {
 }
 
 // Abrir mapea el fichero en memoria y lee su tabla xref.
-func Abrir(ruta string) (*Doc, error) {
+func Abrir(ruta string) (doc *Doc, err error) {
 	f, err := os.Open(ruta)
 	if err != nil {
 		return nil, err
@@ -64,6 +65,11 @@ func Abrir(ruta string) (*Doc, error) {
 		return nil, err
 	}
 	d := &Doc{Datos: datos, cache: map[int]any{}, stms: map[int]*objStm{}, mapeo: true}
+	defer func() {
+		if doc == nil {
+			d.Cerrar() // no se pudo abrir (o reventó): quien llama no tiene cómo soltar el mapa
+		}
+	}()
 	if err := d.leerXref(); err != nil || d.Trailer["Root"] == nil {
 		if err2 := d.reconstruir(); err2 != nil {
 			if err == nil {
@@ -85,8 +91,10 @@ func Abrir(ruta string) (*Doc, error) {
 	return d, nil
 }
 
-// Cerrar libera el mapa del fichero.
+// Cerrar libera el mapa del fichero. Espera antes a lo que se esté descomprimiendo aún (si una página se deja a medias,
+// su contenido sigue llegando): leer el mapa ya liberado tumbaría el proceso.
 func (d *Doc) Cerrar() {
+	d.enCurso.Wait()
 	if d.mapeo {
 		syscall.Munmap(d.Datos)
 		d.mapeo = false

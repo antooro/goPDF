@@ -275,6 +275,40 @@ func (it *Interprete) EjecutarFlujo(f *pdf.Flujo) {
 	it.ejecutarTrozos(fuenteCont{f: f}, f.Estimado())
 }
 
+// pilaFichas: los búferes de fichas libres. Se toma siempre el último que se dejó (aún en caché) y solo se hacen
+// los que de verdad coinciden en uso, como mucho quedan.
+type pilaFichas struct {
+	mu     sync.Mutex
+	hay    sync.Cond
+	l      []*fichas
+	quedan int // los que aún se pueden hacer
+	e      int // tamaño de los nuevos
+}
+
+func (p *pilaFichas) tomar() *fichas {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for len(p.l) == 0 {
+		if p.quedan > 0 {
+			p.quedan--
+			return &fichas{nums: make([]float64, 0, p.e*3/4), ops: make([]fichaOp, 0, p.e/3),
+				otros: make([]otroOp, 0, p.e/12), otrosN: make([]int32, 0, p.e/12)}
+		}
+		p.hay.Wait()
+	}
+	n := len(p.l) - 1
+	f := p.l[n]
+	p.l = p.l[:n]
+	return f
+}
+
+func (p *pilaFichas) poner(f *fichas) {
+	p.mu.Lock()
+	p.l = append(p.l, f)
+	p.mu.Unlock()
+	p.hay.Signal()
+}
+
 // ejecutarTrozos lee src en paralelo por trozos y los ejecuta en orden. est es su tamaño (o una estimación
 // por arriba, si aún no ha llegado entero).
 func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
@@ -295,20 +329,14 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 		hechos[k] = make(chan struct{})
 	}
 	nb := 3*nh + 4
-	libres := make(chan *fichas, nb)
-	for k := 0; k < nb; k++ {
-		e := tam/4 + 1024
-		libres <- &fichas{nums: make([]float64, 0, e*3/4), ops: make([]fichaOp, 0, e/3)}
-	}
+	libres := pilaFichas{e: tam/4 + 1024, quedan: nb}
+	libres.hay.L = &libres.mu
 	var parar atomic.Bool
 	defer func() {
 		// Si se sale antes de tiempo (imagen en línea), los lectores que esperan un búfer terminan: cada uno
 		// devuelve el suyo al salir, y basta con uno libre para despertar al siguiente.
 		parar.Store(true)
-		select {
-		case libres <- &fichas{}:
-		default:
-		}
+		libres.poner(&fichas{})
 	}()
 	// Comienzos especulativos: lo primero que no es blanco tras un salto de línea, a unos tam bytes del
 	// anterior. Los calcula un solo hilo según llegan los datos (cada byte se mira una vez) y los publica en
@@ -398,9 +426,9 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 			for {
 				// Primero el búfer y luego el número de trozo: así los trozos se toman en orden y el que se
 				// ejecuta siempre tiene quien lo lea.
-				f := <-libres
+				f := libres.tomar()
 				if parar.Load() {
-					libres <- f
+					libres.poner(f)
 					return
 				}
 				sig.Lock()
@@ -408,13 +436,13 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 				prox++
 				sig.Unlock()
 				if k >= n {
-					libres <- f
+					libres.poner(f)
 					return
 				}
 				ini, fin := corte(k)
 				if fin {
 					// No queda contenido: este trozo marca el final (y los siguientes también).
-					libres <- f
+					libres.poner(f)
 					close(hechos[k])
 					continue
 				}
@@ -465,7 +493,7 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 		suelta := func() {
 			if usos.Add(-1) == 0 {
 				clear(orig.raros)
-				libres <- orig
+				libres.poner(orig)
 			}
 		}
 		if t.ini != pos {

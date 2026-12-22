@@ -371,12 +371,18 @@ func (it *Interprete) mallaEnLienzo(sh *Sombreado, ctm Matriz, lim IRect) *Lienz
 	k := mallaClave{sh.St, ctm, lim}
 	it.c.mu.Lock()
 	l, ok := it.c.mallas[k]
+	if ok && l != nil {
+		l.pag = it.c.pag
+	}
 	it.c.mu.Unlock()
 	if ok {
 		return l
 	}
 	l = it.mallaEnLienzoSin(sh, ctm, lim)
 	it.c.mu.Lock()
+	if l != nil {
+		l.pag = it.c.pag
+	}
 	it.c.mallas[k] = l
 	it.c.mu.Unlock()
 	return l

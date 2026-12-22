@@ -305,6 +305,9 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 	k := grupoRemClave{s, e, it.huellaHeredada()}
 	it.c.mu.Lock()
 	g, ok := it.c.gruposRem[k]
+	if ok {
+		g.pag = it.c.pag
+	}
 	it.c.mu.Unlock()
 	can := Matriz{sb, 0, 0, -sb, -sb * r.X0, sb * r.Y1}
 	if !ok {
@@ -316,6 +319,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)
 		it.c.mu.Lock()
+		g.pag = it.c.pag
 		it.c.gruposRem[k] = g
 		it.c.mu.Unlock()
 	}
@@ -469,6 +473,9 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 	k := grupoClave{s, cuantizar(ctm[0]), cuantizar(ctm[1]), cuantizar(ctm[2]), cuantizar(ctm[3]), fx, fy, it.huellaHeredada()}
 	it.c.mu.Lock()
 	g, ok := it.c.grupos[k]
+	if ok {
+		g.pag = it.c.pag
+	}
 	it.c.mu.Unlock()
 	if !ok {
 		// Se dibuja en un origen canónico: la traslación entera se quita.
@@ -483,6 +490,7 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)
 		it.c.mu.Lock()
+		g.pag = it.c.pag
 		it.c.grupos[k] = g
 		it.c.mu.Unlock()
 	}
