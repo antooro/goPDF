@@ -46,6 +46,7 @@ type Tipo struct {
 	tipo     int // 0 simple, 1 Type0, 3 Type3
 	sf       *sfnt.Font
 	prog     *programaFuente // CFF o Type 1 incrustado (si sfnt no lo lee)
+	cmaps    *cmapsTT        // las cmap de una TrueType incrustada
 	gidProg  [256]int
 	upem     float64
 	anchos   map[int]float64 // en milésimas
@@ -164,7 +165,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 				f.vert = leerVerticalesCID(d, d.Arr(cid["W2"]))
 			}
 			fdesc := d.Dic(cid["FontDescriptor"])
-			f.sf, f.prog = fuenteIncrustada(d, fdesc)
+			f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
 			switch m := d.Resolver(cid["CIDToGIDMap"]).(type) {
 			case *pdf.Stream:
 				b, _ := pdf.Decodificar(m, d)
@@ -204,7 +205,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 		}
 	default:
 		fdesc := d.Dic(fd["FontDescriptor"])
-		f.sf, f.prog = fuenteIncrustada(d, fdesc)
+		f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
 		if f.sf == nil && f.prog == nil {
 			f.sf = fuenteGoPara(base)
 			f.susti = true
@@ -219,9 +220,9 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 
 // fuenteIncrustada lee el programa de fuente del descriptor: TrueType u OpenType con sfnt, y si no, CFF
 // (FontFile3) o Type 1 (FontFile) con los lectores propios.
-func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente) {
+func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, *cmapsTT) {
 	if fdesc == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	for _, k := range []pdf.Name{"FontFile2", "FontFile3", "FontFile"} {
 		s := d.Str(fdesc[k])
@@ -233,8 +234,11 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente) 
 			continue
 		}
 		if k != "FontFile" {
-			if f, err := sfnt.Parse(b); err == nil {
-				return f, nil
+			if f, cm := abrirTrueType(b); f != nil {
+				return f, nil, cm
+			}
+			if cff := leerTablasTT(b)["CFF "]; cff != nil { // OpenType que sfnt no entiende: su CFF
+				b = cff
 			}
 		}
 		var p *programaFuente
@@ -244,10 +248,10 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente) 
 			p, err = leerCFF(b)
 		}
 		if err == nil {
-			return nil, p
+			return nil, p, nil
 		}
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 func leerAnchosCID(d *pdf.Doc, w pdf.Array, out map[int]float64) {
@@ -358,11 +362,12 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		leerAnchosSimples(d, fd, f.anchos)
 	}
 	nombres := codificacion(d, fd, nil)
-	simbolica := false
+	simbolica, marcada := false, false // marcada: lo dice /Flags, aunque haya /Encoding
 	if fd != nil {
 		if desc := d.Dic(fd["FontDescriptor"]); desc != nil {
 			fl, _ := pdf.Int(d.Resolver(desc["Flags"]))
 			simbolica = fl&4 != 0
+			marcada = simbolica
 		}
 		if fd["Encoding"] != nil {
 			simbolica = false
@@ -396,7 +401,10 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			continue
 		}
 		var g sfnt.GlyphIndex
-		if simbolica {
+		if simbolica && f.cmaps != nil {
+			g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
+		}
+		if simbolica && g == 0 {
 			g, _ = f.sf.GlyphIndex(&buf, rune(0xF000+code))
 			if g == 0 {
 				g, _ = f.sf.GlyphIndex(&buf, rune(code))
@@ -412,6 +420,15 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 					g = sfnt.GlyphIndex(gi)
 					break
 				}
+			}
+		}
+		if g == 0 && f.cmaps != nil {
+			g = sfnt.GlyphIndex(f.cmaps.runa(r))
+			if g == 0 && (marcada || r == 0 || f.cmaps.unicode == nil) {
+				g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
+			}
+			if g == 0 && f.cmaps.vacia() && code < f.sf.NumGlyphs() {
+				g = sfnt.GlyphIndex(code) // sin cmap ni nombres: los códigos son los glifos
 			}
 		}
 		f.gid[code] = g

@@ -1,0 +1,247 @@
+package render
+
+import (
+	"encoding/binary"
+	"sort"
+
+	"golang.org/x/image/font/sfnt"
+)
+
+// Fuentes TrueType incrustadas. Quien hace un PDF suele recortarlas a los glifos que usa y quitarles las
+// tablas que PDF no pide (ISO 32000-1, 9.9: sin cmap, post, name ni OS/2), con las demás sin alinear o con
+// algún byte de más. sfnt, pensado para fuentes instaladas, las rechaza enteras: cuando pasa, se rehace el
+// envoltorio con las tablas que hacen falta, sin tocar los contornos.
+
+// tablasTT son las tablas de una fuente sfnt; las que se salen del fichero, recortadas.
+type tablasTT map[string][]byte
+
+func leerTablasTT(b []byte) tablasTT {
+	if len(b) < 12 {
+		return nil
+	}
+	n := int(binary.BigEndian.Uint16(b[4:]))
+	t := tablasTT{}
+	for i := 0; i < n && 28+16*i <= len(b); i++ {
+		e := b[12+16*i:]
+		o, l := uint64(binary.BigEndian.Uint32(e[8:])), uint64(binary.BigEndian.Uint32(e[12:]))
+		if o >= uint64(len(b)) {
+			continue
+		}
+		nombre := string(e[:4])
+		if _, ya := t[nombre]; !ya {
+			t[nombre] = b[o:min(o+l, uint64(len(b)))]
+		}
+	}
+	return t
+}
+
+// abrirTrueType lee una fuente sfnt incrustada, rehaciéndola si hace falta. Devuelve también sus cmap.
+func abrirTrueType(b []byte) (*sfnt.Font, *cmapsTT) {
+	f, err := sfnt.Parse(b)
+	if err == nil && f.NumGlyphs() > 0 {
+		return f, leerCmapsTT(leerTablasTT(b)["cmap"])
+	}
+	t := leerTablasTT(b)
+	if t["glyf"] == nil || t["loca"] == nil {
+		return nil, nil
+	}
+	// Primero con su cmap y su post; si alguna es lo que falla (o faltan), con otras vacías.
+	for _, propias := range []bool{true, false} {
+		if r := rehacerTT(t, propias); r != nil {
+			if f, err := sfnt.Parse(r); err == nil {
+				return f, leerCmapsTT(t["cmap"])
+			}
+		}
+	}
+	return nil, nil
+}
+
+// deTamano copia b recortada o alargada con ceros a n bytes.
+func deTamano(b []byte, n int) []byte {
+	r := make([]byte, n)
+	copy(r, b)
+	return r
+}
+
+// rehacerTT escribe una fuente con las tablas de t alineadas y del tamaño exacto que les toca.
+func rehacerTT(t tablasTT, propias bool) []byte {
+	be := binary.BigEndian
+	if len(t["head"]) < 52 || len(t["maxp"]) < 6 {
+		return nil
+	}
+	head, maxp := deTamano(t["head"], 54), deTamano(t["maxp"], 32)
+	ng := int(be.Uint16(maxp[4:]))
+	largo := be.Uint16(head[50:]) != 0
+	// loca: ng+1 posiciones crecientes y dentro de glyf. Si vienen menos, los glifos que faltan, vacíos.
+	loca := make([]byte, 4*(ng+1))
+	ant := uint32(0)
+	for i := 0; i <= ng; i++ {
+		v := ant
+		if l := t["loca"]; largo && 4*i+4 <= len(l) {
+			v = be.Uint32(l[4*i:])
+		} else if !largo && 2*i+2 <= len(l) {
+			v = 2 * uint32(be.Uint16(l[2*i:]))
+		}
+		v = max(ant, min(v, uint32(len(t["glyf"]))))
+		be.PutUint32(loca[4*i:], v)
+		ant = v
+	}
+	be.PutUint16(head[50:], 1)
+	hhea := deTamano(t["hhea"], 36)
+	nm := min(int(be.Uint16(hhea[34:])), ng, len(t["hmtx"])/4)
+	hmtx := t["hmtx"]
+	if nm == 0 { // sin anchos: los da el PDF
+		nm = min(1, ng)
+	}
+	be.PutUint16(hhea[34:], uint16(nm))
+	hmtx = deTamano(hmtx, 4*nm+2*(ng-nm))
+	cmap, post := t["cmap"], t["post"]
+	if !propias || len(cmap) < 4 {
+		// Una subtabla (3, 1) de formato 4 con el segmento final obligatorio y nada más.
+		cmap = []byte{0, 0, 0, 1, 0, 3, 0, 1, 0, 0, 0, 12,
+			0, 4, 0, 24, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0, 1, 0, 0}
+	}
+	if !propias || len(post) < 32 {
+		post = make([]byte, 32)
+		be.PutUint32(post, 0x30000) // versión 3: sin nombres de glifo
+	}
+	type tabla struct {
+		nombre string
+		b      []byte
+	}
+	tt := []tabla{{"cmap", cmap}, {"glyf", t["glyf"]}, {"head", head}, {"hhea", hhea}, {"hmtx", hmtx}, {"loca", loca}, {"maxp", maxp}, {"post", post}}
+	sort.Slice(tt, func(i, j int) bool { return tt[i].nombre < tt[j].nombre })
+	total := 12 + 16*len(tt)
+	for _, x := range tt {
+		total += (len(x.b) + 3) &^ 3
+	}
+	out := make([]byte, 12+16*len(tt), total)
+	be.PutUint32(out, 0x10000)
+	be.PutUint16(out[4:], uint16(len(tt)))
+	for i, x := range tt {
+		e := out[12+16*i:]
+		copy(e, x.nombre)
+		be.PutUint32(e[8:], uint32(len(out)))
+		be.PutUint32(e[12:], uint32(len(x.b)))
+		out = append(out, x.b...)
+		out = append(out, make([]byte, -len(x.b)&3)...)
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- cmap
+
+// cmapsTT son las subtablas de cmap que usan las fuentes simples de PDF (9.6.6.4): la de símbolos (3, 0), la
+// de Mac Roman (1, 0) y la Unicode.
+type cmapsTT struct {
+	simbolos, mac, unicode []byte
+}
+
+func leerCmapsTT(b []byte) *cmapsTT {
+	c := &cmapsTT{}
+	if len(b) < 4 {
+		return c
+	}
+	be := binary.BigEndian
+	for i := 0; i < int(be.Uint16(b[2:])) && 12+8*i <= len(b); i++ {
+		e := b[4+8*i:]
+		p, s, o := be.Uint16(e), be.Uint16(e[2:]), uint64(be.Uint32(e[4:]))
+		if o+6 > uint64(len(b)) {
+			continue
+		}
+		switch {
+		case p == 3 && s == 0:
+			c.simbolos = b[o:]
+		case p == 1 && s == 0:
+			c.mac = b[o:]
+		case p == 3 && (s == 1 || s == 10), p == 0 && c.unicode == nil:
+			c.unicode = b[o:]
+		}
+	}
+	return c
+}
+
+// vacia dice si la fuente no trae ninguna subtabla que sirva.
+func (c *cmapsTT) vacia() bool { return c.simbolos == nil && c.mac == nil && c.unicode == nil }
+
+// simbolo da el glifo de un código de una fuente simbólica: directamente en (3, 0), donde los códigos van
+// sumados a 0xF000 (o 0xF100, 0xF200), o en (1, 0).
+func (c *cmapsTT) simbolo(code int) int {
+	for _, alto := range [...]int{0xF000, 0, 0xF100, 0xF200} {
+		if g := buscarCmap(c.simbolos, uint32(alto+code)); g != 0 {
+			return g
+		}
+	}
+	return buscarCmap(c.mac, uint32(code))
+}
+
+// runa da el glifo de un carácter, en la subtabla Unicode o en la de Mac Roman.
+func (c *cmapsTT) runa(r rune) int {
+	if g := buscarCmap(c.unicode, uint32(r)); g != 0 {
+		return g
+	}
+	if c.mac != nil && r != 0 {
+		for code, u := range macRoman {
+			if rune(u) == r {
+				return buscarCmap(c.mac, uint32(code))
+			}
+		}
+	}
+	return 0
+}
+
+// buscarCmap busca un código en una subtabla (formatos 0, 4, 6 y 12); 0 si no está o la subtabla está rota.
+func buscarCmap(b []byte, c uint32) int {
+	if len(b) < 6 {
+		return 0
+	}
+	be := binary.BigEndian
+	u16 := func(o int) int {
+		if o < 0 || o+2 > len(b) {
+			return 0
+		}
+		return int(be.Uint16(b[o:]))
+	}
+	switch be.Uint16(b) {
+	case 0:
+		if c < 256 && 6+int(c) < len(b) {
+			return int(b[6+c])
+		}
+	case 4:
+		if c > 0xFFFF {
+			return 0
+		}
+		n, code := u16(6)/2, int(c)
+		// Segmentos ordenados por su último código.
+		k := sort.Search(n, func(i int) bool { return u16(14+2*i) >= code })
+		if k == n {
+			return 0
+		}
+		ini, delta, ro := u16(16+2*n+2*k), u16(16+4*n+2*k), u16(16+6*n+2*k)
+		if code < ini {
+			return 0
+		}
+		if ro == 0 {
+			return (code + delta) & 0xFFFF
+		}
+		if g := u16(16 + 6*n + 2*k + ro + 2*(code-ini)); g != 0 {
+			return (g + delta) & 0xFFFF
+		}
+	case 6:
+		if k := int(c) - u16(6); k >= 0 && k < u16(8) {
+			return u16(10 + 2*k)
+		}
+	case 12:
+		if len(b) < 16 {
+			return 0
+		}
+		n := min(int(be.Uint32(b[12:])), (len(b)-16)/12)
+		k := sort.Search(n, func(i int) bool { return be.Uint32(b[20+12*i:]) >= c })
+		if k < n {
+			if ini := be.Uint32(b[16+12*k:]); c >= ini {
+				return int((be.Uint32(b[24+12*k:]) + c - ini) & 0xFFFF)
+			}
+		}
+	}
+	return 0
+}
