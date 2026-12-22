@@ -31,7 +31,9 @@ type fichas struct {
 	otrosN   []int32
 	raros    []operando // ver otroOp
 	ops      []fichaOp
-	bi       bool // hay una imagen en línea: no se usa este camino
+	bi       bool    // hay una imagen en línea: no se usa este camino
+	vivas    []int32 // los operadores que cuentan para el estado final (ver vivas.go), si podado
+	podado   bool
 	w        bool // hay un recorte (W, W*): la pasada de estado necesita la geometría (ver interpar.go)
 }
 
@@ -133,7 +135,7 @@ var trozoMin, trozoMax = 1 << 20, 4 << 20
 // leerFichas lee desde ini hasta llegar (en un límite de ficha) a para o más allá, y deja en t.fin dónde paró.
 func leerFichas(b []byte, ini, para int, t *fichas) {
 	t.ini = ini
-	t.bi, t.w = false, false
+	t.bi, t.w, t.podado = false, false, false
 	t.nums = t.nums[:0]
 	t.ops = t.ops[:0]
 	finN, finX := 0, 0 // números y otros que había en el operador anterior
@@ -235,6 +237,7 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 		i = j
 	}
 	t.fin = i
+	t.buscarVivas()
 }
 
 // fuenteCont: el contenido entero (b) o un Flujo que aún se está descomprimiendo (f).
@@ -447,7 +450,13 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 					continue
 				}
 				para, _ := corte(k + 1)
+				marcaIP(k, "cortado")
+				if depInterPar {
+					src.hasta(para + margenTrozo)
+					marcaIP(k, "llegado")
+				}
 				leer(ini, para, f)
+				marcaIP(k, "leido")
 				tr[k] = f
 				close(hechos[k])
 			}
@@ -547,6 +556,9 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 // directamente de t.nums (los de trazado ni se copian, ver trazadoRapido). Si no, se recorren sus fichas
 // una a una (ver fichasOperandos), igual que leyendo en secuencia.
 func (it *Interprete) ejecutarFichas(t *fichas, b []byte, ops *[64]operando, m int) int {
+	if it.valenVivas(t) {
+		return it.ejecutarVivas(t, b, ops, m)
+	}
 	nums := t.nums
 	ni, xi := 0, 0
 	rapido := !tiempos && !sinTrazadoRapido
