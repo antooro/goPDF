@@ -84,6 +84,8 @@ su línea y no tumba el proceso.
 
 ## Cómo está organizado
 
+- **`jpx/`**: JPEG 2000 propio (ISO 15444-1 entero: las cinco progresiones, 5/3 y 9/7, todos los estilos de bloque), que
+  lee solo los niveles de resolución que hacen falta.
 - **`pdf/`**: el documento. Xref, object streams, árbol de páginas, filtros, el Deflate paralelo y el flujo que
   deja leer un contenido mientras se descomprime.
 - **`render/`**: el dibujo. Intérprete de contenido (y su versión por trozos en paralelo), rasterizador,

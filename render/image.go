@@ -250,8 +250,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		bpc = 1
 	}
 	var esp EspacioColor = esGray{}
+	var cso any
 	if !esMascara {
-		cso := get("ColorSpace", "CS")
+		cso = get("ColorSpace", "CS")
 		if recursos == nil {
 			recursos = it.recursos
 		}
@@ -264,6 +265,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	var r io.Reader
 	var err error
 	jpegRGB := false
+	var jp *imagenJPX
 	if filtro == "DCTDecode" || filtro == "DCT" {
 		r, err = d.Lector(s)
 		if err != nil {
@@ -311,6 +313,16 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if !esMascara {
 			esp = esGray{}
 		}
+	} else if filtro == "JPXDecode" && !esMascara {
+		if r, err = d.Lector(s); err != nil {
+			return nil
+		}
+		raw, _ := io.ReadAll(r)
+		if jp = leerJPX(raw, espacioJPX(cso, esp), g, opacidadJPX(d, dic)); jp == nil {
+			return nil
+		}
+		w, h, bpc, esp, g = jp.w, jp.h, 8, jp.esp, jp.g
+		r = bytes.NewReader(jp.px)
 	} else if filtro == "JPXDecode" || filtro == "JBIG2Decode" {
 		// Sin soporte: un gris neutro.
 		img := &imagenDec{w: 1, h: 1, px: []float32{0.5, 0.5, 0.5, 1}, mascara: esMascara}
@@ -519,7 +531,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		volcar()
 	}
 	// Máscara suave o máscara explícita.
-	if !esMascara && s != nil {
+	if jp != nil && jp.alfa != nil {
+		aplicarMascaraImagen(img, jp.mascara(), false)
+	} else if !esMascara && s != nil {
 		if sm := d.Str(dic["SMask"]); sm != nil {
 			m := it.decodificar(sm, sm.Dict, rejillaMascara(g), recursos)
 			if m != nil {
