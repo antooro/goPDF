@@ -35,8 +35,8 @@ Rust.
 ## Qué entiende
 
 Xref clásica y en streams, object streams, árboles de páginas con herencia, todos los filtros habituales
-(Flate, LZW, ASCII85, ASCIIHex, RunLength, DCT, CCITT, JPX), espacios de color (Device, ICC, Indexed, Separation, DeviceN,
-Lab, CalRGB/CalGray), sombreados de todos los tipos (también de malla), patrones de mosaico, grupos de
+(Flate, LZW, ASCII85, ASCIIHex, RunLength, DCT, CCITT, JBIG2, JPX), espacios de color (Device, ICC, Indexed, Separation,
+DeviceN, Lab, CalRGB/CalGray), sombreados de todos los tipos (también de malla), patrones de mosaico, grupos de
 transparencia, máscaras suaves, modos de fusión, imágenes en línea, texto con fuentes TrueType, OpenType, CFF
 (también CID), Type 1 y Type 3, y contenido opcional (capas OCG y OCMD).
 
@@ -86,6 +86,9 @@ su línea y no tumba el proceso.
 
 - **`jpx/`**: JPEG 2000 propio (ISO 15444-1 entero: las cinco progresiones, 5/3 y 9/7, todos los estilos de bloque), que
   lee solo los niveles de resolución que hacen falta.
+- **`jbig2/`**: JBIG2 propio (ITU-T T.88): regiones genéricas, de texto, de medios tonos y refinadas, con código
+  aritmético, Huffman y MMR.
+- **`mq/`**: el decodificador aritmético que comparten los dos.
 - **`pdf/`**: el documento. Xref, object streams, árbol de páginas, filtros, el Deflate paralelo y el flujo que
   deja leer un contenido mientras se descomprime.
 - **`render/`**: el dibujo. Intérprete de contenido (y su versión por trozos en paralelo), rasterizador,

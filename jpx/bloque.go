@@ -1,5 +1,7 @@
 package jpx
 
+import "gopdf/mq"
+
 // Decodificación de un bloque de código (ISO 15444-1, anexo D): tres pasos por plano de bits.
 
 // El estado se guarda por columnas de cuatro filas («franjas», el orden en que se recorre el bloque), una palabra cada
@@ -104,7 +106,7 @@ type descodificador struct {
 	v     []int32
 	f     []uint32
 	cx    [32]uint8
-	mq    mq
+	mq    mq.Lector
 	a     uint32 // del mq, entre paso y paso
 	c     uint64
 	cru   crudo
@@ -152,7 +154,7 @@ func (t *descodificador) bloque(b *bloque, banda, planos, estilo int) {
 			t.cru.iniciar(t.datos)
 		} else {
 			t.datos = append(t.datos, 0xFF, 0xFF)
-			t.a, t.c = t.mq.iniciar(t.datos)
+			t.a, t.c = t.mq.Iniciar(t.datos)
 		}
 		for range s.pasos {
 			if bp < 0 {
@@ -171,7 +173,7 @@ func (t *descodificador) bloque(b *bloque, banda, planos, estilo int) {
 				t.limpiar(uint(bp))
 				if estilo&estSimbolos != 0 {
 					for range 4 {
-						_, t.a, t.c = t.mq.bit(&t.cx[ctxUni], t.a, t.c)
+						_, t.a, t.c = t.mq.Bit(&t.cx[ctxUni], t.a, t.c)
 					}
 				}
 			}
@@ -235,7 +237,7 @@ func conSigno(v int32, neg uint32) int32 { return (v ^ -int32(neg)) + int32(neg)
 func (t *descodificador) nueva(i int, k uint, v *int32, valor int32, a uint32, c uint64) (uint32, uint64) {
 	q := tablaSC[t.signos(i, k)&0xFF]
 	var s uint32
-	s, a, c = t.mq.bit(&t.cx[q&31], a, c)
+	s, a, c = t.mq.Bit(&t.cx[q&31], a, c)
 	s ^= uint32(q >> 7)
 	*v = conSigno(valor, s)
 	t.marcar(i, k, s)
@@ -260,13 +262,13 @@ func (t *descodificador) significar(bp uint) {
 					continue
 				}
 				q := &cx[zc[f&511]&31]
-				e := &tablaMQ[*q&127]
+				e := &mq.Tabla[*q&127]
 				d := uint32(*q & 1)
-				a -= e.qe
-				if c < e.q48 {
-					d, a, c = t.mq.menos(e, q, a, c)
-				} else if c -= e.q48; a&0x8000 == 0 {
-					d, a, c = t.mq.mas(e, q, a, c)
+				a -= e.Qe
+				if c < e.Q48 {
+					d, a, c = t.mq.Menos(e, q, a, c)
+				} else if c -= e.Q48; a&0x8000 == 0 {
+					d, a, c = t.mq.Mas(e, q, a, c)
 				}
 				if d != 0 {
 					a, c = t.nueva(i0+x, k, &t.v[(y0+int(k))*w+x], nuevo, a, c)
@@ -330,13 +332,13 @@ func (t *descodificador) refinar(bp uint) {
 				} else if f&vecinas != 0 {
 					q = &cx[ctxRef+1]
 				}
-				e := &tablaMQ[*q&127]
+				e := &mq.Tabla[*q&127]
 				d := uint32(*q & 1)
-				a -= e.qe
-				if c < e.q48 {
-					d, a, c = t.mq.menos(e, q, a, c)
-				} else if c -= e.q48; a&0x8000 == 0 {
-					d, a, c = t.mq.mas(e, q, a, c)
+				a -= e.Qe
+				if c < e.Q48 {
+					d, a, c = t.mq.Menos(e, q, a, c)
+				} else if c -= e.Q48; a&0x8000 == 0 {
+					d, a, c = t.mq.Mas(e, q, a, c)
 				}
 				v := &t.v[(y0+int(k))*w+x]
 				*v = ajustar(*v, d, medio)
@@ -378,11 +380,11 @@ func (t *descodificador) limpiar(bp uint) {
 			k := uint(0)
 			if fs[x] == 0 && n == 4 {
 				var d, r, s uint32
-				if d, a, c = t.mq.bit(&cx[ctxRacha], a, c); d == 0 {
+				if d, a, c = t.mq.Bit(&cx[ctxRacha], a, c); d == 0 {
 					continue
 				}
-				r, a, c = t.mq.bit(&cx[ctxUni], a, c)
-				s, a, c = t.mq.bit(&cx[ctxUni], a, c)
+				r, a, c = t.mq.Bit(&cx[ctxUni], a, c)
+				s, a, c = t.mq.Bit(&cx[ctxUni], a, c)
 				k = uint(r<<1 | s)
 				a, c = t.nueva(i0+x, k, &t.v[(y0+int(k))*w+x], nuevo, a, c)
 				k++
@@ -393,13 +395,13 @@ func (t *descodificador) limpiar(bp uint) {
 					continue
 				}
 				q := &cx[zc[f&511]&31]
-				e := &tablaMQ[*q&127]
+				e := &mq.Tabla[*q&127]
 				d := uint32(*q & 1)
-				a -= e.qe
-				if c < e.q48 {
-					d, a, c = t.mq.menos(e, q, a, c)
-				} else if c -= e.q48; a&0x8000 == 0 {
-					d, a, c = t.mq.mas(e, q, a, c)
+				a -= e.Qe
+				if c < e.Q48 {
+					d, a, c = t.mq.Menos(e, q, a, c)
+				} else if c -= e.Q48; a&0x8000 == 0 {
+					d, a, c = t.mq.Mas(e, q, a, c)
 				}
 				if d != 0 {
 					a, c = t.nueva(i0+x, k, &t.v[(y0+int(k))*w+x], nuevo, a, c)

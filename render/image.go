@@ -152,59 +152,52 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 	}
 	py := float64(y) + 0.5
 	W, H := float64(im.w), float64(im.h)
+	recta := f.inv[1] == 0 // toda la fila cae a la misma altura de la imagen
+	var fila0, fila1 []float32
+	var wy0, wy1 float32
 	for x := x0; x < x1; x++ {
 		u, v := f.inv.Aplicar(float64(x)+0.5, py)
-		// La fila 0 de la imagen está arriba (v = 1).
+		// Bilineal. La fila 0 de la imagen está arriba (v = 1).
 		fx := u*W - 0.5
-		fy := (1-v)*H - 0.5
-		o := out[4*(x-x0) : 4*(x-x0)+4]
-		// Bilineal.
-		ix := int(math.Floor(fx))
-		iy := int(math.Floor(fy))
-		ax := float32(fx - float64(ix))
-		ay := float32(fy - float64(iy))
-		var acc [4]float32
-		for dy := 0; dy < 2; dy++ {
-			yy := iy + dy
-			if yy < 0 {
-				yy = 0
-			}
-			if yy >= im.h {
-				yy = im.h - 1
-			}
-			wy := ay
-			if dy == 0 {
-				wy = 1 - ay
-			}
-			for dx := 0; dx < 2; dx++ {
-				xx := ix + dx
-				if xx < 0 {
-					xx = 0
-				}
-				if xx >= im.w {
-					xx = im.w - 1
-				}
-				wx := ax
-				if dx == 0 {
-					wx = 1 - ax
-				}
-				p := im.px[4*(yy*im.w+xx):]
-				wgt := wx * wy * p[3]
-				acc[0] += p[0] * wgt
-				acc[1] += p[1] * wgt
-				acc[2] += p[2] * wgt
-				acc[3] += wgt
-			}
+		if !recta || x == x0 {
+			fy := (1-v)*H - 0.5
+			iy := int(math.Floor(fy))
+			wy1 = float32(fy - float64(iy))
+			wy0 = 1 - wy1
+			y0, y1 := min(max(iy, 0), im.h-1), min(max(iy+1, 0), im.h-1)
+			fila0, fila1 = im.px[4*y0*im.w:4*(y0+1)*im.w], im.px[4*y1*im.w:4*(y1+1)*im.w]
 		}
-		if acc[3] <= 0 {
+		ix := int(math.Floor(fx))
+		wx1 := float32(fx - float64(ix))
+		wx0 := 1 - wx1
+		i0, i1 := 4*min(max(ix, 0), im.w-1), 4*min(max(ix+1, 0), im.w-1)
+		o := out[4*(x-x0) : 4*(x-x0)+4 : 4*(x-x0)+4]
+		p00, p01 := fila0[i0:i0+4:i0+4], fila0[i1:i1+4:i1+4]
+		p10, p11 := fila1[i0:i0+4:i0+4], fila1[i1:i1+4:i1+4]
+		w00, w01 := wx0*wy0*p00[3], wx1*wy0*p01[3]
+		w10, w11 := wx0*wy1*p10[3], wx1*wy1*p11[3]
+		a := w00 + w01 + w10 + w11
+		if a <= 0 {
 			o[3] = 0
 			continue
 		}
 		if im.mascara {
-			o[0], o[1], o[2], o[3] = f.col[0], f.col[1], f.col[2], acc[3]
+			o[0], o[1], o[2], o[3] = f.col[0], f.col[1], f.col[2], a
 			continue
 		}
-		o[0], o[1], o[2], o[3] = acc[0]/acc[3], acc[1]/acc[3], acc[2]/acc[3], acc[3]
+		r := p00[0] * w00
+		r += p01[0] * w01
+		r += p10[0] * w10
+		r += p11[0] * w11
+		g := p00[1] * w00
+		g += p01[1] * w01
+		g += p10[1] * w10
+		g += p11[1] * w11
+		b := p00[2] * w00
+		b += p01[2] * w01
+		b += p10[2] * w10
+		b += p11[2] * w11
+		o[0], o[1], o[2], o[3] = r/a, g/a, b/a, a
 	}
 }
 
@@ -266,6 +259,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	var err error
 	jpegRGB := false
 	var jp *imagenJPX
+	var bitsJB []byte
 	if filtro == "DCTDecode" || filtro == "DCT" {
 		r, err = d.Lector(s)
 		if err != nil {
@@ -323,8 +317,13 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		w, h, bpc, esp, g = jp.w, jp.h, 8, jp.esp, jp.g
 		r = bytes.NewReader(jp.px)
+	} else if filtro == "JBIG2Decode" && s != nil {
+		if bitsJB = leerJBIG2(d, s, w, h); bitsJB == nil {
+			return nil
+		}
+		r, bpc = bytes.NewReader(bitsJB), 1
 	} else if filtro == "JPXDecode" || filtro == "JBIG2Decode" {
-		// Sin soporte: un gris neutro.
+		// Una máscara en JPEG 2000 no es legal: un gris neutro.
 		img := &imagenDec{w: 1, h: 1, px: []float32{0.5, 0.5, 0.5, 1}, mascara: esMascara}
 		return img
 	} else {
@@ -421,7 +420,30 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		// Si falla, se sigue por el camino normal (que ya sabe tratar datos rotos).
 		clear(img.px)
 	}
-	oy := 0
+	unBit := bpc == 1 && n == 1 && bytesFila*h <= maxOctetosBits
+	if unBit {
+		var val [2]muestraBit
+		for v := range val {
+			m := &val[v]
+			m.a = 1
+			if esMascara { // la muestra 0 se pinta, salvo con /Decode [1 0]
+				if (v == 1) != (len(dec) >= 2 && dec[0] == 1) {
+					m.a = 0
+				}
+				continue
+			}
+			r, g, b := esp.RGB([]float64{dmin[0] + float64(v)*(dmax[0]-dmin[0])})
+			m.r, m.g, m.b = float64(r), float64(g), float64(b)
+			if claves != nil && uint32(v) >= claves[0] && uint32(v) <= claves[1] {
+				m.a = 0
+			}
+		}
+		if bitsJB == nil {
+			bitsJB = leerBits(br, bytesFila*h)
+		}
+		reducirBits(img, bitsJB, bytesFila, w, h, val)
+	}
+	oy, leidas := 0, 0
 	filasOy := int64(0) // peso de las filas leídas de la salida oy (si faltan datos, menos que cy.peso)
 	volcar := func() {
 		o := img.px[4*oy*ow : 4*(oy+1)*ow]
@@ -444,11 +466,12 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		clear(acc)
 		acc, acc2 = acc2, acc
 	}
-	for y := 0; y < h; y++ {
+	for y := 0; y < h && !unBit; y++ {
 		if _, err := io.ReadFull(br, fila); err != nil {
 			// Datos truncados: lo que falte queda transparente.
 			break
 		}
+		leidas++
 		for int(cy.de[y]) > oy {
 			volcar()
 			oy++
@@ -527,8 +550,15 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			}
 		}
 	}
-	if oy < oh {
+	if oy < oh && !unBit {
 		volcar()
+		// La última fila leída puede ir a caballo de dos de salida.
+		if filasOy = 0; leidas > 0 && int(cy.de[leidas-1]) == oy {
+			filasOy = int64(cy.siguiente(leidas - 1))
+		}
+		if oy++; filasOy > 0 {
+			volcar()
+		}
 	}
 	// Máscara suave o máscara explícita.
 	if jp != nil && jp.alfa != nil {

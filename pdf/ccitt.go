@@ -180,6 +180,21 @@ func NuevoLectorCCITT(r io.Reader, p Dict, d *Doc, ancho, alto int) (io.Reader, 
 	return z, nil
 }
 
+// MMR decodifica h filas de w píxeles en T.6, como van dentro de JBIG2 (negro 1), y da cada una a fila (que no puede
+// guardarla). Devuelve los octetos gastados, con el fin de bloque si lo hay.
+func MMR(datos []byte, w, h int, fila func(y int, f []byte)) int {
+	z := &lectorCCITT{datos: datos, nbits: 8 * len(datos), k: -1, cols: w, total: h, negro1: true, salida: (w + 7) / 8}
+	z.fila = make([]byte, z.salida)
+	for y := 0; y < h && z.siguienteFila(); y++ {
+		fila(y, z.pend)
+	}
+	if !z.agotado && z.finDeBloque() {
+		z.finDeLinea()
+		z.finDeLinea()
+	}
+	return min((z.bit+7)/8, len(datos))
+}
+
 func (z *lectorCCITT) Read(p []byte) (int, error) {
 	n := 0
 	for n < len(p) {

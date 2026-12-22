@@ -1,18 +1,19 @@
-package jpx
+// Package mq es el decodificador aritmético MQ, común a JPEG 2000 (ISO 15444-1, anexo C) y JBIG2 (T.88, anexo E).
+package mq
 
 import "math/bits"
 
-// Decodificador aritmético MQ (ISO 15444-1, anexo C) y lector de bits sin codificar de los pasos «perezosos».
-
-type estadoMQ struct {
-	q48        uint64 // qe << 48
-	qe, n      uint32 // n: lo que hay que desplazar qe para renormalizar
+// Estado es una fila de Tabla.
+type Estado struct {
+	Q48        uint64 // qe << 48
+	Qe, n      uint32 // n: lo que hay que desplazar qe para renormalizar
 	nmps, nlps uint8  // estado siguiente, ya con el símbolo más probable en el bit bajo
 }
 
-var tablaMQ = func() (t [128]estadoMQ) {
+// Tabla da el estado que sigue a cada contexto: índice de probabilidad por dos más el símbolo más probable.
+var Tabla = func() (t [128]Estado) {
 	base := [47]struct {
-		qe         uint32
+		Qe         uint32
 		nmps, nlps uint8
 		cambia     uint8
 	}{
@@ -29,25 +30,26 @@ var tablaMQ = func() (t [128]estadoMQ) {
 	}
 	for i, e := range base {
 		for m := uint8(0); m < 2; m++ {
-			t[2*i+int(m)] = estadoMQ{uint64(e.qe) << 48, e.qe, uint32(bits.LeadingZeros16(uint16(e.qe))), e.nmps<<1 | m, e.nlps<<1 | (m ^ e.cambia)}
+			t[2*i+int(m)] = Estado{uint64(e.Qe) << 48, e.Qe, uint32(bits.LeadingZeros16(uint16(e.Qe))), e.nmps<<1 | m, e.nlps<<1 | (m ^ e.cambia)}
 		}
 	}
 	return
 }()
 
-// mq lee los octetos por adelantado: el código es de 64 bits, con la parte que se compara en los 16 de arriba y detrás
+// Lector lee los octetos por adelantado: el código es de 64 bits, con la parte que se compara en los 16 de arriba y detrás
 // los octetos que ya se han sumado, cada uno en el sitio al que habría llegado leyéndolo cuando toca.
-type mq struct {
+type Lector struct {
 	ct uint32 // bits de datos que quedan por debajo
 	p  int
 	d  []byte // acaba en dos 0xFF, que paran la lectura
 }
 
 // El intervalo (a) y el código (c) van fuera, en variables de quien decodifica, para que vivan en registros. El caso
-// corriente (cae en el subintervalo de arriba y no hay que renormalizar) se escribe en cada sitio, como en bit; los
-// otros dos los hacen menos y mas.
+// corriente (cae en el subintervalo de arriba y no hay que renormalizar) se escribe en cada sitio, como en Bit; los
+// otros dos los hacen Menos y Mas.
 
-func (m *mq) iniciar(d []byte) (a uint32, c uint64) {
+// Iniciar empieza a leer d, que acaba en dos 0xFF añadidos.
+func (m *Lector) Iniciar(d []byte) (a uint32, c uint64) {
 	m.d, m.p, m.ct = d, 0, 0
 	// El primer octeto va ocho bits más arriba que los demás, y todo se desplaza siete.
 	c = uint64(d[0]) << 48
@@ -57,7 +59,7 @@ func (m *mq) iniciar(d []byte) (a uint32, c uint64) {
 }
 
 // leer suma octetos mientras quepan.
-func (m *mq) leer(c uint64) uint64 {
+func (m *Lector) leer(c uint64) uint64 {
 	ct, p, d := m.ct, m.p, m.d
 	for ct <= 40 {
 		if d[p] != 0xFF {
@@ -77,10 +79,10 @@ func (m *mq) leer(c uint64) uint64 {
 	return c
 }
 
-// menos: el código cae en el subintervalo de abajo (a ya lleva restado qe).
-func (m *mq) menos(e *estadoMQ, cx *uint8, a uint32, c uint64) (uint32, uint32, uint64) {
+// Menos: el código cae en el subintervalo de abajo (a ya lleva restado qe).
+func (m *Lector) Menos(e *Estado, cx *uint8, a uint32, c uint64) (uint32, uint32, uint64) {
 	d := uint32(*cx & 1)
-	if a < e.qe {
+	if a < e.Qe {
 		*cx = e.nmps
 	} else {
 		d ^= 1
@@ -91,13 +93,13 @@ func (m *mq) menos(e *estadoMQ, cx *uint8, a uint32, c uint64) (uint32, uint32, 
 	}
 	n := e.n & 31
 	m.ct -= n
-	return d, e.qe << n, c << n
+	return d, e.Qe << n, c << n
 }
 
-// mas: cae en el de arriba, pero hay que renormalizar (uno o dos bits).
-func (m *mq) mas(e *estadoMQ, cx *uint8, a uint32, c uint64) (uint32, uint32, uint64) {
+// Mas: cae en el de arriba, pero hay que renormalizar (uno o dos bits).
+func (m *Lector) Mas(e *Estado, cx *uint8, a uint32, c uint64) (uint32, uint32, uint64) {
 	d := uint32(*cx & 1)
-	if a < e.qe {
+	if a < e.Qe {
 		d ^= 1
 		*cx = e.nlps
 	} else {
@@ -111,42 +113,16 @@ func (m *mq) mas(e *estadoMQ, cx *uint8, a uint32, c uint64) (uint32, uint32, ui
 	return d, a << n, c << n
 }
 
-// bit decodifica un símbolo con el contexto cx.
-func (m *mq) bit(cx *uint8, a uint32, c uint64) (uint32, uint32, uint64) {
-	e := &tablaMQ[*cx&127]
-	a -= e.qe
-	if c < e.q48 {
-		return m.menos(e, cx, a, c)
+// Bit decodifica un símbolo con el contexto cx.
+func (m *Lector) Bit(cx *uint8, a uint32, c uint64) (uint32, uint32, uint64) {
+	e := &Tabla[*cx&127]
+	a -= e.Qe
+	if c < e.Q48 {
+		return m.Menos(e, cx, a, c)
 	}
-	c -= e.q48
+	c -= e.Q48
 	if a&0x8000 == 0 {
-		return m.mas(e, cx, a, c)
+		return m.Mas(e, cx, a, c)
 	}
 	return uint32(*cx & 1), a, c
-}
-
-// crudo lee bits tal cual; detrás de un 0xFF solo van siete.
-type crudo struct {
-	d  []byte
-	p  int
-	b  uint32
-	ct uint32
-}
-
-func (r *crudo) iniciar(d []byte) { *r = crudo{d: d} }
-
-func (r *crudo) bit() uint32 {
-	if r.ct == 0 {
-		r.ct = 8
-		if r.b == 0xFF {
-			r.ct = 7
-		}
-		r.b = 0xFF
-		if r.p < len(r.d) {
-			r.b = uint32(r.d[r.p])
-			r.p++
-		}
-	}
-	r.ct--
-	return r.b >> r.ct & 1
 }
