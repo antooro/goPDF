@@ -954,6 +954,14 @@ func (t *tablaResolver) preparar(vent *[ventana]byte) {
 
 func (t *tablaResolver) resolver(in []uint16, out []byte) {
 	out = out[:len(in)]
+	// De 8 en 8, con una sola escritura (casi el doble de rápido que byte a byte).
+	for len(in) >= 8 && len(out) >= 8 {
+		v := (*[8]uint16)(in)
+		a := uint64(t[v[0]]) | uint64(t[v[1]])<<8 | uint64(t[v[2]])<<16 | uint64(t[v[3]])<<24
+		b := uint64(t[v[4]])<<32 | uint64(t[v[5]])<<40 | uint64(t[v[6]])<<48 | uint64(t[v[7]])<<56
+		binary.LittleEndian.PutUint64(out, a|b)
+		in, out = in[8:], out[8:]
+	}
 	for i, v := range in {
 		out[i] = t[v]
 	}
