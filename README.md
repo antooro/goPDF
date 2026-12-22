@@ -40,7 +40,7 @@ Lab, CalRGB/CalGray), sombreados de todos los tipos (también de malla), patrone
 transparencia, máscaras suaves, modos de fusión, imágenes en línea, texto con fuentes TrueType, OpenType, CFF
 (también CID), Type 1 y Type 3, y contenido opcional (capas OCG y OCMD).
 
-Pasa las 33 pruebas de conformidad de la arena, y aguanta sus 18 PDFs hostiles y 150 mutaciones de fuzzing sin
+Pasa las 56 pruebas de conformidad de la arena, y aguanta sus 29 PDFs hostiles y 150 mutaciones de fuzzing sin
 caerse, sin colgarse y sin quedarse sin memoria.
 
 ## Números

@@ -139,6 +139,11 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 		fmt.Fprintf(os.Stderr, "píxeles nuevos: %d lienzos, %.1f MB\n", fallosPool.Load(), float64(bytesPool.Load())/1e6)
 	}
 	it.pintarFondo() // página sin nada pintado: se encola y se pinta al convertir
+	if p.Dict["Annots"] != nil {
+		ia := nuevoInterprete(d, l, m, nil, recursos, c, r)
+		ia.baseFija = &base
+		ia.anotaciones(p)
+	}
 	t2 := time.Now()
 	if tiempos {
 		defer func() { fmt.Fprintln(os.Stderr, "convertir:", time.Since(t2)) }()
@@ -244,6 +249,12 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, recurso
 		it.enBandas = &cachesOrden
 		it.Ejecutar(contenido)
 		it.pintarFondo()
+		if p.Dict["Annots"] != nil {
+			ia := nuevoInterprete(d, l, m, nil, recursos, c, r)
+			ia.baseFija = &base
+			ia.enBandas = &cachesOrden
+			ia.anotaciones(p)
+		}
 		l.vaciarCola()
 		convertirRGB(l.P, out[3*wpx*y0:3*wpx*y1])
 		return true

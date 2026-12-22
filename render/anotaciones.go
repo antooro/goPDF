@@ -1,0 +1,88 @@
+package render
+
+import "gopdf/pdf"
+
+// Anotaciones (ISO 32000-1, 12.5): apuntes a mano, sellos, subrayados, campos de formulario... Se dibujan con
+// su apariencia normal (/AP /N), encima del contenido y en el orden de /Annots. Las que no traen apariencia no
+// se dibujan.
+
+// Bits de /F que las quitan de la pantalla (tabla 165).
+const (
+	anotOculta   = 1 << 1 // Hidden
+	anotSinVista = 1 << 5 // NoView: solo se imprime
+)
+
+// anotaciones dibuja las de la página. it, recién creado sobre el lienzo de la página, con su CTM.
+func (it *Interprete) anotaciones(p *pdf.Pagina) {
+	for _, o := range it.doc.Arr(p.Dict["Annots"]) {
+		if a := it.doc.Dic(o); a != nil {
+			it.anotacion(a)
+		}
+	}
+}
+
+func (it *Interprete) anotacion(a pdf.Dict) {
+	d := it.doc
+	if f, _ := pdf.Int(d.Resolver(a["F"])); f&(anotOculta|anotSinVista) != 0 {
+		return
+	}
+	if d.Nombre(a["Subtype"]) == "Popup" { // la ventana de una nota: solo existe abierta, en un lector interactivo
+		return
+	}
+	if oc := a["OC"]; oc != nil && !it.visibleOC(oc) {
+		return
+	}
+	s := apariencia(d, a)
+	if s == nil {
+		return
+	}
+	if oc := s.Dict["OC"]; oc != nil && !it.visibleOC(oc) {
+		return
+	}
+	m, ok := matrizApariencia(d.Nums(a["Rect"]), d.Nums(s.Dict["BBox"]), d.Nums(s.Dict["Matrix"]))
+	if !ok {
+		return
+	}
+	previo := it.gs.CTM
+	it.gs.CTM = m.Mul(previo)
+	it.formulario(s, nil)
+	it.gs.CTM = previo
+}
+
+// apariencia da el formulario de /AP /N; si tiene varios estados (una casilla marcada o no), el de /AS.
+func apariencia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
+	n := d.Resolver(d.Dic(a["AP"])["N"])
+	if s, ok := n.(*pdf.Stream); ok {
+		return s
+	}
+	estados, ok := n.(pdf.Dict)
+	if !ok {
+		return nil
+	}
+	estado := d.Nombre(a["AS"])
+	if estado == "" {
+		estado = "Off"
+	}
+	return d.Str(estados[estado])
+}
+
+// matrizApariencia es la matriz A del algoritmo 8.1: lleva la caja de la apariencia, ya transformada por su
+// /Matrix, al /Rect de la anotación.
+func matrizApariencia(rect, caja, matriz []float64) (Matriz, bool) {
+	if len(rect) < 4 || len(caja) < 4 {
+		return Matriz{}, false
+	}
+	m := Identidad
+	if len(matriz) == 6 {
+		m = Matriz(matriz)
+	}
+	r := norm([4]float64(rect[:4]))
+	b := norm([4]float64(caja[:4]))
+	t := Rect{b[0], b[1], b[2], b[3]}.Transformar(m)
+	if t.Vacio() {
+		return Matriz{}, false
+	}
+	kx, ky := (r[2]-r[0])/(t.X1-t.X0), (r[3]-r[1])/(t.Y1-t.Y0)
+	a := Matriz{kx, 0, 0, ky, r[0] - t.X0*kx, r[1] - t.Y0*ky}
+	return a, a.Finita()
+}
