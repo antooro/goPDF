@@ -120,6 +120,7 @@ func prepararJIT(f *funcionPS) {
 type ranuraJ struct {
 	j, q int
 	inv  bool // 1/valor en vez del valor
+	mas  bool // máscara: todo unos si no es 0
 }
 
 type traductor struct {
@@ -247,7 +248,15 @@ func (tr *traductor) plantilla(p *plantillaPS, ent []valorJ, j int) []valorJ {
 		perezoso := tr.pp != nil && tr.pp.perez[j][idx]
 		// Rango del resultado, con los rangos de los operandos (antes de que opnd reutilice prm).
 		var rb, rc rango
-		ra := opnd(in.a).rg
+		var ra rango
+		elegir := false // selección con la condición en un parámetro que cambia de una repetición a otra
+		if in.op == opSel && in.a < 0 {
+			_, fija := conocido(in.a)
+			elegir = !fija
+		}
+		if !elegir {
+			ra = opnd(in.a).rg
+		}
 		switch in.op {
 		case psAdd, psSub, psMul, psMod, psAnd, psOr, psXor:
 			rb = opnd(in.b).rg
@@ -346,7 +355,13 @@ func (tr *traductor) plantilla(p *plantillaPS, ent []valorJ, j int) []valorJ {
 			r.m = cj.op2(vFCMEQ, f(in.a), f(in.b))
 			r.inv = true
 		case opSel:
-			m, inv := tr.noCero(opnd(in.a))
+			var m int32
+			var inv bool
+			if elegir {
+				m = tr.ranura(ranuraJ{j: j, q: int(-in.a - 1), mas: true})
+			} else {
+				m, inv = tr.noCero(opnd(in.a))
+			}
 			a, b := f(in.b), f(in.c)
 			if inv {
 				a, b = b, a
@@ -536,6 +551,12 @@ func compilarTramoJIT(t *tramoPS, rg []rango, pp *planPerezoso) *tramoJIT {
 	for r := 0; r < reps; r++ {
 		for s, rj := range tr.ranuras {
 			v := tr.instancia(r, rj.j)[rj.q]
+			if rj.mas {
+				v = mascaraPS(v)
+				params[2*(r*nr+s)] = v
+				params[2*(r*nr+s)+1] = v
+				continue
+			}
 			if rj.inv {
 				v = 1 / v
 			}

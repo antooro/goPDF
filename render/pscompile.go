@@ -208,7 +208,7 @@ func (c *constructorPS) operacion(op psOp) {
 			c.pila = append(c.pila, c.constante(v, tp))
 			return
 		}
-		c.pila = append(c.pila, c.nuevo(op, tp, a, -1, -1))
+		c.pila = append(c.pila, c.unaria(op, tp, a))
 		return
 	}
 	b := c.sacar()
@@ -228,9 +228,24 @@ func (c *constructorPS) operacion(op psOp) {
 		return
 	}
 	switch op {
+	case psAdd:
+		// x + x = 2·x, a + (-b) = a - b: exactas también en coma flotante.
+		if a == b {
+			b = c.constante(2, ta)
+			op = psMul
+		} else if c.nodos[b].op == psNeg {
+			b = c.nodos[b].a
+			op = psSub
+		} else if c.nodos[a].op == psNeg {
+			a, b = b, c.nodos[a].a
+			op = psSub
+		}
 	case psSub:
 		if c.esConst(b) {
 			b = c.constante(-c.nodos[b].k, tb)
+			op = psAdd
+		} else if c.nodos[b].op == psNeg {
+			b = c.nodos[b].a
 			op = psAdd
 		}
 	case psGt:
@@ -242,6 +257,41 @@ func (c *constructorPS) operacion(op psOp) {
 		a, b = b, a
 	}
 	c.pila = append(c.pila, c.nuevo(op, tp, a, b, -1))
+}
+
+// seleccion crea cond ? a : b. Una condición y su contraria con las ramas cambiadas dan el mismo nodo.
+func (c *constructorPS) seleccion(tp uint8, cond, a, b int32) int32 {
+	switch n := c.nodos[cond]; n.op {
+	case psNot:
+		cond, a, b = n.a, b, a
+	case psLe:
+		cond, a, b = c.nuevo(psLt, tpBool, n.b, n.a, -1), b, a
+	case psNe:
+		cond, a, b = c.nuevo(psEq, tpBool, n.a, n.b, -1), b, a
+	}
+	return c.nuevo(opSel, tp, cond, a, b)
+}
+
+// unaria crea una operación de un operando en su forma canónica: distintas maneras de escribir lo mismo tienen que
+// dar el mismo grafo, porque las repeticiones se buscan comparándolo. -(a - b) solo se distingue de b - a en el
+// signo del cero, y no (a < b) de b <= a en los NaN, que en PostScript no existen (son un error).
+func (c *constructorPS) unaria(op psOp, tp uint8, a int32) int32 {
+	n := c.nodos[a]
+	switch {
+	case op == psNeg && n.op == psNeg, op == psNot && n.op == psNot:
+		return n.a
+	case op == psNeg && n.op == psSub:
+		return c.nuevo(psSub, tp, n.b, n.a, -1)
+	case op == psNot && n.op == psLt:
+		return c.nuevo(psLe, tp, n.b, n.a, -1)
+	case op == psNot && n.op == psLe:
+		return c.nuevo(psLt, tp, n.b, n.a, -1)
+	case op == psNot && n.op == psEq:
+		return c.nuevo(psNe, tp, n.a, n.b, -1)
+	case op == psNot && n.op == psNe:
+		return c.nuevo(psEq, tp, n.a, n.b, -1)
+	}
+	return c.nuevo(op, tp, a, -1, -1)
 }
 
 // paso ejecuta un elemento que no es un bloque.
@@ -388,7 +438,7 @@ func (c *constructorPS) condicional(si, no []psItem, conNo bool) {
 			}
 			tp = tpReal
 		}
-		c.pila[i] = c.nuevo(opSel, tp, cond, a, b)
+		c.pila[i] = c.seleccion(tp, cond, a, b)
 	}
 }
 
@@ -485,15 +535,17 @@ func (c *constructorPS) plantilla(nIn int, conocidas map[uint64]*plantillaPS) (*
 		if n.c >= 0 {
 			cc = visitar(n.c)
 		}
+		// El tipo de los operandos solo importa en las operaciones lógicas.
 		tpOp := uint8(0)
-		if n.a >= 0 {
+		switch n.op {
+		case psNot, psAnd, psOr, psXor:
 			tpOp = c.nodos[n.a].tp
-		}
-		if n.op == opSel {
-			tpOp = n.tp
 		}
 		if conmutativa(n.op) && a < 0 && b >= 0 {
 			a, b = b, a
+		}
+		if conmutativa(n.op) && a >= 0 && b > a {
+			a, b = b, a // por número de registro: igual en las plantillas que solo cambian en otro operando
 		}
 		d := int32(nIn + len(instr))
 		instr = append(instr, instrPS{op: n.op, tp: tpOp, d: d, a: a, b: b, c: cc})
@@ -668,6 +720,9 @@ type funcionPS struct {
 	lotes     sync.Pool
 }
 
+// GOPDF_SINFUNDIR=1 desactiva la fusión de plantillas (para medir y comparar).
+var sinFundirPS = os.Getenv("GOPDF_SINFUNDIR") != ""
+
 func compilarPS(prog []psItem, dom, rng []float64) Funcion {
 	nIn := len(dom) / 2
 	nOut := len(rng) / 2
@@ -771,10 +826,19 @@ func compilarPS(prog []psItem, dom, rng []float64) Funcion {
 		return nil
 	}
 	f := &funcionPS{nIn: nIn, nOut: nOut, dom: dom, rng: rng}
-	for _, p := range plantillas {
-		f.maxReg = max(f.maxReg, p.nReg)
-	}
 	f.tramos = agruparTramos(inst)
+	if len(f.tramos) > 16 && !sinFundirPS {
+		if fund, _ := fundirInstancias(inst); fund != nil {
+			if t := agruparTramos(fund); len(t) < len(f.tramos)/2 {
+				f.tramos = t
+			}
+		}
+	}
+	for _, t := range f.tramos {
+		for _, p := range t.periodo {
+			f.maxReg = max(f.maxReg, p.nReg)
+		}
+	}
 	for _, t := range f.tramos {
 		f.maxEstado = max(f.maxEstado, t.nEstado)
 	}
@@ -1102,6 +1166,14 @@ func ejecutarInstr(in *instrPS, R [][]float64, params []float64, d []float64, l 
 		}
 		return
 	case opSel:
+		if in.a < 0 { // condición común a todo el lote (plantillas fundidas)
+			o := in.c
+			if params[-in.a-1] != 0 {
+				o = in.b
+			}
+			copy(d, opLote(o, R, params, l.tmp[0], n))
+			return
+		}
 		c := R[in.a][:n]
 		a := opLote(in.b, R, params, l.tmp[0], n)
 		b := opLote(in.c, R, params, l.tmp[1], n)

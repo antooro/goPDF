@@ -400,7 +400,7 @@ func (p *parser) dic(prof int) (any, error) {
 		}
 		n := -1
 		if p.doc != nil {
-			if l, ok := Int(p.doc.Resolver(d["Length"])); ok {
+			if l, ok := Int(p.doc.longitud(d["Length"])); ok {
 				n = l
 			}
 		} else if l, ok := d["Length"].(int); ok {

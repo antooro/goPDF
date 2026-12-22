@@ -27,6 +27,9 @@ type Lienzo struct {
 	// otro (ver interpar.go). retenido: lo usa una grabación, no se libera.
 	grab     *grabacion
 	retenido bool
+	// ko: lienzo de un grupo de exclusión, con su fondo inicial baseKO (nil: transparente). Ver grupos.go.
+	ko     bool
+	baseKO []float32
 }
 
 func NuevoLienzo(r IRect) *Lienzo {
@@ -188,6 +191,10 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 		r = r.Interseca(p.Mascara.R)
 	}
 	if r.Vacio() || p.Alfa <= 0 {
+		return
+	}
+	if c.ko {
+		c.componerExcluyente(cov, r, p)
 		return
 	}
 	solida, esSolida := p.Fuente.(Solida)
@@ -528,6 +535,11 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 					a *= mk[x]
 				}
 				if a <= 0 {
+					continue
+				}
+				if c.ko {
+					inv := 1 / ag
+					c.excluir(r.X0+x, y, [3]float32{s[0] * inv, s[1] * inv, s[2] * inv}, ag, a*inv, modo)
 					continue
 				}
 				d := dst[4*x : 4*x+4 : 4*x+4]

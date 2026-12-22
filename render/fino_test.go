@@ -87,3 +87,96 @@ func TestFinoAgujas(t *testing.T) {
 		t.Errorf("agujas: cobertura %.3f, esperada %.3f", m, esperado)
 	}
 }
+
+// Un relleno con agujas cruzadas y, unidas a ellas en el mismo subtrazado, tiras de un píxel que se tocan: las
+// tiras salen macizas y las agujas, por densidad.
+func TestFinoMezcla(t *testing.T) {
+	r := rand.New(rand.NewSource(5))
+	p := []float64{0, 0}
+	volver := func(q ...float64) { p = append(append(p, q...), q[0], q[1], 0, 0) }
+	for k := 0; k < 60000; k++ {
+		x0, y0, a := 50+r.Float64()*50, r.Float64()*100, r.Float64()*math.Pi
+		dx, dy := math.Cos(a)*20, math.Sin(a)*20
+		if x0+dx < 45 || x0+dx > 100 {
+			dx, dy = -dx, -dy
+		}
+		nx, ny := -dy/20*0.01, dx/20*0.01
+		volver(x0-nx, y0-ny, x0+dx, y0+dy, x0+nx, y0+ny)
+	}
+	for x := 0.0; x < 32; x++ {
+		volver(x, 32, x+1, 32, x+1, 64, x, 64)
+	}
+	ps := []Polilinea{{P: p, Cerrada: true}}
+	if !geometriaFina([]Polilinea{{P: p[:360000], Cerrada: true}}) {
+		t.Fatal("no se ve fino")
+	}
+	l := NuevasLineas()
+	LineasRelleno(ps, l)
+	lim := IRect{0, 0, 100, 100}
+	c := RasterizarModo(l, lim, modoDensidad)
+	antes := mediaCob(c, 70, 40, 80, 60)
+	medirSolape(ps, lim).aplicar(c)
+	if m := mediaCob(c, 2, 34, 30, 62); m < 0.99 {
+		t.Errorf("tiras que se tocan: cobertura %.3f, se esperaba 1", m)
+	}
+	if m := mediaCob(c, 70, 40, 80, 60); math.Abs(m-antes) > 1e-6 {
+		t.Errorf("las agujas han cambiado: %.3f, antes %.3f", m, antes)
+	}
+}
+
+// Contornos en sentidos contrarios en un mismo píxel: si no se tocan, sus áreas se suman aunque se solapen sus
+// cajas; un agujero resta; dos iguales en sentidos contrarios no pintan nada.
+func TestOrientarContornos(t *testing.T) {
+	vuelta := func(p []float64) []float64 {
+		var q []float64
+		for k := len(p) - 2; k >= 0; k -= 2 {
+			q = append(q, p[k], p[k+1])
+		}
+		return q
+	}
+	// Dos escuadras encajadas (cajas solapadas, sin tocarse), de área 0,28 cada una.
+	a := []float64{5, 5, 5.8, 5, 5.8, 5.2, 5.2, 5.2, 5.2, 5.8, 5, 5.8}
+	b := []float64{5.3, 5.9, 5.3, 5.7, 5.7, 5.7, 5.7, 5.3, 5.9, 5.3, 5.9, 5.9}
+	fuera := []float64{4.5, 4.5, 6.5, 4.5, 6.5, 6.5, 4.5, 6.5}
+	area := func(ps ...[]float64) float64 {
+		var q []Polilinea
+		for _, p := range ps {
+			q = append(q, Polilinea{P: p, Cerrada: true})
+		}
+		l := NuevasLineas()
+		LineasRelleno(q, l)
+		c := Rasterizar(l, IRect{0, 0, 10, 10}, false)
+		s := 0.0
+		if c != nil {
+			for _, v := range c.A {
+				s += float64(v)
+			}
+		}
+		return s
+	}
+	abs := func(p []float64) float64 { return math.Abs(areaDoble(p)) / 2 }
+	sa, sb := abs(a), abs(b)
+	casos := []struct {
+		nombre string
+		ps     [][]float64
+		quiero float64
+	}{
+		{"mismo sentido", [][]float64{a, b}, sa + sb},
+		{"sentidos contrarios", [][]float64{a, vuelta(b)}, sa + sb},
+		{"al revés", [][]float64{vuelta(a), b}, sa + sb},
+		{"agujero", [][]float64{fuera, vuelta(a)}, 4 - sa},
+		{"iguales y contrarios", [][]float64{a, vuelta(a)}, 0},
+	}
+	if areaDoble(a)*areaDoble(b) < 0 {
+		b = vuelta(b)
+		casos[0].ps[1], casos[1].ps[1], casos[2].ps[1] = b, vuelta(b), b
+	}
+	if areaDoble(a) < 0 {
+		t.Fatal("a debería girar en sentido positivo")
+	}
+	for _, c := range casos {
+		if s := area(c.ps...); math.Abs(s-c.quiero) > 0.01 {
+			t.Errorf("%s: área %.3f, se esperaba %.3f", c.nombre, s, c.quiero)
+		}
+	}
+}

@@ -96,6 +96,12 @@ func (t *tramoPS) planPerezoso(ent, fuera []rango) *planPerezoso {
 						quitar(in.a)
 						quitar(in.b)
 					}
+				case in.op == opSel && in.a < 0:
+					// Elige entre dos valores sin mirarlos.
+					if !sc[j][in.d] {
+						quitar(in.b)
+						quitar(in.c)
+					}
 				case esModK(j, in):
 					// El resto de un representante es el mismo.
 				default:

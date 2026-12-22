@@ -451,11 +451,16 @@ func (rc *Recorte) cobertura() *Cobertura {
 			rc.Cov = &Cobertura{R: IRect{}}
 		}
 	}
+	if rc.Cov == nil && rc.marco != nil {
+		rc.Cov = rc.marco.cobertura(rc.R)
+	}
 	return rc.Cov
 }
 
 // esRect: el recorte es exactamente el rectángulo R.
-func (rc *Recorte) esRect() bool { return rc == nil || (rc.tr == nil && rc.Cov == nil) }
+func (rc *Recorte) esRect() bool {
+	return rc == nil || (rc.tr == nil && rc.Cov == nil && rc.marco == nil)
+}
 
 // recortarTramos interseca el recorte con el trazado actual usando intervalos. Devuelve falso si el
 // recorte actual no se puede expresar con intervalos (es una máscara).
@@ -529,7 +534,7 @@ type pinturaPend struct {
 func (it *Interprete) rellenoAplazable() bool {
 	gs := &it.gs
 	rc := gs.Rec
-	if rc == nil || rc.tr == nil || gs.AlfaR < 1 || gs.Modo != FNormal || gs.Mascara != nil || gs.Relleno.Patron != nil {
+	if rc == nil || rc.tr == nil && rc.marco == nil || it.dest.ko || gs.AlfaR < 1 || gs.Modo != FNormal || gs.Mascara != nil || gs.Relleno.Patron != nil {
 		return false
 	}
 	if _, ok := gs.Relleno.Esp.(esPatron); ok {
@@ -571,6 +576,7 @@ func (it *Interprete) rellenoAplazable() bool {
 }
 
 func (it *Interprete) aplazarRelleno() {
+	it.sinMarco()
 	rc := it.gs.Rec
 	col := [3]float32{it.gs.Relleno.r, it.gs.Relleno.g, it.gs.Relleno.b}
 	if p := it.pend; p != nil && p.rc == rc {

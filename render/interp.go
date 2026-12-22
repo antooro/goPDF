@@ -31,6 +31,11 @@ type Recorte struct {
 	nPtos int
 	mu    sync.Mutex
 	muCov sync.Mutex // para calcular Cov una sola vez
+	// Un rectángulo con bordes a mitad de píxel: marco son sus intervalos, dentro los píxeles que cubre del
+	// todo y copia el mismo recorte con tr (ver marco.go).
+	marco  *tramos
+	dentro IRect
+	copia  *Recorte
 }
 
 // Color de relleno o de trazo.
@@ -58,16 +63,17 @@ func (c *Color) actualizar() {
 
 // Estado gráfico.
 type Estado struct {
-	CTM     Matriz
-	Rec     *Recorte
-	Relleno Color
-	Trazo   Color
-	Estilo  Estilo
-	AlfaR   float32
-	AlfaT   float32
-	Modo    Fusion
-	Mascara *Cobertura
-	Texto   EstadoTexto
+	recPropio bool // en la pila: el recorte no estaba compartido antes de este q
+	CTM       Matriz
+	Rec       *Recorte
+	Relleno   Color
+	Trazo     Color
+	Estilo    Estilo
+	AlfaR     float32
+	AlfaT     float32
+	Modo      Fusion
+	Mascara   *Cobertura
+	Texto     EstadoTexto
 }
 
 // Interprete ejecuta un stream de contenido sobre un lienzo.
@@ -79,6 +85,9 @@ type Interprete struct {
 	// enBandas: dibuja una banda de la página (ver dibujarPorBandas). Las cachés cuyo contenido depende de
 	// quién las llena primero (grupos, teselas) no se usan: ver salirDeBandas.
 	enBandas *atomic.Bool
+	// colaParaQuienLlama: al acabar el contenido no se vacía la cola del lienzo; la pinta quien llama (la
+	// página la pinta y la convierte a RGB en una sola pasada, ver Lienzo.vaciarYConvertir).
+	colaParaQuienLlama bool
 
 	lienzoVacio bool    // el destino no tiene nada pintado todavía (ver formulario)
 	lineas      Lineas  // búfer de segmentos que se reutiliza entre trazados
@@ -106,7 +115,12 @@ type Interprete struct {
 	sobre float64
 	// Lienzo del intérprete padre: si es el mismo, la cola de pintura la vacía él.
 	destPadre *Lienzo
-	numsOp    [6]float64 // operandos numéricos del operador en curso (ver operador)
+	// directas: celdas de cada patrón ya dibujadas en su sitio en esta página (ver mejorDirecto). nil en los
+	// trozos que se interpretan en paralelo, que no tienen un orden: ahí no se usa.
+	directas map[*pdf.Stream]float64
+	// formaPunto: la del último trazo de longitud cero (ver trazoPunto).
+	formaPunto *formaPunto
+	numsOp     [6]float64 // operandos numéricos del operador en curso (ver operador)
 	// Último espacio de color con nombre (cs/CS) y última fuente (Tf): en el contenido se repiten
 	// seguidos y así no se buscan otra vez en los recursos ni en las cachés compartidas.
 	ultCs struct {
@@ -143,7 +157,7 @@ func (it *Interprete) base() Matriz {
 const profMax = 64
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	return it
 }
@@ -512,17 +526,24 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		it.recPend = 2
 	// ------------------------------------------------ estado
 	case "q":
-		if gs.Rec != nil && !gs.Rec.compartido {
+		marcado := gs.Rec != nil && !gs.Rec.compartido
+		if marcado {
 			gs.Rec.compartido = true
 		}
 		if len(it.pila) < 4096 {
 			it.pila = append(it.pila, *gs)
+			it.pila[len(it.pila)-1].recPropio = marcado
 			it.gs.Estilo.Guiones = append([]float64(nil), gs.Estilo.Guiones...)
 		}
 	case "Q":
 		if len(it.pila) > 0 {
 			it.gs = it.pila[len(it.pila)-1]
 			it.pila = it.pila[:len(it.pila)-1]
+			// El recorte solo era de dos por este q: vuelve a ser de uno.
+			if rc := it.gs.Rec; it.gs.recPropio && rc != nil && !rc.multihilo {
+				rc.compartido = false
+			}
+			it.gs.recPropio = false
 		}
 	case "cm":
 		if v := a(6); v != nil {
@@ -695,7 +716,7 @@ func (it *Interprete) limite() IRect {
 }
 
 // tolerancia de aplanado en píxeles.
-const tolAplanado = 0.15
+const tolAplanado = 0.03
 
 func (it *Interprete) lineasRelleno() *Lineas {
 	l := NuevasLineas()
@@ -743,23 +764,32 @@ func (it *Interprete) rellenar(parImpar bool) {
 		t1 = time.Now()
 	}
 	modo := modoNoNulo
-	var solape chan float64
+	var solape chan *mapaSolape // nil: no hay solapes
+	var mapa *mapaSolape
 	if parImpar {
 		modo = modoParImpar
 	} else if geometriaFina(ps) {
 		// El solape se mide mientras se preparan las líneas (las dos cosas solo leen ps).
-		solape = make(chan float64, 1)
-		go func() { solape <- solapeFino(ps) }()
+		solape = make(chan *mapaSolape, 1)
+		go func() {
+			if solapeFino(ps) < maxSinSolape {
+				solape <- medirSolape(ps, lim)
+			} else {
+				solape <- nil
+			}
+		}()
 	}
 	l := it.lineas.Reiniciar()
 	LineasRelleno(ps, l)
-	if solape != nil && <-solape < 0.97 {
-		modo = modoDensidad
+	if solape != nil {
+		if mapa = <-solape; mapa != nil {
+			modo = modoDensidad
+		}
 	}
 	if tiempos {
 		t2 = time.Now()
 	}
-	if col, ok := it.pinturaEncolable(&it.gs.Relleno); ok {
+	if col, ok := it.pinturaEncolable(&it.gs.Relleno, cajaLineas(l)); ok && mapa == nil {
 		if it.dest.encolarLineas(l, lim, modo, col, it.gs.AlfaR) {
 			return
 		}
@@ -769,6 +799,9 @@ func (it *Interprete) rellenar(parImpar bool) {
 	cov := RasterizarModo(l, lim, modo)
 	if cov == nil {
 		return
+	}
+	if mapa != nil {
+		mapa.aplicar(cov)
 	}
 	if tiempos {
 		t3 = time.Now()
@@ -915,7 +948,7 @@ func (it *Interprete) trazar() {
 		return
 	}
 	it.materializar()
-	if it.tr.Vacio() {
+	if it.tr.Vacio() || it.trazoPunto() {
 		return
 	}
 	lim := it.limite()
@@ -928,7 +961,7 @@ func (it *Interprete) trazar() {
 	if caja.Pixeles().Interseca(lim).Vacio() {
 		return
 	}
-	if it.trazarAparte(lim) {
+	if it.trazarAparte(lim, caja.Pixeles()) {
 		return
 	}
 	l := it.lineas.Reiniciar()
@@ -940,8 +973,8 @@ func (it *Interprete) trazar() {
 	if tiempos {
 		t1 = time.Now()
 	}
-	if col, ok := it.pinturaEncolable(&it.gs.Trazo); ok {
-		if it.dest.encolarLineas(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta)) {
+	if col, ok := it.pinturaEncolable(&it.gs.Trazo, cajaLineas(l)); ok {
+		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1) {
 			return
 		}
 	} else {
@@ -974,11 +1007,83 @@ var sinTrazoAparte = os.Getenv("GOPDF_SINTRAZOAPARTE") != ""
 // y deja en la cola del lienzo un elemento que espera su cobertura: cualquier cosa que lea o pinte el lienzo
 // vacía antes la cola, así que el orden de pintura es el mismo. El trazado se cede entero (el intérprete
 // empieza otro), así que solo vale si después no hace falta (sin recorte pendiente).
-func (it *Interprete) trazarAparte(lim IRect) bool {
+// trazoPunto pinta el trazado actual si es un solo punto (un trazo de longitud cero) de pocos píxeles: hay
+// planos que rellenan zonas con millones de ellos. Falso si no lo es, y entonces no ha hecho nada.
+func (it *Interprete) trazoPunto() bool {
+	p, o := it.tr.P, it.tr.Ops
+	if len(o) != 2 || o[0] != opMover || o[1] != opLinea || p[0] != p[2] || p[1] != p[3] {
+		return false
+	}
+	gs := &it.gs
+	if gs.Estilo.Cap != 1 {
+		return true // solo pinta con remates redondos (ver trazarPoli)
+	}
+	if f := it.formaPunto; f != nil && f.ancho == gs.Estilo.Ancho && f.remate == gs.Estilo.Cap && f.ctm == [4]float64{gs.CTM[0], gs.CTM[1], gs.CTM[2], gs.CTM[3]} &&
+		len(gs.Estilo.Guiones) == 0 && it.diminutoPintable(&gs.Trazo) {
+		x, y := gs.CTM.Aplicar(p[0], p[1])
+		if it.pintarPunto(f, x, y) {
+			return true
+		}
+	}
+	esc := gs.CTM.EscalaMax()
+	rd := gs.Estilo.Ancho / 2 * esc
+	if len(gs.Estilo.Guiones) > 0 || !(rd > 1e-3 && rd < radioPunto) || !it.diminutoPintable(&gs.Trazo) {
+		return false
+	}
+	var u, q [16]float64
+	pts := puntoDeTrazo(u[:0], p[0], p[1], gs.Estilo.Ancho/2, rd, gs.Estilo.Cap)
+	for k := 0; k+1 < len(pts); k += 2 {
+		q[k], q[k+1] = gs.CTM.Aplicar(pts[k], pts[k+1])
+	}
+	it.formaPunto = nuevaFormaPunto(gs.CTM, gs.Estilo.Ancho, rd, gs.Estilo.Cap)
+	return it.pintarDiminuto(q[:len(pts)], &gs.Trazo, gs.AlfaT)
+}
+
+// formaPunto: el polígono de un trazo de longitud cero (ver puntoDeTrazo), en píxeles y con el centro en el
+// origen. Los puntos de una misma pluma la comparten: de cada uno solo se guarda dónde está.
+type formaPunto struct {
+	ctm    [4]float64
+	ancho  float64
+	remate int
+	p      []float64
+	area   float32
+	mx, my float64 // hasta dónde llega desde el centro
+}
+
+func nuevaFormaPunto(m Matriz, ancho, rd float64, remate int) *formaPunto {
+	f := &formaPunto{ctm: [4]float64{m[0], m[1], m[2], m[3]}, ancho: ancho, remate: remate}
+	u := puntoDeTrazo(nil, 0, 0, ancho/2, rd, remate)
+	for k := 0; k+1 < len(u); k += 2 {
+		x, y := u[k]*m[0]+u[k+1]*m[2], u[k]*m[1]+u[k+1]*m[3]
+		f.p = append(f.p, x, y)
+		f.mx, f.my = max(f.mx, math.Abs(x)), max(f.my, math.Abs(y))
+	}
+	f.area = float32(math.Abs(areaDoble(f.p)) / 2)
+	return f
+}
+
+// pintarPunto encola la forma f con el centro en (x, y). Falso si toca un borde o no se puede encolar.
+func (it *Interprete) pintarPunto(f *formaPunto, x, y float64) bool {
+	if f.mx > 1 || f.my > 1 || !(math.Abs(x) < 1<<30 && math.Abs(y) < 1<<30) {
+		return false
+	}
+	r := IRect{int(math.Floor(x - f.mx)), int(math.Floor(y - f.my)), int(math.Floor(x+f.mx)) + 1, int(math.Floor(y+f.my)) + 1}
+	lim := it.limite()
+	if r.X0 < lim.X0 || r.Y0 < lim.Y0 || r.X1 > lim.X1 || r.Y1 > lim.Y1 || !it.gs.Rec.libre(r) {
+		return false
+	}
+	if it.gs.AlfaT <= 0 {
+		return true
+	}
+	c := &it.gs.Trazo
+	return it.dest.encolarPunto(r, f, x, y, Solida{c.r, c.g, c.b}, it.gs.AlfaT)
+}
+
+func (it *Interprete) trazarAparte(lim, caja IRect) bool {
 	if sinTrazoAparte || len(it.tr.P) < 2*minTrazoAparte || it.recPend != 0 || it.gs.AlfaT <= 0 {
 		return false
 	}
-	col, ok := it.pinturaEncolable(&it.gs.Trazo)
+	col, ok := it.pinturaEncolable(&it.gs.Trazo, caja)
 	if !ok {
 		return false
 	}
@@ -1010,7 +1115,7 @@ func (it *Interprete) trazarAparte(lim IRect) bool {
 // conRecorte multiplica una cobertura por el recorte actual (la cobertura ya está dentro de su caja).
 func (it *Interprete) conRecorte(cov *Cobertura) *Cobertura {
 	rc := it.gs.Rec
-	if rc.esRect() || cov == nil {
+	if cov == nil || rc.libre(cov.R) {
 		return cov
 	}
 	return multiplicar(cov, rc.cobertura())
@@ -1049,6 +1154,10 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 	}
 	var f Fuente
 	if col.Patron != nil {
+		if it.mejorDirecto(col.Patron, cov.R) {
+			it.pintarPatronDirecto(cov, col.Patron, col, alfa)
+			return
+		}
 		f = it.fuentePatron(col.Patron, col)
 		if f == nil {
 			if col.Patron.Tipo == 1 {
@@ -1081,6 +1190,10 @@ func (it *Interprete) recortar(parImpar bool) {
 		it.gs.Rec = &Recorte{R: nr}
 		return
 	}
+	if it.recortarMarco(lim) {
+		return
+	}
+	it.sinMarco()
 	if tiempos {
 		t0 := time.Now()
 		ok := it.recortarTramos(parImpar)
@@ -1108,21 +1221,40 @@ func (it *Interprete) recortar(parImpar bool) {
 
 // rectanguloAlineado dice si el trazado es un rectángulo cuyos bordes caen en píxeles enteros.
 func (it *Interprete) rectanguloAlineado() (IRect, bool) {
+	r, ok := it.rectanguloRecto()
+	if !ok {
+		return IRect{}, false
+	}
+	// Bordes enteros (con tolerancia mínima).
+	ent := func(v float64) bool { return math.Abs(v-math.Round(v)) < 1e-6 }
+	if !ent(r.X0) || !ent(r.X1) || !ent(r.Y0) || !ent(r.Y1) {
+		return IRect{}, false
+	}
+	return IRect{int(math.Round(r.X0)), int(math.Round(r.Y0)), int(math.Round(r.X1)), int(math.Round(r.Y1))}, true
+}
+
+// rectanguloRecto dice si el trazado es un rectángulo paralelo a los ejes del dispositivo.
+func (it *Interprete) rectanguloRecto() (Rect, bool) {
 	t := &it.tr
 	if len(t.Ops) < 4 || len(t.Ops) > 6 {
-		return IRect{}, false
+		return Rect{}, false
 	}
-	ps := t.Aplanar(it.gs.CTM, tolAplanado)
-	if len(ps) != 1 {
-		return IRect{}, false
+	var p []float64
+	for _, q := range t.Aplanar(it.gs.CTM, tolAplanado) {
+		if len(q.P) < 6 {
+			continue // el punto suelto que queda tras cerrar
+		}
+		if p != nil {
+			return Rect{}, false
+		}
+		p = q.P
 	}
-	p := ps[0].P
 	n := len(p) / 2
 	if n > 4 && p[0] == p[2*n-2] && p[1] == p[2*n-1] {
 		n--
 	}
 	if n != 4 {
-		return IRect{}, false
+		return Rect{}, false
 	}
 	xs := map[float64]int{}
 	ys := map[float64]int{}
@@ -1131,7 +1263,7 @@ func (it *Interprete) rectanguloAlineado() (IRect, bool) {
 		ys[p[2*k+1]]++
 	}
 	if len(xs) != 2 || len(ys) != 2 {
-		return IRect{}, false
+		return Rect{}, false
 	}
 	var r Rect
 	first := true
@@ -1150,12 +1282,7 @@ func (it *Interprete) rectanguloAlineado() (IRect, bool) {
 		}
 		r.Y0, r.Y1 = min(r.Y0, y), max(r.Y1, y)
 	}
-	// Bordes enteros (con tolerancia mínima).
-	ent := func(v float64) bool { return math.Abs(v-math.Round(v)) < 1e-6 }
-	if !ent(r.X0) || !ent(r.X1) || !ent(r.Y0) || !ent(r.Y1) {
-		return IRect{}, false
-	}
-	return IRect{int(math.Round(r.X0)), int(math.Round(r.Y0)), int(math.Round(r.X1)), int(math.Round(r.Y1))}, true
+	return r, true
 }
 
 // estadoExterno aplica un diccionario /ExtGState.
@@ -1235,7 +1362,9 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 func opSinPintura(op []byte) bool {
 	switch string(op) {
 	case "m", "l", "c", "v", "y", "h", "re", "W", "W*", "n", "q", "Q", "cm", "w", "J", "j", "M", "d", "i", "ri",
-		"g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "SC", "scn", "SCN", "f", "F", "f*":
+		"g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "SC", "scn", "SCN", "f", "F", "f*",
+		"gs", "BMC", "BDC", "EMC", "MP", "DP", "BX", "EX",
+		"BT", "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts", "Td", "TD", "Tm", "T*":
 		return true
 	}
 	return false
@@ -1247,7 +1376,9 @@ var tRecorte time.Duration
 func (it *Interprete) pintarFondo() {
 	if l := it.fondo; l != nil {
 		it.fondo = nil
-		l.Llenar(1, 1, 1)
+		if !l.encolarLleno(Solida{1, 1, 1}) {
+			l.Llenar(1, 1, 1)
+		}
 	}
 }
 
@@ -1259,20 +1390,32 @@ func (it *Interprete) rellenoDeFondo() bool {
 	if it.dest != l || it.gs.AlfaR != 1 || it.limite() != l.R {
 		return false
 	}
-	col, ok := it.pinturaEncolable(&it.gs.Relleno)
+	col, ok := it.pinturaEncolable(&it.gs.Relleno, it.limite())
 	if !ok || !it.convexoContiene(l.R) {
 		return false
 	}
 	it.fondo = nil
-	l.Llenar(col.R, col.G, col.B)
+	if !l.encolarLleno(col) {
+		l.Llenar(col.R, col.G, col.B)
+	}
 	return true
+}
+
+// cajaLineas: los píxeles que puede tocar un relleno de l (con la columna de más de RasterizarModo).
+func cajaLineas(l *Lineas) IRect {
+	if l.Vacia() {
+		return IRect{}
+	}
+	r := l.Caja().Pixeles()
+	r.X1++
+	return r
 }
 
 // pinturaEncolable: color liso, modo normal, sin máscara y con recorte rectangular (o ninguno): se puede
 // pintar más tarde desde la cola del lienzo.
-func (it *Interprete) pinturaEncolable(col *Color) (Solida, bool) {
+func (it *Interprete) pinturaEncolable(col *Color, caja IRect) (Solida, bool) {
 	gs := &it.gs
-	if gs.Modo != FNormal || gs.Mascara != nil || !gs.Rec.esRect() || col.Patron != nil {
+	if gs.Modo != FNormal || gs.Mascara != nil || !gs.Rec.libre(caja) || col.Patron != nil {
 		return Solida{}, false
 	}
 	if _, ok := col.Esp.(esPatron); ok {

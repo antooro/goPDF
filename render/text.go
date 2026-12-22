@@ -54,7 +54,11 @@ type Tipo struct {
 	runas    [256]rune
 	cidGid   []uint16
 	identGid bool
-	dosBytes bool
+	cm       *cmap // Type0: de bytes a CID
+	// Escritura vertical: vector y avance por defecto, y los de cada CID (w1, vx, vy), en milésimas.
+	dw2   [2]float64
+	vert  map[int][3]float64
+	susti bool // no va incrustada: sf es una fuente parecida, y sus glifos se ajustan al ancho pedido
 	// Type3
 	procs      map[int]*pdf.Stream
 	matriz     Matriz
@@ -130,6 +134,8 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 	f := &Tipo{anchos: map[int]float64{}, glifos: map[int]*glifo{}, matriz: Matriz{0.001, 0, 0, 0.001, 0, 0}}
 	if fd == nil {
 		f.sf = fuenteGoPara("Helvetica")
+		f.susti = true
+		f.upem = float64(f.sf.UnitsPerEm())
 		f.prepararSimple(d, nil, "Helvetica")
 		return f
 	}
@@ -138,7 +144,8 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 	switch sub {
 	case "Type0":
 		f.tipo = 1
-		f.dosBytes = true
+		f.cm = leerCMap(d, fd["Encoding"], 0)
+		f.dw2 = [2]float64{880, -1000}
 		desc := d.Arr(fd["DescendantFonts"])
 		var cid pdf.Dict
 		if len(desc) > 0 {
@@ -150,6 +157,12 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 				f.anchoDef = dw
 			}
 			leerAnchosCID(d, d.Arr(cid["W"]), f.anchos)
+			if f.cm.vertical {
+				if v := d.Nums(cid["DW2"]); len(v) >= 2 {
+					f.dw2 = [2]float64{v[0], v[1]}
+				}
+				f.vert = leerVerticalesCID(d, d.Arr(cid["W2"]))
+			}
 			fdesc := d.Dic(cid["FontDescriptor"])
 			f.sf, f.prog = fuenteIncrustada(d, fdesc)
 			switch m := d.Resolver(cid["CIDToGIDMap"]).(type) {
@@ -194,6 +207,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 		f.sf, f.prog = fuenteIncrustada(d, fdesc)
 		if f.sf == nil && f.prog == nil {
 			f.sf = fuenteGoPara(base)
+			f.susti = true
 		}
 		f.prepararSimple(d, fd, base)
 	}
@@ -263,6 +277,72 @@ func leerAnchosCID(d *pdf.Doc, w pdf.Array, out map[int]float64) {
 		}
 		i += 3
 	}
+}
+
+// leerVerticalesCID lee /W2: avance vertical y vector de posición por CID (c [w1 vx vy ...] o c1 c2 w1 vx vy).
+func leerVerticalesCID(d *pdf.Doc, w pdf.Array) map[int][3]float64 {
+	out := map[int][3]float64{}
+	for i := 0; i+1 < len(w); {
+		c0, ok := pdf.Int(d.Resolver(w[i]))
+		if !ok {
+			break
+		}
+		if _, ok := d.Resolver(w[i+1]).(pdf.Array); ok {
+			v := d.Nums(w[i+1])
+			for k := 0; k+2 < len(v); k += 3 {
+				out[c0+k/3] = [3]float64{v[k], v[k+1], v[k+2]}
+			}
+			i += 2
+			continue
+		}
+		if i+4 >= len(w) {
+			break
+		}
+		c1, _ := pdf.Int(d.Resolver(w[i+1]))
+		v := d.Nums(w[i+2 : i+5])
+		for c := c0; c <= min(c1, c0+65535); c++ {
+			out[c] = [3]float64{v[0], v[1], v[2]}
+		}
+		i += 5
+	}
+	return out
+}
+
+// vertical da el avance y el vector de posición de un CID en escritura vertical, en milésimas.
+func (f *Tipo) vertical(cid int) (w1, vx, vy float64) {
+	if v, ok := f.vert[cid]; ok {
+		return v[0], v[1], v[2]
+	}
+	return f.dw2[1], f.ancho(cid) / 2, f.dw2[0]
+}
+
+// metricaEstandar elige las métricas de la fuente estándar que mejor va con el nombre base.
+func metricaEstandar(base string) *[256]uint16 {
+	b := strings.ToLower(base)
+	negrita := strings.Contains(b, "bold") || strings.Contains(b, "black") || strings.Contains(b, "heavy")
+	cursiva := strings.Contains(b, "italic") || strings.Contains(b, "oblique")
+	n := "Helvetica"
+	switch {
+	case strings.Contains(b, "courier") || strings.Contains(b, "mono"):
+		return nil // la Go Mono también mide 600
+	case strings.Contains(b, "symbol") || strings.Contains(b, "dingbats"):
+		return nil
+	case strings.Contains(b, "times"):
+		switch {
+		case negrita && cursiva:
+			n = "Times-BoldItalic"
+		case negrita:
+			n = "Times-Bold"
+		case cursiva:
+			n = "Times-Italic"
+		default:
+			n = "Times-Roman"
+		}
+	case negrita:
+		n = "Helvetica-Bold"
+	}
+	t := anchosEstandar[n]
+	return &t
 }
 
 func leerAnchosSimples(d *pdf.Doc, fd pdf.Dict, out map[int]float64) {
@@ -345,11 +425,23 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			}
 		}
 	}
-	// Anchos de las 14 estándar si no vienen: los de la fuente Go escalados.
+	// Anchos de las 14 estándar si no vienen: los de sus métricas; lo que no esté en ellas, los de la fuente Go.
 	if len(f.anchos) == 0 && f.sf != nil {
+		if f.susti {
+			if t := metricaEstandar(base); t != nil {
+				for code := 0; code < 256; code++ {
+					for c, u := range winAnsi {
+						if u != 0 && rune(u) == f.runas[code] && t[c] != 0 {
+							f.anchos[code] = float64(t[c])
+							break
+						}
+					}
+				}
+			}
+		}
 		upem := float64(f.sf.UnitsPerEm())
 		for code := 0; code < 256; code++ {
-			if f.gid[code] == 0 {
+			if _, ok := f.anchos[code]; ok || f.gid[code] == 0 {
 				continue
 			}
 			adv, err := f.sf.GlyphAdvance(&buf, f.gid[code], fixed.Int26_6(f.sf.UnitsPerEm())<<6, font.HintingNone)
@@ -470,25 +562,32 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			if err == nil {
 				s := 1 / (64 * f.upem)
 				t := g.tr
+				ex := s // escala horizontal
+				if f.susti {
+					adv, err := f.sf.GlyphAdvance(&buf, gid, ppem, font.HintingNone)
+					if w := f.ancho(code) / 1000; err == nil && adv > 0 && w > 0 {
+						ex *= recortar(w/(float64(adv)*s), 0.5, 2)
+					}
+				}
 				var cx, cy float64
 				for _, sg := range segs {
 					a := sg.Args
 					switch sg.Op {
 					case sfnt.SegmentOpMoveTo:
 						t.Cerrar()
-						cx, cy = float64(a[0].X)*s, -float64(a[0].Y)*s
+						cx, cy = float64(a[0].X)*ex, -float64(a[0].Y)*s
 						t.Mover(cx, cy)
 					case sfnt.SegmentOpLineTo:
-						cx, cy = float64(a[0].X)*s, -float64(a[0].Y)*s
+						cx, cy = float64(a[0].X)*ex, -float64(a[0].Y)*s
 						t.Linea(cx, cy)
 					case sfnt.SegmentOpQuadTo:
-						qx, qy := float64(a[0].X)*s, -float64(a[0].Y)*s
-						x, y := float64(a[1].X)*s, -float64(a[1].Y)*s
+						qx, qy := float64(a[0].X)*ex, -float64(a[0].Y)*s
+						x, y := float64(a[1].X)*ex, -float64(a[1].Y)*s
 						t.Curva(cx+2.0/3*(qx-cx), cy+2.0/3*(qy-cy), x+2.0/3*(qx-x), y+2.0/3*(qy-y), x, y)
 						cx, cy = x, y
 					case sfnt.SegmentOpCubeTo:
-						x, y := float64(a[2].X)*s, -float64(a[2].Y)*s
-						t.Curva(float64(a[0].X)*s, -float64(a[0].Y)*s, float64(a[1].X)*s, -float64(a[1].Y)*s, x, y)
+						x, y := float64(a[2].X)*ex, -float64(a[2].Y)*s
+						t.Curva(float64(a[0].X)*ex, -float64(a[0].Y)*s, float64(a[1].X)*ex, -float64(a[1].Y)*s, x, y)
 						cx, cy = x, y
 					}
 				}
@@ -634,6 +733,10 @@ func (it *Interprete) operadorTexto(op string, ops []operando) {
 					it.mostrar([]byte(v))
 				case int, float64:
 					f, _ := pdf.Num(v)
+					if ts.Fuente != nil && ts.Fuente.cm != nil && ts.Fuente.cm.vertical {
+						ta.tm = Matriz{1, 0, 0, 1, 0, -f / 1000 * ts.Tam}.Mul(ta.tm)
+						continue
+					}
 					tx := -f / 1000 * ts.Tam * ts.Tz
 					ta.tm = Matriz{1, 0, 0, 1, tx, 0}.Mul(ta.tm)
 				}
@@ -652,7 +755,7 @@ func (it *Interprete) mostrar(s []byte) {
 		ts.Fuente = f
 	}
 	tam := ts.Tam
-	if !f.dosBytes && f.tipo != 3 {
+	if f.cm == nil && f.tipo != 3 && ts.Tr < 4 {
 		// Cadena diminuta de una fuente simple: solo hace falta el avance y la tinta media, sin glifos.
 		trm := Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}.Mul(ta.tm).Mul(it.gs.CTM)
 		if math.Sqrt(math.Abs(trm.Det())) < 1.5 {
@@ -662,9 +765,15 @@ func (it *Interprete) mostrar(s []byte) {
 	}
 	// Códigos.
 	var codes []int
-	if f.dosBytes {
-		for i := 0; i+1 < len(s); i += 2 {
-			codes = append(codes, int(s[i])<<8|int(s[i+1]))
+	var espacios []bool // cuáles son el código 32 de un byte (el único al que se aplica Tw)
+	vertical := false
+	if f.cm != nil {
+		vertical = f.cm.vertical
+		for i := 0; i < len(s); {
+			cid, n := f.cm.siguiente(s[i:])
+			codes = append(codes, cid)
+			espacios = append(espacios, n == 1 && s[i] == 32)
+			i += max(n, 1)
 		}
 	} else {
 		for _, c := range s {
@@ -672,23 +781,27 @@ func (it *Interprete) mostrar(s []byte) {
 		}
 	}
 	modo := ts.Tr
-	invisible := modo == 3 || modo == 7
+	invisible := modo == 3
 	// Matriz de texto -> dispositivo para medir el tamaño.
 	trm := Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}.Mul(ta.tm).Mul(it.gs.CTM)
 	tamDisp := math.Sqrt(math.Abs(trm.Det()))
-	diminuto := tamDisp < 1.5 && f.tipo != 3
+	diminuto := tamDisp < 1.5 && f.tipo != 3 && modo < 4 && !vertical
 	var cajaIni Matriz
 	var avanceTotal float64
 	var tinta float64
 	if diminuto {
 		cajaIni = ta.tm
 	}
-	for _, code := range codes {
+	for k, code := range codes {
 		w0 := f.ancho(code) / 1000
 		if f.tipo == 3 {
 			// Anchos de Type 3 ya pasados a milésimas.
 		}
-		if !invisible && (!it.soloEstado || (modo >= 4 && !diminuto && f.tipo != 3)) {
+		var w1, vx, vy float64
+		if vertical {
+			w1, vx, vy = f.vertical(code)
+		}
+		if !invisible && (!it.soloEstado || (modo >= 4 && f.tipo != 3)) {
 			if diminuto {
 				g := f.glifoDe(code)
 				tinta += g.tinta * w0
@@ -698,14 +811,21 @@ func (it *Interprete) mostrar(s []byte) {
 				g := f.glifoDe(code)
 				if !g.tr.Vacio() {
 					m := Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}.Mul(ta.tm).Mul(it.gs.CTM)
+					if vertical {
+						m = Matriz{1, 0, 0, 1, -vx / 1000, -vy / 1000}.Mul(m)
+					}
 					it.pintarGlifo(g.tr, m, modo, ta)
 				}
 			}
 		}
 		// Avance.
 		esp := ts.Tc
-		if (!f.dosBytes && code == 32) || (f.dosBytes && code == 32) {
+		if espacios == nil && code == 32 || espacios != nil && espacios[k] {
 			esp += ts.Tw
+		}
+		if vertical {
+			ta.tm = Matriz{1, 0, 0, 1, 0, w1/1000*tam + esp}.Mul(ta.tm)
+			continue
 		}
 		tx := (w0*tam + esp) * ts.Tz
 		avanceTotal += tx
@@ -748,7 +868,7 @@ func (it *Interprete) mostrarDiminuto(f *Tipo, s []byte) {
 	ta := &it.txt
 	tam := ts.Tam
 	tab := f.tablaSimple()
-	invisible := ts.Tr == 3 || ts.Tr == 7
+	invisible := ts.Tr == 3
 	cajaIni := ta.tm
 	var avanceTotal, tinta float64
 	for _, c := range s {
@@ -801,6 +921,13 @@ func (f *Tipo) tablaSimple() *[256][2]float64 {
 	return f.tabla.Load()
 }
 
+// tolGlifo: tolerancia de aplanado para un glifo que m lleva a píxeles. En letra pequeña la de siempre es más
+// gruesa que los propios trazos y se los come (un arco fino queda en dos cuerdas que se pisan): una centésima
+// del cuerpo.
+func tolGlifo(m Matriz) float64 {
+	return recortar(m.EscalaMax()*0.01, 0.01, tolAplanado)
+}
+
 func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActivo) {
 	lim := it.limite()
 	if lim.Vacio() {
@@ -813,8 +940,11 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	trazo := (modo == 1 || modo == 2 || modo == 5 || modo == 6) && !it.soloEstado
 	if relleno {
 		l := NuevasLineas()
-		LineasRelleno(tr.AplanarAparte(m, tolAplanado), l)
-		if cov := Rasterizar(l, lim, false); cov != nil {
+		LineasRelleno(tr.AplanarAparte(m, tolGlifo(m)), l)
+		// Como los rellenos: con pintura lisa el glifo va a la cola y no obliga a pintar lo encolado.
+		if col, ok := it.pinturaEncolable(&it.gs.Relleno, cajaLineas(l)); ok && it.dest.encolarLineas(l, lim, modoNoNulo, col, it.gs.AlfaR) {
+			// encolado
+		} else if cov := Rasterizar(l, lim, false); cov != nil {
 			cov = it.conRecorte(cov)
 			it.pintar(cov, &it.gs.Relleno, it.gs.AlfaR)
 		}

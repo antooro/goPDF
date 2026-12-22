@@ -125,6 +125,7 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	if !sinFondoAplazado {
 		it.fondo = l
 	}
+	it.colaParaQuienLlama = true
 	t1 := time.Now()
 	if flujo != nil {
 		it.EjecutarFlujo(flujo)
@@ -136,16 +137,13 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 		fmt.Fprintf(os.Stderr, "componer: %d veces, %.1f Mpx; lienzos: %d veces, %.1f Mpx\n", cuentaComponer.Load(), float64(pixComponer.Load())/1e6, cuentaLienzo.Load(), float64(pixLienzo.Load())/1e6)
 		fmt.Fprintf(os.Stderr, "píxeles nuevos: %d lienzos, %.1f MB\n", fallosPool.Load(), float64(bytesPool.Load())/1e6)
 	}
-	it.pintarFondo() // página sin nada pintado
-	l.vaciarCola()
+	it.pintarFondo() // página sin nada pintado: se encola y se pinta al convertir
 	t2 := time.Now()
 	if tiempos {
 		defer func() { fmt.Fprintln(os.Stderr, "convertir:", time.Since(t2)) }()
 	}
 	out := make([]byte, 3*wpx*hpx)
-	paralelo(0, hpx, wpx*hpx, func(ya, yb int) {
-		convertirRGB(l.P[4*ya*wpx:4*yb*wpx], out[3*ya*wpx:3*yb*wpx])
-	})
+	l.vaciarYConvertir(out)
 	// Los píxeles vuelven al almacén: la página siguiente (pasar páginas) los reutiliza ya tocados, sin un
 	// fallo de página cada 16 KB.
 	l.Liberar()

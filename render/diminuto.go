@@ -37,7 +37,7 @@ func (it *Interprete) rellenoDiminuto() bool {
 // máscara, con un recorte rectangular).
 func (it *Interprete) diminutoPintable(col *Color) bool {
 	gs := &it.gs
-	if gs.Modo != FNormal || gs.Mascara != nil || col.Patron != nil || !gs.Rec.esRect() {
+	if it.dest.ko || gs.Modo != FNormal || gs.Mascara != nil || col.Patron != nil || !gs.Rec.esRect() && gs.Rec.marco == nil {
 		return false
 	}
 	_, esPat := col.Esp.(esPatron)
@@ -64,6 +64,9 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	x1, y1 := int(math.Ceil(bx1)), int(math.Ceil(by1))
 	x1, y1 = max(x1, x0+1), max(y1, y0+1)
 	lim := it.limite()
+	if !it.gs.Rec.libre(IRect{x0, y0, x1, y1}) {
+		return it.diminutoEnBorde(IRect{x0, y0, x1, y1}, p, Solida{col.r, col.g, col.b}, alfa)
+	}
 	if x0 < lim.X0 || y0 < lim.Y0 || x1 > lim.X1 || y1 > lim.Y1 {
 		return false
 	}
@@ -77,10 +80,9 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	var cel [ladoDiminuto * ladoDiminuto]float32
 	var ta, tb [96]float64
 	w := x1 - x0
-	dentro := celdaUnica(IRect{x0, y0, x1, y1})
 	for cy := y0; cy < y1; cy++ {
 		for cx := x0; cx < x1; cx++ {
-			v, ok := areaEnCelda(p, dentro, float64(cx), float64(cy), ta[:], tb[:])
+			v, ok := areaEnCelda(p, IRect{x0, y0, x1, y1}, cx, cy, ta[:], tb[:])
 			if !ok {
 				return false
 			}
@@ -120,36 +122,68 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	return true
 }
 
-// areaEnCelda: área (sin signo) de la parte del polígono p dentro del cuadrado [cx, cx+1] x [cy, cy+1].
-// a y b son memoria de trabajo. ok=false si el polígono recortado no cabe en ella. dentro: p está entero
-// en el cuadrado (ver celdaUnica).
-func areaEnCelda(p []float64, dentro bool, cx, cy float64, a, b []float64) (float32, bool) {
-	if dentro && len(p) <= len(a) {
-		// Ya está dentro: los recortes lo dejarían igual (mismos vértices, en el mismo orden).
-		return float32(math.Abs(areaDoble(p)) / 2), true
+// diminutoEnBorde pinta el polígono p, que ocupa los píxeles r, cuando toca el borde de un marco (ver
+// marco.go): su cobertura por la del recorte.
+func (it *Interprete) diminutoEnBorde(r IRect, p []float64, col Solida, alfa float32) bool {
+	lim := it.limite().Interseca(r)
+	if lim.Vacio() || alfa <= 0 {
+		return true
 	}
-	n := copy(a, p) / 2
-	if n = recortarPlano(a[:2*n], b, 0, cx, true); n < 0 {
-		return 0, false
+	rc := it.gs.Rec.cobertura()
+	var cel [ladoDiminuto * ladoDiminuto]float32
+	var ta, tb [96]float64
+	if lim.W()*lim.H() > len(cel) {
+		return false
 	}
-	if n = recortarPlano(b[:2*n], a, 0, cx+1, false); n < 0 {
-		return 0, false
+	k := 0
+	for y := lim.Y0; y < lim.Y1; y++ {
+		for x := lim.X0; x < lim.X1; x++ {
+			v, ok := areaEnCelda(p, r, x, y, ta[:], tb[:])
+			if !ok {
+				return false
+			}
+			cel[k] = min(v, 1) * rc.A[(y-rc.R.Y0)*rc.R.W()+(x-rc.R.X0)]
+			k++
+		}
 	}
-	if n = recortarPlano(a[:2*n], b, 1, cy, true); n < 0 {
-		return 0, false
-	}
-	if n = recortarPlano(b[:2*n], a, 1, cy+1, false); n < 0 {
-		return 0, false
-	}
-	return float32(math.Abs(areaDoble(a[:2*n])) / 2), true
+	return it.dest.encolarCeldas(lim, cel[:k], col, alfa)
 }
 
-// celdaUnica: el polígono de pintarDiminuto, con su rectángulo de píxeles r (suelo y techo de la caja de
-// sus vértices, al menos un píxel), está entero en una celda (todos sus vértices en [cx, cx+1] x [cy, cy+1],
-// con las comparaciones de recortarPlano) si y solo si r mide 1 x 1, y entonces es la de r. Si r es más
-// ancho, la caja pasa de suelo(x0)+1 y ninguna celda de r la contiene (igual en vertical). Así no hay que
-// mirar los vértices en cada celda.
-func celdaUnica(r IRect) bool { return r.W() == 1 && r.H() == 1 }
+// areaEnCelda: área (sin signo) de la parte del polígono p dentro del cuadrado [cx, cx+1] x [cy, cy+1], uno de los
+// píxeles de r. r contiene a p: los lados del cuadrado que coinciden con los de r no cortan nada (recortar por
+// ellos dejaría los mismos vértices, en el mismo orden) y se saltan. a y b son memoria de trabajo. ok=false si
+// el polígono recortado no cabe en ella.
+func areaEnCelda(p []float64, r IRect, cx, cy int, a, b []float64) (float32, bool) {
+	if len(p) > len(a) {
+		return 0, false
+	}
+	n := 0
+	if cx > r.X0 {
+		if n = recortarPlano(p, b, 0, float64(cx), true); n < 0 {
+			return 0, false
+		}
+		p, a, b = b[:2*n], b, a
+	}
+	if cx+1 < r.X1 {
+		if n = recortarPlano(p, b, 0, float64(cx+1), false); n < 0 {
+			return 0, false
+		}
+		p, a, b = b[:2*n], b, a
+	}
+	if cy > r.Y0 {
+		if n = recortarPlano(p, b, 1, float64(cy), true); n < 0 {
+			return 0, false
+		}
+		p, a, b = b[:2*n], b, a
+	}
+	if cy+1 < r.Y1 {
+		if n = recortarPlano(p, b, 1, float64(cy+1), false); n < 0 {
+			return 0, false
+		}
+		p = b[:2*n]
+	}
+	return float32(math.Abs(areaDoble(p)) / 2), true
+}
 
 // areaDoble: el doble del área con signo del polígono cerrado a.
 func areaDoble(a []float64) float64 {

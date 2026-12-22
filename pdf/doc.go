@@ -36,6 +36,7 @@ type Doc struct {
 	cache   map[int]any
 	stms    map[int]*objStm
 	mapeo   bool
+	cif     *cifrado // nil si no está cifrado
 	paginas *arbol
 	// Tras PrecargarObjStms: object streams por número de objeto.
 	precarga sync.Once
@@ -69,6 +70,16 @@ func Abrir(ruta string) (*Doc, error) {
 				err = err2
 			}
 			return nil, fmt.Errorf("xref: %v", err)
+		}
+	}
+	if d.Trailer["Encrypt"] != nil {
+		if err := d.prepararCifrado(); err != nil {
+			return nil, err
+		}
+		if d.cif != nil {
+			// Lo leído hasta ahora no se había descifrado.
+			d.cache = map[int]any{}
+			d.stms = map[int]*objStm{}
 		}
 	}
 	return d, nil
@@ -182,7 +193,7 @@ func (d *Doc) xrefClasica(i int) (Dict, error) {
 		c, j2, ok2 := LeerNumero(b, SaltarBlancos(b, j))
 		primero, okA := a.(int)
 		cuenta, okC := c.(int)
-		if !ok2 || !okA || !okC || cuenta < 0 {
+		if !ok2 || !okA || !okC || cuenta < 0 || primero < 0 || primero > 1<<31-cuenta {
 			return nil, errors.New("subsección xref inválida")
 		}
 		i = j2
@@ -435,7 +446,7 @@ func (d *Doc) leerObj(n int) any {
 		if !ok {
 			return nil
 		}
-		_, j, ok = LeerNumero(b, SaltarBlancos(b, j))
+		gen, j, ok := LeerNumero(b, SaltarBlancos(b, j))
 		if !ok {
 			return nil
 		}
@@ -450,6 +461,10 @@ func (d *Doc) leerObj(n int) any {
 		}
 		if s, ok := o.(*Stream); ok {
 			s.Ref = Ref{n, 0}
+		}
+		if d.cif != nil && n != d.cif.num {
+			g, _ := Int(gen)
+			o = d.cif.objeto(o, n, g)
 		}
 		return o
 	case 4:
@@ -591,25 +606,76 @@ func (d *Doc) precargar() {
 			dir[n] = st
 		}
 	}
-	for n, e := range d.xref {
-		ok := e.tipo == 2 && int(e.off) < len(dir)
-		var st *objStm
-		k := int(e.idx)
-		if ok {
-			st = dir[e.off]
-			ok = st != nil && k >= 0 && k < len(st.offs) && int(st.nums[k]) == n
-		}
-		if !ok {
-			// Un nodo indexado desde un stream que la tabla no reconoce como suyo (una revisión posterior
-			// lo cambió, por ejemplo) no vale: así el recorrido no tiene que mirar la tabla en cada salto.
-			if n < len(nodos) && nodos[n].fl != 0 {
-				nodos[n] = nodoIdx{}
+	// Cada entrada es independiente: la tabla (millones de entradas) se reparte entre los hilos.
+	nh := runtime.NumCPU()
+	for h := 0; h < nh; h++ {
+		wg.Add(1)
+		go func(a, b int) {
+			defer wg.Done()
+			for n := a; n < b; n++ {
+				e := d.xref[n]
+				ok := e.tipo == 2 && int(e.off) < len(dir)
+				var st *objStm
+				k := int(e.idx)
+				if ok {
+					st = dir[e.off]
+					ok = st != nil && k >= 0 && k < len(st.offs) && int(st.nums[k]) == n
+				}
+				if !ok {
+					// Un nodo indexado desde un stream que la tabla no reconoce como suyo (una revisión
+					// posterior lo cambió, por ejemplo) no vale: así el recorrido no tiene que mirar la tabla
+					// en cada salto.
+					if n < len(nodos) && nodos[n].fl != 0 {
+						nodos[n] = nodoIdx{}
+					}
+					continue
+				}
+				d.xref[n] = entrada{off: e.off, idx: st.offs[k], tipo: 4}
 			}
-			continue
-		}
-		d.xref[n] = entrada{off: e.off, idx: st.offs[k], tipo: 4}
+		}(len(d.xref)*h/nh, len(d.xref)*(h+1)/nh)
 	}
+	wg.Wait()
 	d.stmDir = dir
+}
+
+// longitud resuelve el /Length de un stream. Si es una referencia, el objeto se lee sin resolver a su vez
+// el /Length de lo que encuentre: un /Length que apunta a su propio stream (o a otro que apunta al primero)
+// no lleva a una recursión sin fin.
+func (d *Doc) longitud(o any) any {
+	r, ok := o.(Ref)
+	if !ok {
+		return o
+	}
+	n := r.N
+	if n <= 0 || n >= len(d.xref) {
+		return nil
+	}
+	d.mu.Lock()
+	v, ok := d.cache[n]
+	d.mu.Unlock()
+	if ok {
+		return v
+	}
+	var b []byte
+	i := 0
+	switch e := d.xref[n]; e.tipo {
+	case 1:
+		bb, j, ok := d.bytesObj(n)
+		if !ok {
+			return nil
+		}
+		b, i = bb, j
+	case 4:
+		b, i = d.stmDir[e.off].datos, int(e.idx)
+	default:
+		return d.Resolver(o)
+	}
+	p := &parser{b: b, i: i}
+	v, err := p.objeto(0)
+	if err != nil {
+		return nil
+	}
+	return v
 }
 
 // Resolver sigue las referencias indirectas.

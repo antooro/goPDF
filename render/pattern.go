@@ -73,16 +73,21 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color) Fuente {
 	}
 	if p.Tipo == 2 {
 		sh := p.Sh
+		var f Fuente
 		switch sh.Tipo {
 		case 1, 2, 3:
-			return it.fuenteSombreado(sh, D)
+			f = it.fuenteSombreado(sh, D)
 		default:
-			l := it.mallaEnLienzo(sh, D, it.limite())
-			if l == nil {
-				return nil
+			if l := it.mallaEnLienzo(sh, D, it.limite()); l != nil {
+				f = &fuenteLienzo{l: l}
 			}
-			return &fuenteLienzo{l: l}
 		}
+		if n := sh.Esp.N(); n > 0 && len(sh.Fondo) >= n {
+			// /Background: el color de lo que el sombreado no cubre (solo cuando se usa como patrón).
+			r, g, b := sh.Esp.RGB(sh.Fondo[:n])
+			return &fuenteConFondo{f: f, r: r, g: g, b: b}
+		}
+		return f
 	}
 	d := it.doc
 	caja := d.Nums(p.Dict["BBox"])
@@ -120,6 +125,31 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color) Fuente {
 	return f
 }
 
+// fuenteConFondo pone un color opaco detrás de otra fuente (que puede ser nil).
+type fuenteConFondo struct {
+	f       Fuente
+	r, g, b float32
+}
+
+func (f *fuenteConFondo) Fila(y, x0, x1 int, out []float32) {
+	if f.f != nil {
+		f.f.Fila(y, x0, x1, out)
+	}
+	for i := 0; i+3 < len(out); i += 4 {
+		o := out[i : i+4 : i+4]
+		var a float32
+		if f.f != nil {
+			a = o[3]
+		}
+		if a <= 0 {
+			o[0], o[1], o[2] = f.r, f.g, f.b
+		} else if a < 1 {
+			o[0], o[1], o[2] = o[0]*a+f.r*(1-a), o[1]*a+f.g*(1-a), o[2]*a+f.b*(1-a)
+		}
+		o[3] = 1
+	}
+}
+
 type fuenteVacia struct{}
 
 func (fuenteVacia) Fila(y, x0, x1 int, out []float32) {
@@ -153,12 +183,7 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 	if it.prof >= profMax {
 		return nil
 	}
-	// Resolución: el doble de la del dispositivo (se muestrea con filtro), con un mínimo para promediar bien
-	// las celdas diminutas.
-	f := 2.0
-	if sx*sy*4 > 1<<21 {
-		f = 1
-	}
+	f := escalaTesela(D, sx, sy)
 	w := int(math.Ceil(sx * f))
 	h := int(math.Ceil(sy * f))
 	const minimo = 8
@@ -212,6 +237,64 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 	it.c.teselas[k] = t
 	it.c.mu.Unlock()
 	return t
+}
+
+// mejorDirecto: las celdas del patrón son grandes, no caen sobre los píxeles (la tesela habría que remuestrearla, y
+// con tantos píxeles no cabe dibujarla con más detalle) y la zona r a pintar no es mucho menor que una. Entonces se
+// dibujan en su sitio, como las enormes: salen nítidas y son pocas.
+func (it *Interprete) mejorDirecto(p *Patron, r IRect) bool {
+	if p.Tipo != 1 || it.directas == nil {
+		return false
+	}
+	D := p.M.Mul(p.Base)
+	xs, _ := it.doc.Num(p.Dict["XStep"])
+	ys, _ := it.doc.Num(p.Dict["YStep"])
+	sx, sy := math.Hypot(D[0], D[1])*math.Abs(xs), math.Hypot(D[2], D[3])*math.Abs(ys)
+	if !(sx*sy > texelesTesela/16) || rejillaEntera(D, sx, sy) {
+		return false
+	}
+	// r y el cupo dependen de lo que pinta la página entera, no de una banda.
+	it.salirDeBandas()
+	celdas := float64(r.W()) * float64(r.H()) / (sx * sy)
+	if celdas < 0.25 || it.directas[p.St]+celdas+1 > maxDirectas {
+		return false
+	}
+	it.directas[p.St] += celdas + 1
+	return true
+}
+
+// maxDirectas: celdas de un patrón que se dibujan en su sitio por página. Pasado el cupo se usa la tesela, que se
+// dibuja una vez: así un patrón pintado mil veces, o patrones dentro de patrones, no multiplican el trabajo.
+const maxDirectas = 24
+
+// texelesTesela: lo que ocupa como mucho una tesela dibujada con más de dos texeles por píxel.
+const texelesTesela = 1 << 19
+
+// rejillaEntera: la celda no está girada y mide un número entero de píxeles.
+func rejillaEntera(D Matriz, sx, sy float64) bool {
+	entero := func(v float64) bool { return math.Abs(v-math.Round(v)) < 1e-6*v }
+	return D[1] == 0 && D[2] == 0 && entero(sx) && entero(sy)
+}
+
+// escalaTesela: texeles por píxel con que se dibuja una celda de sx x sy píxeles. Si la rejilla cae justo sobre los
+// píxeles bastan dos (cada píxel es la media exacta de un bloque de 2x2, ver alinear). Si no, la tesela se
+// remuestrea al pintar y con dos queda borrosa: hasta ocho, mientras no pase de texelesTesela.
+func escalaTesela(D Matriz, sx, sy float64) float64 {
+	if rejillaEntera(D, sx, sy) {
+		if sx*sy*4 > 1<<21 {
+			return 1
+		}
+		return 2
+	}
+	for _, f := range []float64{8, 4} {
+		if sx*sy*f*f <= texelesTesela {
+			return f
+		}
+	}
+	if sx*sy*4 > 1<<21 {
+		return 1
+	}
+	return 2
 }
 
 type fuenteTesela struct {
@@ -343,8 +426,14 @@ func (f *fuenteTesela) Fila(y, x0, x1 int, out []float32) {
 	// largo de la fila.
 	m := f.inv
 	dfu, dfv := m[0]/f.xs, m[1]/f.ys
-	var fu0, fv0 [4]float64
-	for k, of := range subMuestras {
+	// Con más de dos texeles por píxel hacen falta más muestras para promediarlos todos.
+	sub := subMuestras[:]
+	if math.Hypot(m[0]/f.xs*W, m[1]/f.ys*H) > 2.5 || math.Hypot(m[2]/f.xs*W, m[3]/f.ys*H) > 2.5 {
+		sub = subMuestras16[:]
+	}
+	nSub := float32(len(sub))
+	var fu0, fv0 [16]float64
+	for k, of := range sub {
 		u, v := m.Aplicar(float64(x0)+of[0], float64(y)+of[1])
 		fu0[k] = (u - f.bx0) / f.xs
 		fv0[k] = (v - f.by0) / f.ys
@@ -352,7 +441,7 @@ func (f *fuenteTesela) Fila(y, x0, x1 int, out []float32) {
 	for x := x0; x < x1; x++ {
 		var acc [4]float32
 		dx := float64(x - x0)
-		for k := 0; k < 4; k++ {
+		for k := range sub {
 			fu := fu0[k] + dx*dfu
 			fv := fv0[k] + dx*dfv
 			tu := (fu-math.Floor(fu))*W - 0.5
@@ -388,7 +477,7 @@ func (f *fuenteTesela) Fila(y, x0, x1 int, out []float32) {
 			acc[3] += p00[3]*w00 + p10[3]*w10 + p01[3]*w01 + p11[3]*w11
 		}
 		o := out[4*(x-x0) : 4*(x-x0)+4 : 4*(x-x0)+4]
-		a := acc[3] / 4
+		a := acc[3] / nSub
 		if a <= 1e-6 {
 			o[3] = 0
 			continue
@@ -398,6 +487,14 @@ func (f *fuenteTesela) Fila(y, x0, x1 int, out []float32) {
 }
 
 var subMuestras = [4][2]float64{{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}}
+
+// subMuestras16: rejilla de 4x4.
+var subMuestras16 = func() (s [16][2]float64) {
+	for k := range s {
+		s[k] = [2]float64{(float64(k%4) + 0.5) / 4, (float64(k/4) + 0.5) / 4}
+	}
+	return
+}()
 
 // fuenteLienzo lee los colores de un lienzo ya dibujado (premultiplicado).
 type fuenteLienzo struct{ l *Lienzo }

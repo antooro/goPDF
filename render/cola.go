@@ -23,10 +23,15 @@ type elemCola struct {
 	s0, s1 int32 // segmentos en cola.segs, o cobertura en cola.cel si celdas
 	celdas bool
 	poli   bool // s0, s1: vértices de un polígono diminuto en cola.segs (cobertura exacta por celda)
-	fut    *futuroTrazo
-	modo   uint8
-	col    Solida
-	alfa   float32
+	lleno  bool // r entero de col, opaco (el fondo de la página, ver encolarLleno)
+	// grupo: índice en la cola del primer elemento de una serie de trazos de tinta parcial (guiones más
+	// finos que un píxel) del mismo color, seguidos; -1 si no es de una. Ver componerGrupo.
+	grupo int32
+	fut   *futuroTrazo
+	punto *formaPunto // s0: su centro en cola.segs (ver pintarPunto)
+	modo  uint8
+	col   Solida
+	alfa  float32
 }
 
 type colaFranjas struct {
@@ -38,6 +43,7 @@ type colaFranjas struct {
 	futuros int
 	// Índice por franjas (ver indexarFranjas): los elementos de la franja f son idx[ini[f]:ini[f+1]].
 	ini, idx []int32
+	aMedida  bool // copia ajustada (ver compacta)
 }
 
 var sinCola = os.Getenv("GOPDF_SINCOLA") != ""
@@ -86,7 +92,27 @@ func apuntarTipico(a *atomic.Int64, n int) {
 	}
 }
 
+// compacta copia una cola casi vacía a otra de su medida, para que quien graba siga con el búfer grande en vez de
+// dejarlo ocupado hasta que se pinte. nil si la cola aprovecha bien el suyo o es pequeña.
+func (q *colaFranjas) compacta() *colaFranjas {
+	usado := 8*len(q.segs) + 4*len(q.cel) + int(unsafe.Sizeof(elemCola{}))*len(q.elems)
+	if b := q.bytes(); b < 1<<20 || usado > b/4 {
+		return nil
+	}
+	return &colaFranjas{
+		segs:    append(make([]float64, 0, len(q.segs)), q.segs...),
+		cel:     append(make([]float32, 0, len(q.cel)), q.cel...),
+		elems:   append(make([]elemCola, 0, len(q.elems)), q.elems...),
+		coste:   q.coste,
+		futuros: q.futuros,
+		aMedida: true,
+	}
+}
+
 func devolverCola(q *colaFranjas) {
+	if q.aMedida {
+		return // pequeña: quien la tomara tendría que hacerla crecer
+	}
 	colasLibres.mu.Lock()
 	if b := q.bytes(); colasLibres.bytes+b <= maxBytesColasLibres {
 		colasLibres.l = append(colasLibres.l, q)
@@ -113,7 +139,13 @@ func (c *Lienzo) cola() *colaFranjas {
 // encolarLineas guarda un relleno de las líneas l dentro de lim. Falso si no se puede encolar (y entonces la
 // cola ya está vacía, para que quien llama pinte directamente).
 func (c *Lienzo) encolarLineas(l *Lineas, lim IRect, modo int, col Solida, alfa float32) bool {
-	if sinCola || len(l.Trozos) > 0 || len(l.S)/4 > maxSegsCola || alfa <= 0 {
+	return c.encolarLineasT(l, lim, modo, col, alfa, false)
+}
+
+// encolarLineasT es encolarLineas; con tinta, el elemento es un trazo de tinta parcial y se agrupa con el
+// anterior si también lo es y del mismo color (ver componerGrupo).
+func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa float32, tinta bool) bool {
+	if sinCola || c.ko || len(l.Trozos) > 0 || len(l.S)/4 > maxSegsCola || alfa <= 0 {
 		c.vaciarCola()
 		return false
 	}
@@ -129,10 +161,38 @@ func (c *Lienzo) encolarLineas(l *Lineas, lim IRect, modo int, col Solida, alfa 
 	q := c.cola()
 	s0 := len(q.segs)
 	q.segs = append(q.segs, l.S...)
-	q.elems = append(q.elems, elemCola{r: r, s0: int32(s0), s1: int32(len(q.segs)), modo: uint8(modo), col: col, alfa: alfa})
+	grupo := int32(-1)
+	if tinta && !sinGrupos {
+		grupo = int32(len(q.elems))
+		if n := len(q.elems); n > 0 {
+			if p := &q.elems[n-1]; p.grupo >= 0 && p.col == col && p.modo == uint8(modo) {
+				grupo = p.grupo
+			}
+		}
+	}
+	q.elems = append(q.elems, elemCola{r: r, s0: int32(s0), s1: int32(len(q.segs)), modo: uint8(modo), col: col, alfa: alfa, grupo: grupo})
 	// Cada franja que toca recorre todos sus segmentos; y luego hay que componer su área.
 	q.coste += len(l.S)/4*(1+r.H()/16) + r.W()*r.H()
-	if q.coste > maxCosteCola || len(q.segs) > 1<<24 {
+	// Un grupo no se corta por coste (cortado, sus trozos se componen por separado y vuelven las costuras):
+	// se vacía cuando llega algo que no es del grupo.
+	if q.coste > maxCosteCola && grupo < 0 || len(q.segs) > 1<<24 {
+		c.vaciarColaAsinc()
+	}
+	return true
+}
+
+// encolarLleno guarda un relleno opaco de todo el lienzo con col (el fondo de la página): así se pinta cada
+// franja justo antes de lo que va encima, en la misma pasada y con la franja aún en la caché, en vez de en
+// una pasada propia por todo el lienzo. Falso si no se puede encolar (y la cola queda vacía).
+func (c *Lienzo) encolarLleno(col Solida) bool {
+	if sinCola || c.ko || c.grab != nil || c.serie || c.R.Vacio() {
+		c.vaciarCola()
+		return false
+	}
+	q := c.cola()
+	q.elems = append(q.elems, elemCola{r: c.R, lleno: true, col: col, alfa: 1, grupo: -1})
+	q.coste += c.R.W() * c.R.H()
+	if q.coste > maxCosteCola {
 		c.vaciarColaAsinc()
 	}
 	return true
@@ -140,13 +200,13 @@ func (c *Lienzo) encolarLineas(l *Lineas, lim IRect, modo int, col Solida, alfa 
 
 // encolarCeldas guarda una cobertura ya calculada (w x h celdas desde r.X0, r.Y0).
 func (c *Lienzo) encolarCeldas(r IRect, cel []float32, col Solida, alfa float32) bool {
-	if sinCola {
+	if sinCola || c.ko {
 		return false
 	}
 	q := c.cola()
 	s0 := len(q.cel)
 	q.cel = append(q.cel, cel...)
-	q.elems = append(q.elems, elemCola{r: r, s0: int32(s0), s1: int32(len(q.cel)), celdas: true, col: col, alfa: alfa})
+	q.elems = append(q.elems, elemCola{r: r, s0: int32(s0), s1: int32(len(q.cel)), celdas: true, col: col, alfa: alfa, grupo: -1})
 	q.coste += 8 + len(cel)
 	if q.coste > maxCosteCola || len(q.cel) > 1<<24 {
 		c.vaciarColaAsinc()
@@ -157,13 +217,29 @@ func (c *Lienzo) encolarCeldas(r IRect, cel []float32, col Solida, alfa float32)
 // encolarPoligono guarda un polígono diminuto (como mucho 16 vértices, en píxeles del dispositivo) que
 // cubre los píxeles r; al vaciar la cola, cada franja calcula su cobertura exacta con areaEnCelda.
 func (c *Lienzo) encolarPoligono(r IRect, p []float64, col Solida, alfa float32) bool {
-	if sinCola || len(p) > 32 || r.W() > 4 || r.H() > 4 {
+	if sinCola || c.ko || len(p) > 32 || r.W() > 4 || r.H() > 4 {
 		return false
 	}
 	q := c.cola()
 	s0 := len(q.segs)
 	q.segs = append(q.segs, p...)
-	q.elems = append(q.elems, elemCola{r: r, s0: int32(s0), s1: int32(len(q.segs)), poli: true, col: col, alfa: alfa})
+	q.elems = append(q.elems, elemCola{r: r, s0: int32(s0), s1: int32(len(q.segs)), poli: true, col: col, alfa: alfa, grupo: -1})
+	q.coste += 8 + 16*r.W()*r.H()
+	if q.coste > maxCosteCola || len(q.segs) > 1<<24 {
+		c.vaciarColaAsinc()
+	}
+	return true
+}
+
+// encolarPunto guarda la forma f con el centro en (x, y), que cae en los píxeles r.
+func (c *Lienzo) encolarPunto(r IRect, f *formaPunto, x, y float64, col Solida, alfa float32) bool {
+	if sinCola || c.ko {
+		return false
+	}
+	q := c.cola()
+	s0 := len(q.segs)
+	q.segs = append(q.segs, x, y)
+	q.elems = append(q.elems, elemCola{r: r, s0: int32(s0), s1: int32(s0 + 2), punto: f, col: col, alfa: alfa, grupo: -1})
 	q.coste += 8 + 16*r.W()*r.H()
 	if q.coste > maxCosteCola || len(q.segs) > 1<<24 {
 		c.vaciarColaAsinc()
@@ -180,7 +256,7 @@ type futuroTrazo struct {
 
 // encolarFuturo guarda un trazo que pinta fut.cov (cuando esté) con col y alfa·fut.tinta dentro de lim.
 func (c *Lienzo) encolarFuturo(fut *futuroTrazo, lim IRect, col Solida, alfa float32) bool {
-	if sinCola {
+	if sinCola || c.ko {
 		return false
 	}
 	r := lim.Interseca(c.R)
@@ -188,7 +264,7 @@ func (c *Lienzo) encolarFuturo(fut *futuroTrazo, lim IRect, col Solida, alfa flo
 		return false
 	}
 	q := c.cola()
-	q.elems = append(q.elems, elemCola{r: r, fut: fut, col: col, alfa: alfa})
+	q.elems = append(q.elems, elemCola{r: r, fut: fut, col: col, alfa: alfa, grupo: -1})
 	q.coste += r.W() * r.H()
 	q.futuros++
 	if q.futuros > 64 {
@@ -205,7 +281,78 @@ type trabajoFranja struct {
 	// Memoria de trabajo de areaEnCelda: cada recorte por un lado de la celda como mucho duplica los
 	// vértices: 16 → 256, caben. Aquí y no en la pila: no hace falta ponerla a cero en cada elemento.
 	ta, tb [512]float64
+	tramos []int32 // ver tramosFranja
+	// Grupo de trazos de tinta parcial (ver componerGrupo), en las filas de la franja y el ancho del lienzo:
+	// suma de coberturas con tinta, suma de coberturas, y 1 - producto de (1 - cobertura con tinta).
+	gS, gC, gU []float32
+	gR         []int32 // columnas tocadas por fila (relativas a c.R.X0)
+	gY0, gY1   int     // filas tocadas (relativas a la franja)
 }
+
+// sumarGrupo añade a la cobertura del grupo la fila y de un miembro: cov desde la columna x, con tinta alfa.
+func (t *trabajoFranja) sumarGrupo(c *Lienzo, ya, yb, y, x int, cov []float32, alfa float32) {
+	W, hh := c.R.W(), yb-ya
+	if len(t.gR) != 2*hh || cap(t.gS) < W*hh {
+		if cap(t.gS) < W*hh {
+			t.gS, t.gC, t.gU = make([]float32, W*hh), make([]float32, W*hh), make([]float32, W*hh)
+		}
+		if cap(t.gR) < 2*hh {
+			t.gR = make([]int32, 2*hh)
+		}
+		t.gR = t.gR[:2*hh]
+		for k := range hh {
+			t.gR[2*k], t.gR[2*k+1] = 1<<30, -1
+		}
+		t.gY0, t.gY1 = hh, 0
+	}
+	k := y - ya
+	x0 := x - c.R.X0
+	o := k*W + x0
+	s, cc, u := t.gS[o:o+len(cov)], t.gC[o:o+len(cov)], t.gU[o:o+len(cov)]
+	for i, v := range cov {
+		a := v * alfa
+		s[i] += a
+		cc[i] += v
+		u[i] += a - u[i]*a
+	}
+	t.gR[2*k] = min(t.gR[2*k], int32(x0))
+	t.gR[2*k+1] = max(t.gR[2*k+1], int32(x0+len(cov)))
+	t.gY0, t.gY1 = min(t.gY0, k), max(t.gY1, k+1)
+}
+
+// componerGrupo pinta el grupo acumulado con el color col y lo deja a cero. Los trazos de un grupo son
+// líneas continuas que representan guiones mucho más finos que un píxel, con la proporción de guion como
+// tinta. Componerlos uno tras otro atenúa dos veces los píxeles que comparten dos trazos contiguos (el borde
+// de uno y el del siguiente), y deja una costura: donde las coberturas suman como mucho 1 las piezas caben
+// sin solaparse y la tinta del píxel es la suma; donde suman más se solapan de verdad, y vale el producto
+// (como al componerlos por separado).
+func (t *trabajoFranja) componerGrupo(c *Lienzo, ya int, col Solida) {
+	W := c.R.W()
+	for k := t.gY0; k < t.gY1; k++ {
+		x0, x1 := int(t.gR[2*k]), int(t.gR[2*k+1])
+		t.gR[2*k], t.gR[2*k+1] = 1<<30, -1
+		if x0 >= x1 {
+			continue
+		}
+		o := k * W
+		s, cc, u := t.gS[o+x0:o+x1], t.gC[o+x0:o+x1], t.gU[o+x0:o+x1]
+		for i := range s {
+			if cc[i] <= 1+1e-3 {
+				u[i] = min(s[i], 1)
+			}
+		}
+		y := ya + k
+		dst := c.P[4*((y-c.R.Y0)*W+x0):]
+		componerSolidaCob(dst[:4*(x1-x0)], u, col, 1)
+		clear(s)
+		clear(cc)
+		clear(u)
+	}
+	t.gY0, t.gY1 = len(t.gR)/2, 0
+}
+
+// sinGrupos desactiva los grupos de trazos de tinta parcial (para comparar).
+var sinGrupos = os.Getenv("GOPDF_SINGRUPOS") != ""
 
 var poolFranja sync.Pool
 
@@ -239,7 +386,50 @@ func (c *Lienzo) vaciarCola() {
 		return
 	}
 	qs := c.tomarPendiente()
-	c.pintarColas(qs)
+	c.pintarColas(qs, nil)
+	for _, q := range qs {
+		devolverCola(q)
+	}
+}
+
+// vaciarYConvertir pinta lo encolado y pasa el lienzo entero a RGB de 8 bits en out, en una sola pasada por
+// franjas: cada una se pinta y se convierte mientras está en la caché, y los hilos se despiertan una vez.
+func (c *Lienzo) vaciarYConvertir(out []byte) {
+	w := c.R.W()
+	var plantilla []byte // una fila entera del color del fondo, en RGB
+	conv := func(ya, yb int, tramos []int32) {
+		a, b := ya-c.R.Y0, yb-c.R.Y0
+		if tramos == nil {
+			convertirRGB(c.P[4*a*w:4*b*w], out[3*a*w:3*b*w])
+			return
+		}
+		// Fuera del tramo de cada fila no hay más que el fondo: sus bytes, sin pasar por el lienzo.
+		for k := 0; k < b-a; k++ {
+			fila := out[3*(a+k)*w : 3*(a+k+1)*w]
+			x0, x1 := int(tramos[2*k]), int(tramos[2*k+1])
+			if x0 >= x1 {
+				copy(fila, plantilla)
+				continue
+			}
+			copy(fila[:3*x0], plantilla)
+			convertirRGB(c.P[4*((a+k)*w+x0):4*((a+k)*w+x1)], fila[3*x0:3*x1])
+			copy(fila[3*x1:], plantilla[3*x1:])
+		}
+	}
+	c.esperarVuelo()
+	if c.grab != nil || !c.pendiente() {
+		paralelo(c.R.Y0, c.R.Y1, w*c.R.H(), func(ya, yb int) { conv(ya, yb, nil) })
+		return
+	}
+	qs := c.tomarPendiente()
+	if e := &qs[0].elems[0]; e.lleno && e.r == c.R {
+		r, g, b := aByteSinSaltos(e.col.R), aByteSinSaltos(e.col.G), aByteSinSaltos(e.col.B)
+		plantilla = make([]byte, 3*w)
+		for i := 0; i < len(plantilla); i += 3 {
+			plantilla[i], plantilla[i+1], plantilla[i+2] = r, g, b
+		}
+	}
+	c.pintarColas(qs, conv)
 	for _, q := range qs {
 		devolverCola(q)
 	}
@@ -277,7 +467,7 @@ func (c *Lienzo) lanzarColas(qs []*colaFranjas) {
 				c.panicVuelo = r // se relanza en el hilo del intérprete (ver esperarVuelo)
 			}
 		}()
-		c.pintarColas(qs)
+		c.pintarColas(qs, nil)
 	}()
 }
 
@@ -317,6 +507,12 @@ func (c *Lienzo) sellar() {
 	if q := c.q; q != nil && len(q.elems) > 0 {
 		apuntarTipico(&tipicoSegs, len(q.segs))
 		apuntarTipico(&tipicoElems, len(q.elems))
+		if p := q.compacta(); p != nil {
+			c.grab.cmds = append(c.grab.cmds, cmdGrab{cola: p})
+			q.segs, q.cel, q.elems = q.segs[:0], q.cel[:0], q.elems[:0]
+			q.coste, q.futuros = 0, 0
+			return
+		}
 		c.grab.cmds = append(c.grab.cmds, cmdGrab{cola: q})
 		c.q = nil
 	}
@@ -352,8 +548,11 @@ func (c *Lienzo) esperarVuelo() {
 	}
 }
 
-// pintarColas pinta las colas qs, en orden, en el lienzo y las deja vacías.
-func (c *Lienzo) pintarColas(qs []*colaFranjas) {
+// pintarColas pinta las colas qs, en orden, en el lienzo y las deja vacías. Si tras no es nil, se llama con
+// las filas de cada franja (del lienzo entero) en cuanto está pintada. Entonces, si lo primero es un fondo
+// (ver encolarLleno), el fondo solo se pinta en el lienzo, fila a fila, entre la primera y la última columna
+// que toca algo más (tramos, relativos a c.R.X0): fuera de ahí cada píxel es el del fondo, y tras lo sabe.
+func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(ya, yb int, tramos []int32)) {
 	coste := 0
 	for _, q := range qs {
 		coste += q.coste
@@ -369,7 +568,7 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas) {
 	h := c.R.H()
 	n := runtime.NumCPU()
 	alto := 16
-	if coste < 1<<16 || n == 1 || c.serie {
+	if (coste < 1<<16 && tras == nil) || n == 1 || c.serie {
 		alto = h // poco trabajo: todo en este hilo, de una vez
 	} else if h/alto < 4*n {
 		alto = max(1, h/(4*n))
@@ -380,6 +579,12 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas) {
 			c.indexarFranjas(q, alto, nf)
 		}
 	}
+	var fondo *elemCola
+	if tras != nil && len(qs) > 0 && len(qs[0].elems) > 0 {
+		if e := &qs[0].elems[0]; e.lleno && e.r == c.R {
+			fondo = e
+		}
+	}
 	franja := func(f int) {
 		ya, yb := c.R.Y0+f*alto, min(c.R.Y0+(f+1)*alto, c.R.Y1)
 		var t *trabajoFranja
@@ -388,12 +593,19 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas) {
 		} else {
 			t = &trabajoFranja{}
 		}
-		for _, q := range qs {
+		var tramos []int32
+		if fondo != nil {
+			tramos = c.tramosFranja(qs, f, ya, yb, t)
+		}
+		for i, q := range qs {
 			var lista []int32
 			if q.ini != nil {
 				lista = q.idx[q.ini[f]:q.ini[f+1]]
 			}
-			c.pintarFranja(q, ya, yb, t, lista)
+			c.pintarFranja(q, ya, yb, t, lista, fondo != nil && i == 0)
+		}
+		if tras != nil {
+			tras(ya, yb, tramos)
 		}
 		poolFranja.Put(t)
 	}
@@ -477,9 +689,63 @@ func (c *Lienzo) indexarFranjas(q *colaFranjas, alto, nf int) {
 	q.ini, q.idx = ini[:nf+1], idx
 }
 
+// tramosFranja: para cada fila de la franja f (filas ya a yb), las columnas entre la primera y la última que
+// toca algún elemento que no sea el fondo (qs[0].elems[0]), y pinta el fondo en ellas. Quedan en t.tramos.
+func (c *Lienzo) tramosFranja(qs []*colaFranjas, f, ya, yb int, t *trabajoFranja) []int32 {
+	hh := yb - ya
+	if cap(t.tramos) < 2*hh {
+		t.tramos = make([]int32, 2*hh)
+	}
+	tr := t.tramos[:2*hh]
+	W := c.R.W()
+	for k := 0; k < hh; k++ {
+		tr[2*k], tr[2*k+1] = int32(W), 0
+	}
+	for qi, q := range qs {
+		n := len(q.elems)
+		var lista []int32
+		if q.ini != nil {
+			lista = q.idx[q.ini[f]:q.ini[f+1]]
+			n = len(lista)
+		}
+		for j := 0; j < n; j++ {
+			i := j
+			if lista != nil {
+				i = int(lista[j])
+			}
+			if qi == 0 && i == 0 {
+				continue
+			}
+			e := &q.elems[i]
+			y0, y1 := max(ya, e.r.Y0), min(yb, e.r.Y1)
+			x0, x1 := int32(max(e.r.X0, c.R.X0)-c.R.X0), int32(min(e.r.X1, c.R.X1)-c.R.X0)
+			if x0 >= x1 {
+				continue
+			}
+			for y := y0; y < y1; y++ {
+				k := y - ya
+				tr[2*k], tr[2*k+1] = min(tr[2*k], x0), max(tr[2*k+1], x1)
+			}
+		}
+	}
+	col := qs[0].elems[0].col
+	for k := 0; k < hh; k++ {
+		x0, x1 := int(tr[2*k]), int(tr[2*k+1])
+		if x0 >= x1 {
+			continue
+		}
+		p := c.P[4*((ya-c.R.Y0+k)*W+x0) : 4*((ya-c.R.Y0+k)*W+x1)]
+		for i := 0; i+3 < len(p); i += 4 {
+			p[i], p[i+1], p[i+2], p[i+3] = col.R, col.G, col.B, 1
+		}
+	}
+	return tr
+}
+
 // pintarFranja rasteriza y compone, en orden, la parte de cada elemento entre las filas ya e yb. Si lista
-// no es nil, solo esos elementos (los de la franja, ver indexarFranjas).
-func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, lista []int32) {
+// no es nil, solo esos elementos (los de la franja, ver indexarFranjas). Con sinFondo, sin el primero (el
+// fondo, ya pintado por tramosFranja).
+func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, lista []int32, sinFondo bool) {
 	W := c.R.W()
 	n := len(q.elems)
 	if lista != nil {
@@ -490,9 +756,23 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 		if lista != nil {
 			i = int(lista[k])
 		}
+		if sinFondo && i == 0 {
+			continue
+		}
 		e := &q.elems[i]
 		y0, y1 := max(ya, e.r.Y0), min(yb, e.r.Y1)
 		if y0 >= y1 {
+			continue
+		}
+		if e.lleno {
+			x0, x1 := e.r.X0-c.R.X0, e.r.X1-c.R.X0
+			r, g, b := e.col.R, e.col.G, e.col.B
+			for y := y0; y < y1; y++ {
+				p := c.P[4*((y-c.R.Y0)*W+x0) : 4*((y-c.R.Y0)*W+x1)]
+				for i := 0; i+3 < len(p); i += 4 {
+					p[i], p[i+1], p[i+2], p[i+3] = r, g, b, 1
+				}
+			}
 			continue
 		}
 		if e.fut != nil {
@@ -502,7 +782,7 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			if cov == nil || e.alfa <= 0 {
 				continue
 			}
-			r := c.R.Interseca(cov.R)
+			r := c.R.Interseca(cov.R).Interseca(e.r)
 			for y := max(y0, r.Y0); y < min(y1, r.Y1); y++ {
 				x0, x1 := r.X0, r.X1
 				if cov.Fil != nil {
@@ -523,13 +803,39 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			continue
 		}
 		w := e.r.W()
+		if e.punto != nil {
+			if w == 1 && e.r.H() == 1 {
+				// Entero en un píxel: su cobertura es su área.
+				a := e.alfa * min(e.punto.area, 1)
+				d := c.P[4*((y0-c.R.Y0)*W+(e.r.X0-c.R.X0)):]
+				d = d[:4:4]
+				k := 1 - a
+				d[0], d[1], d[2], d[3] = d[0]*k+e.col.R*a, d[1]*k+e.col.G*a, d[2]*k+e.col.B*a, d[3]*k+a
+				continue
+			}
+			cx, cy := q.segs[e.s0], q.segs[e.s0+1]
+			var p [16]float64
+			n := len(e.punto.p)
+			for i := 0; i+1 < n; i += 2 {
+				p[i], p[i+1] = e.punto.p[i]+cx, e.punto.p[i+1]+cy
+			}
+			var cel [4]float32
+			for y := y0; y < y1; y++ {
+				for x := 0; x < w; x++ {
+					v, _ := areaEnCelda(p[:n], e.r, e.r.X0+x, y, t.ta[:], t.tb[:])
+					cel[x] = min(v, 1)
+				}
+				dst := c.P[4*((y-c.R.Y0)*W+(e.r.X0-c.R.X0)):]
+				componerSolidaCob(dst[:4*w], cel[:w], e.col, e.alfa)
+			}
+			continue
+		}
 		if e.poli {
 			var cel [4]float32
 			p := q.segs[e.s0:e.s1]
-			dentro := celdaUnica(e.r)
 			for y := y0; y < y1; y++ {
 				for x := 0; x < w; x++ {
-					v, _ := areaEnCelda(p, dentro, float64(e.r.X0+x), float64(y), t.ta[:], t.tb[:])
+					v, _ := areaEnCelda(p, e.r, e.r.X0+x, y, t.ta[:], t.tb[:])
 					cel[x] = min(v, 1)
 				}
 				dst := c.P[4*((y-c.R.Y0)*W+(e.r.X0-c.R.X0)):]
@@ -564,6 +870,43 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 		cov := t.cov[:w*hh]
 		acumular(q.segs[e.s0:e.s1], acc, rng, e.r.X0, y0, w, hh, 0, hh)
 		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo))
+		if e.grupo >= 0 {
+			// Miembro de un grupo: su cobertura se suma a la del grupo, que se compone de una vez al acabar.
+			for k := 0; k < hh; k++ {
+				a, b := int(rng[2*k]), int(rng[2*k+1])
+				if a > b {
+					continue
+				}
+				clear(acc[k*st+a : k*st+min(st, b+1)])
+				x0, x1 := max(0, a), min(w, b+1)
+				if x0 < x1 {
+					t.sumarGrupo(c, ya, yb, y0+k, e.r.X0+x0, cov[k*w+x0:k*w+x1], e.alfa)
+				}
+			}
+			sig := k + 1
+			for sig < n {
+				j := sig
+				if lista != nil {
+					j = int(lista[sig])
+				}
+				if q.elems[j].r.Y0 < yb && q.elems[j].r.Y1 > ya || q.elems[j].grupo != e.grupo {
+					break
+				}
+				sig++ // del grupo pero no toca la franja
+			}
+			fin := sig >= n
+			if !fin {
+				j := sig
+				if lista != nil {
+					j = int(lista[sig])
+				}
+				fin = q.elems[j].grupo != e.grupo
+			}
+			if fin {
+				t.componerGrupo(c, ya, e.col)
+			}
+			continue
+		}
 		for k := 0; k < hh; k++ {
 			a, b := int(rng[2*k]), int(rng[2*k+1])
 			if a > b {
@@ -585,7 +928,7 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 // vaciarColaPropia vacía la cola al acabar un contenido, salvo si el lienzo es el del intérprete padre (un
 // formulario sin grupo, un glifo Type3): entonces se sigue acumulando y la vacía quien pinte después.
 func (it *Interprete) vaciarColaPropia() {
-	if it.dest != it.destPadre {
+	if it.dest != it.destPadre && !it.colaParaQuienLlama {
 		it.dest.vaciarCola()
 	}
 }

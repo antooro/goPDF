@@ -78,7 +78,7 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas) float64 {
 	}
 	ps := t.Aplanar(Identidad, tol)
 	if conGuiones {
-		ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, esc)
+		ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, esc, e.Cap)
 	}
 	if nh := runtime.NumCPU(); len(ps) >= 4096 && nh > 1 {
 		// Muchos subtrazados: cada hilo hace los contornos de un tramo seguido y luego se juntan en el
@@ -224,7 +224,7 @@ func segsEstimados(ps []Polilinea, fino bool) int {
 	return 32*n + 64
 }
 
-func aplicarGuiones(ps []Polilinea, g []float64, fase, total, esc float64) []Polilinea {
+func aplicarGuiones(ps []Polilinea, g []float64, fase, total, esc float64, remate int) []Polilinea {
 	var out []Polilinea
 	n := len(g)
 	if n%2 == 1 {
@@ -265,6 +265,11 @@ func aplicarGuiones(ps []Polilinea, g []float64, fase, total, esc float64) []Pol
 				t := pos / lseg
 				x, y := x0+(x1-x0)*t, y0+(y1-y0)*t
 				if on {
+					if remate == 2 && len(cur) == 2 && cur[0] == x && cur[1] == y {
+						// Un guion de longitud cero con remates cuadrados es un cuadrado orientado como la
+						// línea (8.4.3.6): se le da un largo despreciable para no perder la dirección.
+						x, y = x+(x1-x0)/lseg*1e-6*total, y+(y1-y0)/lseg*1e-6*total
+					}
 					cur = append(cur, x, y)
 					out = append(out, Polilinea{P: cur})
 					cur = nil
@@ -361,6 +366,22 @@ func circulo(l *Lineas, m Matriz, cx, cy, r, esc float64) {
 	poligono(l, m, p[:2*n])
 }
 
+// radioPunto: radio (en píxeles) a partir del cual el punto de un trazo de longitud cero es un círculo de
+// verdad; por debajo basta un octógono con su misma área.
+const radioPunto = 1.0
+
+// puntoDeTrazo añade a q el polígono que pinta un trazo de longitud cero en (x, y) con ese remate: nada si no
+// es redondo, o si es un círculo de radio en píxeles rd >= radioPunto.
+func puntoDeTrazo(q []float64, x, y, hw, rd float64, remate int) []float64 {
+	if remate == 1 && rd < radioPunto {
+		// Octógono regular de área pi·hw²: circunradio hw·sqrt(pi / (2·sqrt 2)) y sus proyecciones a 22,5°.
+		const r = 1.0539263 // sqrt(pi/(2*sqrt(2)))
+		a, b := hw*r*0.92387953, hw*r*0.38268343
+		return append(q, x+a, y-b, x+a, y+b, x+b, y+a, x-b, y+a, x-a, y+b, x-a, y-b, x-b, y-a, x+b, y-a)
+	}
+	return q
+}
+
 func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino bool, esc float64) {
 	pts := p.P
 	// Quita puntos repetidos (en memoria de l, que se reutiliza: solo se usa aquí).
@@ -382,15 +403,15 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 	}
 	n := len(pts) / 2
 	if n == 1 {
-		// Un punto: solo dibujan los remates redondos o cuadrados.
-		if !fino {
-			x, y := pts[0], pts[1]
-			switch e.Cap {
-			case 1:
-				circulo(l, m, x, y, hw, esc)
-			case 2:
-				poligono(l, m, []float64{x - hw, y - hw, x + hw, y - hw, x + hw, y + hw, x - hw, y + hw})
-			}
+		// Un subtrazado de longitud cero (8.5.3.2) solo pinta con remates redondos, y es un círculo: los
+		// cuadrados no tendrían orientación. Un moveto suelto no pinta nada, con ningún remate.
+		if len(p.P) == 2 && !p.Cerrada {
+			return
+		}
+		var q [16]float64
+		poligono(l, m, puntoDeTrazo(q[:0], pts[0], pts[1], hw, hw*esc, e.Cap))
+		if e.Cap == 1 && hw*esc >= radioPunto {
+			circulo(l, m, pts[0], pts[1], hw, esc)
 		}
 		return
 	}
@@ -409,8 +430,12 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 		}
 		nx, ny := -dy/ln*hw, dx/ln*hw
 		ax, ay, bx, by := x0, y0, x1, y1
-		if !cerrada && e.Cap == 2 {
+		if !cerrada && (e.Cap == 2 || fino && e.Cap == 1) {
 			ex, ey := dx/ln*hw, dy/ln*hw
+			if e.Cap == 1 {
+				// Tan fino, del semicírculo solo cuenta su área: un rectángulo que mide lo mismo.
+				ex, ey = ex*math.Pi/4, ey*math.Pi/4
+			}
 			if k == 0 {
 				ax, ay = ax-ex, ay-ey
 			}

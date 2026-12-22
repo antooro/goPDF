@@ -3,6 +3,7 @@ package render
 import (
 	"math"
 	"runtime"
+	"sort"
 	"sync"
 )
 
@@ -320,9 +321,18 @@ func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) [
 // LineasRelleno convierte polilíneas (ya en dispositivo) en segmentos para rellenar: cada subtrazado
 // se cierra.
 func LineasRelleno(ps []Polilinea, l *Lineas) {
-	for _, p := range ps {
+	invertir := orientarDisjuntos(ps)
+	for i, p := range ps {
 		n := len(p.P) / 2
 		if n < 2 {
+			continue
+		}
+		if invertir != nil && invertir[i] {
+			// El mismo contorno al revés: cada segmento con los extremos cambiados.
+			for k := 0; k+1 < n; k++ {
+				l.Add(p.P[2*k+2], p.P[2*k+3], p.P[2*k], p.P[2*k+1])
+			}
+			l.Add(p.P[0], p.P[1], p.P[2*n-2], p.P[2*n-1])
 			continue
 		}
 		for k := 0; k+1 < n; k++ {
@@ -330,6 +340,162 @@ func LineasRelleno(ps []Polilinea, l *Lineas) {
 		}
 		l.Add(p.P[2*n-2], p.P[2*n-1], p.P[0], p.P[1])
 	}
+}
+
+// maxOrientar: subtrayectos a partir de los cuales no se mira la orientación (ver orientarDisjuntos).
+const maxOrientar = 4096
+
+// orientarDisjuntos dice qué subtrayectos de ps dar la vuelta para que todos giren en el mismo sentido, o nil
+// si no hace falta. La cobertura de cada píxel se calcula acumulando el área con signo de los segmentos: es
+// exacta con un solo sentido o con contornos anidados (un agujero resta), pero dos piezas que no se solapan y
+// giran en sentidos contrarios se restan en los píxeles que comparten (el borde común de dos piezas contiguas,
+// o dos rasgos de una letra más pequeña que un píxel). Los subtrayectos se agrupan con los que tocan, cortan o
+// contienen: los interiores de grupos distintos no se tocan, así que cada punto está dentro de uno a lo sumo, y
+// dar la vuelta a un grupo entero no cambia el valor absoluto de su número de vueltas, ni por tanto lo que
+// pinta con ninguna de las dos reglas. Se ponen todos los grupos en el mismo sentido.
+func orientarDisjuntos(ps []Polilinea) []bool {
+	if len(ps) < 2 || len(ps) > maxOrientar {
+		return nil
+	}
+	type caja struct {
+		x0, y0, x1, y1 float64
+		i              int
+	}
+	cajas := make([]caja, 0, len(ps))
+	pos, neg := 0, 0
+	areas := make([]float64, len(ps))
+	for i, p := range ps {
+		n := len(p.P) / 2
+		if n < 2 {
+			continue
+		}
+		c := caja{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1), i}
+		area := 0.0
+		x0, y0 := p.P[2*n-2], p.P[2*n-1]
+		for k := 0; k < n; k++ {
+			x, y := p.P[2*k], p.P[2*k+1]
+			area += x0*y - x*y0
+			x0, y0 = x, y
+			c.x0, c.x1 = min(c.x0, x), max(c.x1, x)
+			c.y0, c.y1 = min(c.y0, y), max(c.y1, y)
+		}
+		cajas = append(cajas, c)
+		if tam := (c.x1 - c.x0) * (c.y1 - c.y0); math.Abs(area) > 1e-9*tam && tam > 0 {
+			areas[i] = area
+			if area > 0 {
+				pos++
+			} else {
+				neg++
+			}
+		}
+	}
+	if pos == 0 || neg == 0 {
+		return nil
+	}
+	// Grupos: conjuntos disjuntos sobre los pares cuyas cajas se cortan con área. Barrido por x, con un tope de
+	// comparaciones (muchas cajas en la misma franja vertical lo harían cuadrático).
+	padre := make([]int32, len(ps))
+	for i := range padre {
+		padre[i] = int32(i)
+	}
+	raiz := func(i int) int {
+		for int(padre[i]) != i {
+			padre[i] = padre[padre[i]]
+			i = int(padre[i])
+		}
+		return i
+	}
+	sort.Slice(cajas, func(a, b int) bool { return cajas[a].x0 < cajas[b].x0 })
+	pruebas, cortes := 0, 1<<18
+	for a := range cajas {
+		ca := &cajas[a]
+		for b := a + 1; b < len(cajas) && cajas[b].x0 < ca.x1; b++ {
+			if pruebas++; pruebas > 1<<16 {
+				return nil
+			}
+			cb := &cajas[b]
+			r := Rect{cb.x0, max(ca.y0, cb.y0), min(ca.x1, cb.x1), min(ca.y1, cb.y1)}
+			if r.Y1 <= r.Y0 {
+				continue
+			}
+			ra, rb := raiz(ca.i), raiz(cb.i)
+			if ra != rb && seTocan(ps[ca.i].P, ps[cb.i].P, r, &cortes) {
+				padre[ra] = int32(rb)
+			}
+		}
+	}
+	// Sentido de cada grupo: el de la suma de sus áreas (el contorno de fuera manda sobre sus agujeros).
+	suma := make([]float64, len(ps))
+	for i, a := range areas {
+		suma[raiz(i)] += a
+	}
+	pos, neg = 0, 0
+	for _, a := range suma {
+		if a > 0 {
+			pos++
+		} else if a < 0 {
+			neg++
+		}
+	}
+	if pos == 0 || neg == 0 {
+		return nil
+	}
+	inv := make([]bool, len(ps))
+	for i := range ps {
+		a := suma[raiz(i)]
+		inv[i] = a != 0 && (a > 0) != (pos >= neg)
+	}
+	return inv
+}
+
+// seTocan dice si dos contornos cerrados se tocan, se cortan o uno contiene al otro. r es el corte de sus cajas.
+// cortes: pares de aristas que quedan por mirar; si se acaban, se supone que sí.
+func seTocan(a, b []float64, r Rect, cortes *int) bool {
+	// Lo más común, un agujero: basta un vértice.
+	if dentroDe(a, b[0], b[1]) || dentroDe(b, a[0], a[1]) {
+		return true
+	}
+	// Si no se corta ninguna arista, ninguno está ni en parte dentro del otro.
+	fuera := func(x0, y0, x1, y1 float64) bool {
+		return max(x0, x1) < r.X0 || min(x0, x1) > r.X1 || max(y0, y1) < r.Y0 || min(y0, y1) > r.Y1
+	}
+	lado := func(x0, y0, x1, y1, x, y float64) float64 { return (x1-x0)*(y-y0) - (x-x0)*(y1-y0) }
+	na, nb := len(a)/2, len(b)/2
+	x0, y0 := a[2*na-2], a[2*na-1]
+	for i := 0; i < na; i++ {
+		x1, y1 := a[2*i], a[2*i+1]
+		if !fuera(x0, y0, x1, y1) {
+			if *cortes -= nb; *cortes < 0 {
+				return true
+			}
+			u0, v0 := b[2*nb-2], b[2*nb-1]
+			for j := 0; j < nb; j++ {
+				u1, v1 := b[2*j], b[2*j+1]
+				if max(u0, u1) >= min(x0, x1) && min(u0, u1) <= max(x0, x1) && max(v0, v1) >= min(y0, y1) && min(v0, v1) <= max(y0, y1) &&
+					lado(x0, y0, x1, y1, u0, v0)*lado(x0, y0, x1, y1, u1, v1) <= 0 && lado(u0, v0, u1, v1, x0, y0)*lado(u0, v0, u1, v1, x1, y1) <= 0 {
+					return true
+				}
+				u0, v0 = u1, v1
+			}
+		}
+		x0, y0 = x1, y1
+	}
+	return false
+}
+
+// dentroDe: el punto está dentro del contorno cerrado p (paridad).
+func dentroDe(p []float64, x, y float64) bool {
+	n := len(p) / 2
+	d := false
+	x0, y0 := p[2*n-2], p[2*n-1]
+	for k := 0; k < n; k++ {
+		x1, y1 := p[2*k], p[2*k+1]
+		if (y0 <= y) != (y1 <= y) && x < x0+(x1-x0)*(y-y0)/(y1-y0) {
+			d = !d
+		}
+		x0, y0 = x1, y1
+	}
+	return d
 }
 
 // CajaUsuario devuelve la caja del trazado (con los puntos de control) transformada por m.

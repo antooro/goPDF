@@ -33,7 +33,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		gs.Rec.compartido = true
 	}
 	it.vaciarPend()
-	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas}
+	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, directas: it.directas}
 	return h
 }
 
@@ -86,15 +86,21 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	// un grupo de exclusión cada objeto borra los anteriores.
 	vacio := it.lienzoVacio
 	it.lienzoVacio = false
-	if esGrupo && vacio && extra == nil && it.gs.AlfaR >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil {
-		if k, _ := d.Resolver(grupo["K"]).(bool); !k {
+	// Tampoco hace falta en uno no aislado sin exclusión: sus elementos se componen con lo que hay debajo, igual
+	// que si no hubiera grupo (11.4.4).
+	excluye, aislado := false, true
+	gs := it.gs
+	gs.CTM = ctm
+	gs.Estilo.Guiones = append([]float64(nil), gs.Estilo.Guiones...)
+	if esGrupo {
+		excluye, _ = d.Resolver(grupo["K"]).(bool)
+		aislado, _ = d.Resolver(grupo["I"]).(bool)
+		if (vacio || !aislado) && !excluye && !it.dest.ko && extra == nil && it.gs.AlfaR >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil {
 			esGrupo = false
+			gs = it.estadoGrupo(ctm, it.gs.Rec)
 		}
 	}
 	if !esGrupo {
-		gs := it.gs
-		gs.CTM = ctm
-		gs.Estilo.Guiones = append([]float64(nil), gs.Estilo.Guiones...)
 		h := it.subinterprete(it.dest, gs, recursos)
 		h.baseFija = &ctm
 		h.recortarCaja(caja)
@@ -108,15 +114,22 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	if it.gs.AlfaR <= 0 {
 		return
 	}
-	if extra == nil && it.grupoRemuestreado(s, ctm, lim, recursos, contenido, caja) {
+	if !aislado && extra == nil && !it.dest.ko && it.gs.Modo == FNormal && (excluye || usaFusion(d, recursos, map[*pdf.Stream]bool{})) {
+		it.grupoSobreFondo(ctm, lim, recursos, contenido, caja, excluye)
 		return
 	}
-	if g := it.grupoCacheado(s, ctm, lim, recursos, contenido, caja); g != nil {
-		it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), lim)
+	if extra == nil && !excluye && it.grupoRemuestreado(s, ctm, lim, recursos, contenido, caja) {
 		return
+	}
+	if !excluye {
+		if g := it.grupoCacheado(s, ctm, lim, recursos, contenido, caja); g != nil {
+			it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), lim)
+			return
+		}
 	}
 	g := NuevoLienzo(lim)
-	gs := it.estadoGrupo(ctm, it.gs.Rec)
+	g.ko = excluye
+	gs = it.estadoGrupo(ctm, it.gs.Rec)
 	h := it.subinterprete(g, gs, recursos)
 	h.baseFija = &ctm
 	h.recortarCaja(caja)
@@ -128,10 +141,11 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	g.Liberar()
 }
 
+// factorCanonico: las copias canónicas de los grupos remuestreados se dibujan a entre 2√2 y 4 veces la escala real.
+// Con menos, un grupo hecho de otros (fractales) se emborrona un poco en cada nivel; con más no mejora.
+const factorCanonico = 2 * math.Sqrt2
+
 // mascaraSuave dibuja la máscara de un /SMask de ExtGState con la CTM actual.
-// Copias canónicas a entre √2 y 2 veces la escala real: con 2x2 muestras al reducir, se ve igual que
-// a 2-2,8 veces (diferencia media 0,6) y cuesta la mitad.
-const factorCanonico = math.Sqrt2
 
 func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 	d := it.doc
@@ -266,7 +280,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 		return true
 	}
 	// it.sobre: cuántas veces más fino que el dispositivo real es el espacio actual. La copia canónica se
-	// dibuja a unas 2 veces la escala real (no la del nivel anterior), para que no se acumule el desenfoque
+	// dibuja a unas 3 veces la escala real (no la del nivel anterior), para que no se acumule el desenfoque
 	// ni crezca el tamaño de un nivel a otro.
 	f := it.sobre
 	if f <= 0 {
@@ -284,7 +298,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 	sb := math.Pow(2, float64(e)/2)
 	W := int(math.Ceil((r.X1 - r.X0) * sb))
 	H := int(math.Ceil((r.Y1 - r.Y0) * sb))
-	if W > 1024 || H > 1024 {
+	if W > 2048 || H > 2048 {
 		return false
 	}
 	W, H = max(W, 1), max(H, 1)
@@ -318,13 +332,11 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 	return true
 }
 
-// remuestrear llena dst con src visto a través de m (de píxeles de dst a píxeles de src), bilineal. Con
-// sub, cada píxel promedia 2x2 muestras (para reducir sin perder detalle).
 // minCanonico: lado mínimo en píxeles de la copia canónica de un grupo remuestreado.
 const minCanonico = 24
 
 // muestrasRemuestreo: muestras por eje al reducir una copia ratio veces más fina que el destino. Hasta 3,
-// 2x2 (las copias normales están a 2-2,8 veces); más, tantas como haga falta para cubrir el área.
+// 2x2; más, tantas como haga falta para cubrir el área.
 func muestrasRemuestreo(ratio float64) int {
 	switch {
 	case ratio <= 1.4:
@@ -335,6 +347,8 @@ func muestrasRemuestreo(ratio float64) int {
 	return min(16, int(math.Ceil(ratio)))
 }
 
+// remuestrear llena dst con src visto a través de m (de píxeles de dst a píxeles de src), bilineal, con n x n
+// muestras por píxel.
 func remuestrear(dst, src *Lienzo, m Matriz, n int) {
 	w := dst.R.W()
 	offs := make([][2]float64, 0, n*n)

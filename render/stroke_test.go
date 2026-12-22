@@ -72,3 +72,44 @@ func TestTrazarPorTramos(t *testing.T) {
 		}
 	}
 }
+
+// Trazos de longitud cero (8.5.3.2): solo pintan con remates redondos; un moveto suelto, nunca. Un guion de
+// longitud cero sí pinta con remates cuadrados, orientado como la línea.
+func TestTrazoLongitudCero(t *testing.T) {
+	area := func(tr *Trazado, e Estilo) float64 {
+		l := NuevasLineas()
+		Trazar(tr, Identidad, e, l)
+		c := Rasterizar(l, IRect{0, 0, 100, 100}, false)
+		if c == nil {
+			return 0
+		}
+		s := 0.0
+		for _, v := range c.A {
+			s += float64(v)
+		}
+		return s
+	}
+	for _, ancho := range []float64{0.2, 1, 10} {
+		circ := math.Pi * ancho * ancho / 4
+		for cap, quiero := range []float64{0, circ, 0} {
+			punto := &Trazado{}
+			punto.Mover(50.3, 50.6)
+			punto.Linea(50.3, 50.6)
+			if a := area(punto, Estilo{Ancho: ancho, Cap: cap}); math.Abs(a-quiero) > 0.12*circ {
+				t.Errorf("punto de ancho %g con remate %d: área %g, se esperaba %g", ancho, cap, a, quiero)
+			}
+			suelto := &Trazado{}
+			suelto.Mover(50.3, 50.6)
+			if a := area(suelto, Estilo{Ancho: ancho, Cap: cap}); a != 0 {
+				t.Errorf("moveto suelto con remate %d: área %g", cap, a)
+			}
+		}
+	}
+	linea := &Trazado{}
+	linea.Mover(10, 10)
+	linea.Linea(70, 70)
+	// Cuadrados de 4x4 cada 20 unidades: a 0, 20, 40, 60 y 80 de una línea de 84,85.
+	if a := area(linea, Estilo{Ancho: 4, Cap: 2, Guiones: []float64{0, 20}}); math.Abs(a-5*16) > 17 {
+		t.Errorf("guiones de longitud cero con remate cuadrado: área %g, se esperaba 80", a)
+	}
+}

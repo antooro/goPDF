@@ -227,7 +227,7 @@ func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
 	defer marcaIP(tb.k, "fintrabajo")
 	defer close(tb.listo)
 	defer tb.suelta()
-	grab := &Lienzo{R: ip.real.R, grab: &grabacion{}}
+	grab := &Lienzo{R: ip.real.R, grab: &grabacion{}, ko: ip.real.ko}
 	h := ip.desdeInstantanea(tb.ini, grab)
 	h.tr.Ops, h.tr.P = mem.tr.Ops[:0], mem.tr.P[:0]
 	h.tr.bufP, h.tr.bufOut, h.tr.bufPPar = mem.tr.bufP, mem.tr.bufOut, mem.tr.bufPPar
@@ -250,7 +250,7 @@ func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
 		// No se pudo grabar: lo hará el ensamblador. La parte del trazado hace falta ya (otros trozos
 		// pueden estar esperándola): se recorre otra vez sin pintar, con la geometría.
 		tb.fallo = true
-		h = ip.desdeInstantanea(tb.ini, &Lienzo{R: ip.real.R, grab: &grabacion{}})
+		h = ip.desdeInstantanea(tb.ini, &Lienzo{R: ip.real.R, grab: &grabacion{}, ko: ip.real.ko})
 		h.soloEstado = true
 		if !ejecutarProtegido(h, tb) {
 			h.tr.Reset()
