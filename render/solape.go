@@ -8,24 +8,26 @@ import (
 	"sync/atomic"
 )
 
-// mapaSolape dice, por teselas, dónde se pisan las piezas de un relleno no nulo de geometría fina. El modelo de
-// densidad (1 - e^-área, ver modoDensidad) solo vale donde hay muchas piezas menores que un píxel unas encima
-// de otras; donde no se pisan, la suma de áreas ya es la cobertura exacta, y un mismo relleno puede tener de las
-// dos cosas.
+// mapaSolape dice, por teselas, cómo se pisan las piezas de un relleno no nulo de geometría fina. El modelo de
+// densidad (1 - e^-área, ver modoDensidad) vale donde caen al azar unas encima de otras; donde no se pisan, o se
+// montan un poco y no dejan huecos, la cobertura es la suma de áreas (con 1 como máximo). Un mismo relleno puede
+// tener de las dos cosas y de lo que hay en medio: el orden es la parte del camino de la primera a la segunda.
 type mapaSolape struct {
-	r      IRect
-	w, h   int    // en teselas
-	exacta []bool // la tesela no tiene solapes: vale la suma de áreas
-	dudosa []bool // en lo que se miró de la tesela no hay casi nada
+	r    IRect
+	w, h int // en teselas
+	// Lo que falta en la línea de cada tesela desde lo que daría la densidad hasta lo cubierto de verdad (gana) y
+	// hasta la suma de áreas (hueco): el orden es gana/hueco. Van por separado para que al interpolar entre teselas
+	// pese más la que más distingue los dos modelos.
+	gana, hueco []float32
 }
 
 const (
-	ladoSolape   = 16 // píxeles por tesela
-	lineasSolape = 1  // líneas horizontales que se miran de cada una (con más mejora poco y cuesta mucho)
-	// minSolape: píxeles cubiertos por línea, de los ladoSolape, para fiarse de lo medido.
-	minSolape = 2.0
+	ladoSolape = 16 // píxeles por tesela; se mira una línea horizontal de cada una (con más mejora poco y cuesta mucho)
 	// maxSinSolape: parte cubierta entre suma de lo que cubre cada pieza a partir de la que no hay solape.
 	maxSinSolape = 0.97
+	// ordenMin, ordenMax: por debajo del primero lo medido no se distingue bastante del azar y vale la densidad; por
+	// encima del segundo, la suma de áreas.
+	ordenMin, ordenMax = 0.7, 0.95
 )
 
 type corteSolape struct {
@@ -36,7 +38,7 @@ type corteSolape struct {
 // medirSolape mide el solape de ps en las teselas de lim, como solapeFino pero en cada una.
 func medirSolape(ps []Polilinea, lim IRect) *mapaSolape {
 	m := &mapaSolape{r: lim, w: (lim.W() + ladoSolape - 1) / ladoSolape, h: (lim.H() + ladoSolape - 1) / ladoSolape}
-	m.exacta, m.dudosa = make([]bool, m.w*m.h), make([]bool, m.w*m.h)
+	m.gana, m.hueco = make([]float32, m.w*m.h), make([]float32, m.w*m.h)
 	var sig atomic.Int64
 	var wg sync.WaitGroup
 	for range min(runtime.NumCPU(), m.h) {
@@ -55,51 +57,15 @@ func medirSolape(ps []Polilinea, lim IRect) *mapaSolape {
 		}()
 	}
 	wg.Wait()
-	m.completar()
 	return m
 }
 
-// completar decide las teselas de las que se sabe poco (el borde de una figura que apenas asoma donde se miró):
-// como la mayoría de las de al lado de las que sí se sabe; si no hay o empatan, exactas.
-func (m *mapaSolape) completar() {
-	for f := 0; f < m.h; f++ {
-		for c := 0; c < m.w; c++ {
-			if !m.dudosa[f*m.w+c] {
-				continue
-			}
-			votos := 0
-			for g := max(f-1, 0); g <= min(f+1, m.h-1); g++ {
-				for d := max(c-1, 0); d <= min(c+1, m.w-1); d++ {
-					switch k := g*m.w + d; {
-					case m.dudosa[k]:
-					case m.exacta[k]:
-						votos++
-					default:
-						votos--
-					}
-				}
-			}
-			m.exacta[f*m.w+c] = votos >= 0
-		}
-	}
-}
-
+// fila mide las teselas de la fila f en la línea horizontal de su mitad: lo que cubren en ella las piezas juntas y,
+// píxel a píxel, lo que darían la densidad y la suma de áreas.
 func (m *mapaSolape) fila(ps []Polilinea, f int, cortes [][]corteSolape, base []int32) {
-	union, suma := make([]float64, m.w), make([]float64, m.w)
 	alto := min(ladoSolape, m.r.H()-f*ladoSolape)
-	for k := 0; k < lineasSolape; k++ {
-		// Apartada de valores redondos, para no caer justo en vértices.
-		y := float64(m.r.Y0+f*ladoSolape) + float64(alto)*(float64(k)+0.5)/lineasSolape + 0.0123
-		m.linea(ps, y, cortes, base, union, suma)
-	}
-	for c := range union {
-		m.dudosa[f*m.w+c] = suma[c] < minSolape*lineasSolape
-		m.exacta[f*m.w+c] = suma[c] > 0 && union[c] >= maxSinSolape*suma[c]
-	}
-}
-
-// linea añade a cada tesela lo que cubren en la línea horizontal y las piezas juntas (union) y por separado (suma).
-func (m *mapaSolape) linea(ps []Polilinea, y float64, cortes [][]corteSolape, base []int32, union, suma []float64) {
+	// Apartada de valores redondos, para no caer justo en vértices.
+	y := float64(m.r.Y0+f*ladoSolape) + float64(alto)*0.5 + 0.0123
 	x0 := float64(m.r.X0)
 	for c := range cortes {
 		cortes[c] = cortes[c][:0]
@@ -147,12 +113,17 @@ func (m *mapaSolape) linea(ps []Polilinea, y float64, cortes [][]corteSolape, ba
 			}
 			return 0
 		})
-		ant := float32(0)
+		ant, union := float32(0), float32(0)
+		var px [ladoSolape]float32 // suma de áreas en cada píxel de la línea
 		tramo := func(x float32) {
 			if v != 0 {
-				l := float64(x - ant)
-				union[c] += l
-				suma[c] += math.Abs(float64(v)) * l
+				union += x - ant
+				n := float32(max(v, -v))
+				for i := int(ant); i < ladoSolape && ant < x; i++ {
+					fin := min(x, float32(i+1))
+					px[i] += n * (fin - ant)
+					ant = fin
+				}
 			}
 			ant = x
 		}
@@ -161,30 +132,54 @@ func (m *mapaSolape) linea(ps []Polilinea, y float64, cortes [][]corteSolape, ba
 			v += e.d
 		}
 		tramo(ladoSolape)
+		azar, suma := float32(0), float32(0)
+		for _, s := range px {
+			if s > 0 {
+				azar += float32(1 - math.Exp(-float64(s)))
+				suma += min(s, 1)
+			}
+		}
+		m.gana[f*m.w+c], m.hueco[f*m.w+c] = union-azar, suma-azar
 	}
 }
 
-// aplicar cambia, en las teselas sin solapes, la cobertura calculada como densidad por la suma de áreas (con 1
-// como máximo), que se recupera de ella.
+// aplicar lleva la cobertura calculada como densidad hacia la suma de áreas (con 1 como máximo), que se recupera de
+// ella, según el orden de cada sitio, interpolado entre los centros de las teselas.
 func (m *mapaSolape) aplicar(cov *Cobertura) {
 	r := cov.R.Interseca(m.r)
+	// vecinas da las dos teselas entre las que cae el píxel k y el peso de la segunda.
+	vecinas := func(k, n int) (int, int, float32) {
+		t := (float32(k)+0.5)/ladoSolape - 0.5
+		a := int(math.Floor(float64(t)))
+		return max(a, 0), min(a+1, n-1), t - float32(a)
+	}
 	paralelo(r.Y0, r.Y1, r.W()*r.H(), func(ya, yb int) {
+		gana, hueco := make([]float32, m.w), make([]float32, m.w)
 		for y := ya; y < yb; y++ {
 			fila := cov.A[(y-cov.R.Y0)*cov.R.W():]
-			ex := m.exacta[(y-m.r.Y0)/ladoSolape*m.w:]
-			for x := r.X0; x < r.X1; {
-				c := (x - m.r.X0) / ladoSolape
-				fin := min(m.r.X0+(c+1)*ladoSolape, r.X1)
-				if ex[c] {
-					for ; x < fin; x++ {
-						if a := &fila[x-cov.R.X0]; *a >= 1-1/math.E {
-							*a = 1
-						} else if *a > 0 {
-							*a = float32(-math.Log1p(-float64(*a)))
-						}
-					}
+			fa, fb, q := vecinas(y-m.r.Y0, m.h)
+			for c := range gana {
+				gana[c] = m.gana[fa*m.w+c]*(1-q) + m.gana[fb*m.w+c]*q
+				hueco[c] = m.hueco[fa*m.w+c]*(1-q) + m.hueco[fb*m.w+c]*q
+			}
+			for x := r.X0; x < r.X1; x++ {
+				a := &fila[x-cov.R.X0]
+				if *a <= 0 || *a >= 1 {
+					continue
 				}
-				x = fin
+				ca, cb, q := vecinas(x-m.r.X0, m.w)
+				g, h := gana[ca]*(1-q)+gana[cb]*q, hueco[ca]*(1-q)+hueco[cb]*q
+				orden := float32(1) // sin nada que mirar cerca, la suma de áreas
+				if h > 1e-6 {
+					orden = max(0, min((g/h-ordenMin)/(ordenMax-ordenMin), 1))
+				}
+				if orden > 0 {
+					area := float32(1)
+					if *a < 1-1/math.E {
+						area = float32(-math.Log1p(-float64(*a)))
+					}
+					*a += orden * (area - *a)
+				}
 			}
 		}
 	})

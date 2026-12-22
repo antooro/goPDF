@@ -124,6 +124,29 @@ func TestFinoMezcla(t *testing.T) {
 	}
 }
 
+// Piezas finas que se montan un poco unas en otras, sin dejar huecos, cubren la zona entera; la densidad, no.
+func TestFinoMontadas(t *testing.T) {
+	lim := IRect{0, 0, 100, 100}
+	var ps []Polilinea
+	// Inclinadas, para que no caigan igual en todos los píxeles.
+	for x := -10.0; x < 110; x += 0.06 {
+		ps = append(ps, Polilinea{P: []float64{x, 0, x + 0.075, 0, x + 7.075, 100, x + 7, 100}, Cerrada: true})
+	}
+	if !geometriaFina(ps) || solapeFino(ps) >= maxSinSolape {
+		t.Fatal("no se ve fino y con solapes")
+	}
+	l := NuevasLineas()
+	LineasRelleno(ps, l)
+	cov := RasterizarModo(l, lim, modoDensidad)
+	if m := mediaCob(cov, 20, 20, 80, 80); math.Abs(m-0.713) > 0.02 {
+		t.Errorf("densidad %.3f, se esperaba 0.713", m)
+	}
+	medirSolape(ps, lim).aplicar(cov)
+	if m := mediaCob(cov, 20, 20, 80, 80); m < 0.99 {
+		t.Errorf("cobertura %.3f, se esperaba 1", m)
+	}
+}
+
 // Contornos en sentidos contrarios en un mismo píxel: si no se tocan, sus áreas se suman aunque se solapen sus
 // cajas; un agujero resta; dos iguales en sentidos contrarios no pintan nada.
 func TestOrientarContornos(t *testing.T) {
