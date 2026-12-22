@@ -838,9 +838,9 @@ func (tc *compTesela) sintetizar(reducir int) {
 			continue
 		}
 		if tc.ent != nil {
-			inversa(tc.ent, tc.w, w, h, rs.x0&1, rs.y0&1, true, enTrozos)
+			inversa53(tc.ent, tc.w, w, h, rs.x0&1, rs.y0&1, enTrozos)
 		} else {
-			inversa(tc.flo, tc.w, w, h, rs.x0&1, rs.y0&1, false, enTrozos)
+			inversa97(tc.flo, tc.w, w, h, rs.x0&1, rs.y0&1, enTrozos)
 		}
 	}
 }
