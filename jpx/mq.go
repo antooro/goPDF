@@ -1,13 +1,16 @@
 package jpx
 
+import "math/bits"
+
 // Decodificador aritmético MQ (ISO 15444-1, anexo C) y lector de bits sin codificar de los pasos «perezosos».
 
 type estadoMQ struct {
-	qe         uint32
-	nmps, nlps uint8 // estado siguiente, ya con el símbolo más probable en el bit bajo
+	q48        uint64 // qe << 48
+	qe, n      uint32 // n: lo que hay que desplazar qe para renormalizar
+	nmps, nlps uint8  // estado siguiente, ya con el símbolo más probable en el bit bajo
 }
 
-var tablaMQ = func() (t [94]estadoMQ) {
+var tablaMQ = func() (t [128]estadoMQ) {
 	base := [47]struct {
 		qe         uint32
 		nmps, nlps uint8
@@ -26,81 +29,100 @@ var tablaMQ = func() (t [94]estadoMQ) {
 	}
 	for i, e := range base {
 		for m := uint8(0); m < 2; m++ {
-			t[2*i+int(m)] = estadoMQ{e.qe, e.nmps<<1 | m, e.nlps<<1 | (m ^ e.cambia)}
+			t[2*i+int(m)] = estadoMQ{uint64(e.qe) << 48, e.qe, uint32(bits.LeadingZeros16(uint16(e.qe))), e.nmps<<1 | m, e.nlps<<1 | (m ^ e.cambia)}
 		}
 	}
 	return
 }()
 
+// mq lee los octetos por adelantado: el código es de 64 bits, con la parte que se compara en los 16 de arriba y detrás
+// los octetos que ya se han sumado, cada uno en el sitio al que habría llegado leyéndolo cuando toca.
 type mq struct {
-	c, a uint32
-	ct   int32
-	p    int
-	d    []byte // acaba en dos 0xFF, que paran la lectura
+	ct uint32 // bits de datos que quedan por debajo
+	p  int
+	d  []byte // acaba en dos 0xFF, que paran la lectura
 }
 
-func (m *mq) iniciar(d []byte) {
-	m.d, m.p = d, 0
-	m.c = uint32(d[0]) << 16
-	m.leer()
-	m.c <<= 7
+// El intervalo (a) y el código (c) van fuera, en variables de quien decodifica, para que vivan en registros. El caso
+// corriente (cae en el subintervalo de arriba y no hay que renormalizar) se escribe en cada sitio, como en bit; los
+// otros dos los hacen menos y mas.
+
+func (m *mq) iniciar(d []byte) (a uint32, c uint64) {
+	m.d, m.p, m.ct = d, 0, 0
+	// El primer octeto va ocho bits más arriba que los demás, y todo se desplaza siete.
+	c = uint64(d[0]) << 48
+	c = m.leer(c)
 	m.ct -= 7
-	m.a = 0x8000
+	return 0x8000, c << 7
 }
 
-func (m *mq) leer() {
-	if m.d[m.p] == 0xFF {
-		if b := m.d[m.p+1]; b > 0x8F {
-			m.c += 0xFF00
-			m.ct = 8
+// leer suma octetos mientras quepan.
+func (m *mq) leer(c uint64) uint64 {
+	ct, p, d := m.ct, m.p, m.d
+	for ct <= 40 {
+		if d[p] != 0xFF {
+			p++
+			c += uint64(d[p]) << (40 - ct)
+			ct += 8
+		} else if b := d[p+1]; b <= 0x8F {
+			p++
+			c += uint64(b) << (41 - ct)
+			ct += 7
 		} else {
-			m.p++
-			m.c += uint32(b) << 9
-			m.ct = 7
+			c += 0xFF << (40 - ct)
+			ct += 8
 		}
-		return
 	}
-	m.p++
-	m.c += uint32(m.d[m.p]) << 8
-	m.ct = 8
+	m.ct, m.p = ct, p
+	return c
+}
+
+// menos: el código cae en el subintervalo de abajo (a ya lleva restado qe).
+func (m *mq) menos(e *estadoMQ, cx *uint8, a uint32, c uint64) (uint32, uint32, uint64) {
+	d := uint32(*cx & 1)
+	if a < e.qe {
+		*cx = e.nmps
+	} else {
+		d ^= 1
+		*cx = e.nlps
+	}
+	if m.ct < 16 {
+		c = m.leer(c)
+	}
+	n := e.n & 31
+	m.ct -= n
+	return d, e.qe << n, c << n
+}
+
+// mas: cae en el de arriba, pero hay que renormalizar (uno o dos bits).
+func (m *mq) mas(e *estadoMQ, cx *uint8, a uint32, c uint64) (uint32, uint32, uint64) {
+	d := uint32(*cx & 1)
+	if a < e.qe {
+		d ^= 1
+		*cx = e.nlps
+	} else {
+		*cx = e.nmps
+	}
+	if m.ct < 16 {
+		c = m.leer(c)
+	}
+	n := uint32(bits.LeadingZeros16(uint16(a))) & 31
+	m.ct -= n
+	return d, a << n, c << n
 }
 
 // bit decodifica un símbolo con el contexto cx.
-func (m *mq) bit(cx *uint8) uint32 {
-	e := &tablaMQ[*cx%94]
-	d := uint32(*cx & 1)
-	m.a -= e.qe
-	if m.c>>16 < e.qe {
-		if m.a < e.qe {
-			*cx = e.nmps
-		} else {
-			d ^= 1
-			*cx = e.nlps
-		}
-		m.a = e.qe
-	} else {
-		m.c -= e.qe << 16
-		if m.a&0x8000 != 0 {
-			return d
-		}
-		if m.a < e.qe {
-			d ^= 1
-			*cx = e.nlps
-		} else {
-			*cx = e.nmps
-		}
+func (m *mq) bit(cx *uint8, a uint32, c uint64) (uint32, uint32, uint64) {
+	e := &tablaMQ[*cx&127]
+	a -= e.qe
+	if c < e.q48 {
+		return m.menos(e, cx, a, c)
 	}
-	for {
-		if m.ct == 0 {
-			m.leer()
-		}
-		m.a <<= 1
-		m.c <<= 1
-		m.ct--
-		if m.a&0x8000 != 0 {
-			return d
-		}
+	c -= e.q48
+	if a&0x8000 == 0 {
+		return m.mas(e, cx, a, c)
 	}
+	return uint32(*cx & 1), a, c
 }
 
 // crudo lee bits tal cual; detrás de un 0xFF solo van siete.

@@ -35,7 +35,7 @@ Rust.
 ## Qué entiende
 
 Xref clásica y en streams, object streams, árboles de páginas con herencia, todos los filtros habituales
-(Flate, LZW, ASCII85, ASCIIHex, RunLength, DCT), espacios de color (Device, ICC, Indexed, Separation, DeviceN,
+(Flate, LZW, ASCII85, ASCIIHex, RunLength, DCT, CCITT, JPX), espacios de color (Device, ICC, Indexed, Separation, DeviceN,
 Lab, CalRGB/CalGray), sombreados de todos los tipos (también de malla), patrones de mosaico, grupos de
 transparencia, máscaras suaves, modos de fusión, imágenes en línea, texto con fuentes TrueType, OpenType, CFF
 (también CID), Type 1 y Type 3, y contenido opcional (capas OCG y OCMD).

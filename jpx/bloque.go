@@ -2,25 +2,21 @@ package jpx
 
 // Decodificación de un bloque de código (ISO 15444-1, anexo D): tres pasos por plano de bits.
 
-// Por muestra: qué vecinas son ya significativas, el signo de las cuatro de los lados y su propio estado.
+// El estado se guarda por columnas de cuatro filas («franjas», el orden en que se recorre el bloque), una palabra cada
+// una. Los 18 bits de abajo dicen qué muestras son ya significativas en la columna y las que la rodean, seis filas de
+// tres (izquierda, centro, derecha) empezando por la de encima; desplazando 3·fila, los nueve primeros son siempre la
+// muestra y sus vecinas. Así una columna sin nada que hacer se salta de una vez.
 const (
-	sNE = 1 << iota
-	sSE
-	sSW
-	sNW
-	sN
-	sE
-	sS
-	sW
-	negN
-	negE
-	negS
-	negW
-	fSig
-	fRef      // ya refinada alguna vez
-	fVis      // vista en el primer paso de este plano
-	vecinas   = 0xFF
-	delSurSig = sS | sSE | sSW | negS // lo que no se mira en modo causal
+	muestra   = 1 << 4  // la propia muestra, tras desplazar
+	vecinas   = 0x1EF   // las ocho de alrededor
+	fNeg      = 1 << 19 // es negativa
+	fRef      = 1 << 20 // ya refinada alguna vez
+	fVis      = 1 << 21 // vista en el primer paso de este plano
+	negArriba = 1 << 18 // signo de la muestra de encima de la columna
+	negDebajo = 1 << 31 // y de la de debajo
+
+	columna = muestra | muestra<<3 | muestra<<6 | muestra<<9
+	vistas4 = fVis | fVis<<3 | fVis<<6 | fVis<<9
 )
 
 const (
@@ -47,16 +43,10 @@ const (
 	bandaHH
 )
 
-var tablaZC = func() (t [4][256]uint8) {
-	b := func(f, m int) int {
-		if f&m != 0 {
-			return 1
-		}
-		return 0
-	}
-	for f := 0; f < 256; f++ {
-		h, v := b(f, sE)+b(f, sW), b(f, sN)+b(f, sS)
-		d := b(f, sNE) + b(f, sSE) + b(f, sSW) + b(f, sNW)
+var tablaZC = func() (t [4][512]uint8) {
+	for f := 0; f < 512; f++ {
+		h, v := f>>3&1+f>>5&1, f>>1&1+f>>7&1
+		d := f&1 + f>>2&1 + f>>6&1 + f>>8&1
 		lados := func(h, v int) uint8 {
 			switch {
 			case h == 2:
@@ -90,32 +80,19 @@ var tablaZC = func() (t [4][256]uint8) {
 	return
 }()
 
-// tablaSC, por los bits 4-11 de la muestra: contexto del signo y, en el bit 7, si hay que invertirlo.
+// tablaSC: contexto del signo y, en el bit 7, si hay que invertirlo. El índice lleva qué vecinas de los lados son
+// significativas (arriba, izquierda, derecha, abajo) y, en los cuatro bits de encima, si son negativas.
 var tablaSC = func() (t [256]uint8) {
-	for i := range t {
-		f := i << 4
-		una := func(s, n int) int {
-			switch {
-			case f&s == 0:
-				return 0
-			case f&n != 0:
-				return -1
-			}
-			return 1
+	for f := range t {
+		una := func(k int) int {
+			return (f >> k & 1) * (1 - 2*(f>>(k+4)&1))
 		}
-		h := max(-1, min(1, una(sE, negE)+una(sW, negW)))
-		v := max(-1, min(1, una(sN, negN)+una(sS, negS)))
+		v, h := max(-1, min(1, una(0)+una(3))), max(-1, min(1, una(1)+una(2)))
 		inv := uint8(0)
 		if h < 0 || h == 0 && v < 0 {
 			h, v, inv = -h, -v, 0x80
 		}
-		c := 0
-		if h == 1 {
-			c = 3 + v
-		} else {
-			c = v
-		}
-		t[i] = uint8(ctxSigno+c) | inv
+		t[f] = uint8(ctxSigno+3*h+v) | inv
 	}
 	return
 }()
@@ -123,19 +100,21 @@ var tablaSC = func() (t [256]uint8) {
 // descodificador guarda lo que se reutiliza de un bloque a otro.
 type descodificador struct {
 	w, h  int
-	paso  int // de fila a fila en f
+	paso  int // de franja a franja en f
 	v     []int32
-	f     []uint16
-	cx    [19]uint8
+	f     []uint32
+	cx    [32]uint8
 	mq    mq
+	a     uint32 // del mq, entre paso y paso
+	c     uint64
 	cru   crudo
 	datos []byte
-	zc    *[256]uint8
+	zc    *[512]uint8
 	causa bool
 }
 
 func (t *descodificador) contextos() {
-	t.cx = [19]uint8{}
+	t.cx = [32]uint8{}
 	t.cx[0] = 4 << 1
 	t.cx[ctxRacha] = 3 << 1
 	t.cx[ctxUni] = 46 << 1
@@ -146,7 +125,7 @@ func (t *descodificador) bloque(b *bloque, banda, planos, estilo int) {
 	w, h := int(b.x1-b.x0), int(b.y1-b.y0)
 	t.w, t.h, t.paso = w, h, w+2
 	t.v = limpio(t.v, w*h)
-	t.f = limpio(t.f, (w+2)*(h+2))
+	t.f = limpio(t.f, (w+2)*((h+3)/4+2))
 	t.zc = &tablaZC[banda]
 	t.causa = estilo&estCausal != 0
 	t.contextos()
@@ -173,7 +152,7 @@ func (t *descodificador) bloque(b *bloque, banda, planos, estilo int) {
 			t.cru.iniciar(t.datos)
 		} else {
 			t.datos = append(t.datos, 0xFF, 0xFF)
-			t.mq.iniciar(t.datos)
+			t.a, t.c = t.mq.iniciar(t.datos)
 		}
 		for range s.pasos {
 			if bp < 0 {
@@ -192,7 +171,7 @@ func (t *descodificador) bloque(b *bloque, banda, planos, estilo int) {
 				t.limpiar(uint(bp))
 				if estilo&estSimbolos != 0 {
 					for range 4 {
-						t.mq.bit(&t.cx[ctxUni])
+						_, t.a, t.c = t.mq.bit(&t.cx[ctxUni], t.a, t.c)
 					}
 				}
 			}
@@ -217,126 +196,171 @@ func limpio[T any](s []T, n int) []T {
 	return s
 }
 
-// marcar avisa a las vecinas de la muestra i de que ya es significativa (neg: 1 si es negativa).
-func (t *descodificador) marcar(i int, neg uint32) {
-	f, p, n := t.f, t.paso, uint16(neg)
-	f[i-p-1] |= sSE
-	f[i-p] |= sS | n*negS
-	f[i-p+1] |= sSW
-	f[i-1] |= sE | n*negE
-	f[i] |= fSig
-	f[i+1] |= sW | n*negW
-	f[i+p-1] |= sNE
-	f[i+p] |= sN | n*negN
-	f[i+p+1] |= sNW
+// marcar apunta que la muestra k de la columna i ya es significativa (neg: 1 si es negativa).
+func (t *descodificador) marcar(i int, k uint, neg uint32) {
+	f, p := t.f, t.paso
+	c := f[i-1 : i+2 : i+2]
+	c[0] |= 1 << 5 << (3 * k)
+	c[1] |= (muestra | neg*fNeg) << (3 * k)
+	c[2] |= 1 << 3 << (3 * k)
+	if k == 0 && !t.causa { // en modo causal, la franja de arriba no se entera
+		c = f[i-p-1 : i-p+2 : i-p+2]
+		c[0] |= 1 << 17
+		c[1] |= 1<<16 | neg*negDebajo
+		c[2] |= 1 << 15
+	}
+	if k == 3 {
+		c = f[i+p-1 : i+p+2 : i+p+2]
+		c[0] |= 1 << 2
+		c[1] |= 1<<1 | neg*negArriba
+		c[2] |= 1
+	}
 }
 
-func (t *descodificador) signo(f uint16) uint32 {
-	c := tablaSC[f>>4&0xFF]
-	return t.mq.bit(&t.cx[c&0x7F]) ^ uint32(c>>7)
+// signos da el índice en tablaSC de la muestra k de la columna i.
+func (t *descodificador) signos(i int, k uint) uint32 {
+	c := t.f[i-1 : i+2 : i+2]
+	f := c[1]
+	g := f >> (3 * k)
+	arriba := f >> 18 & 1
+	if k > 0 {
+		arriba = f >> (19 + 3*(k-1)) & 1
+	}
+	return g>>1&1 | g>>2&2 | g>>3&4 | g>>4&8 | arriba<<4 | c[0]>>(19+3*k)&1<<5 | c[2]>>(19+3*k)&1<<6 | f>>(22+3*k)&1<<7
 }
 
 func conSigno(v int32, neg uint32) int32 { return (v ^ -int32(neg)) + int32(neg) }
 
+// nueva decodifica el signo de la muestra k de la columna i, que acaba de hacerse significativa.
+func (t *descodificador) nueva(i int, k uint, v *int32, valor int32, a uint32, c uint64) (uint32, uint64) {
+	q := tablaSC[t.signos(i, k)&0xFF]
+	var s uint32
+	s, a, c = t.mq.bit(&t.cx[q&31], a, c)
+	s ^= uint32(q >> 7)
+	*v = conSigno(valor, s)
+	t.marcar(i, k, s)
+	return a, c
+}
+
 func (t *descodificador) significar(bp uint) {
 	nuevo := int32(3) << bp
+	a, c := t.a, t.c
+	w, cx, zc := t.w, &t.cx, t.zc
 	for y0 := 0; y0 < t.h; y0 += 4 {
-		y1 := min(y0+4, t.h)
-		for x := 0; x < t.w; x++ {
-			for y := y0; y < y1; y++ {
-				i := (y+1)*t.paso + x + 1
-				f := t.f[i]
-				if t.causa && y == y0+3 {
-					f &^= delSurSig
-				}
-				if f&vecinas == 0 || f&fSig != 0 {
+		n := uint(min(4, t.h-y0))
+		i0 := (y0/4+1)*t.paso + 1
+		fs := t.f[i0 : i0+w]
+		for x := range fs {
+			if fs[x] == 0 {
+				continue
+			}
+			for k := uint(0); k < n; k++ {
+				f := fs[x] >> (3 * k & 31)
+				if f&vecinas == 0 || f&muestra != 0 {
 					continue
 				}
-				if t.mq.bit(&t.cx[t.zc[f&vecinas]]) != 0 {
-					s := t.signo(f)
-					t.v[y*t.w+x] = conSigno(nuevo, s)
-					t.marcar(i, s)
+				q := &cx[zc[f&511]&31]
+				e := &tablaMQ[*q&127]
+				d := uint32(*q & 1)
+				a -= e.qe
+				if c < e.q48 {
+					d, a, c = t.mq.menos(e, q, a, c)
+				} else if c -= e.q48; a&0x8000 == 0 {
+					d, a, c = t.mq.mas(e, q, a, c)
 				}
-				t.f[i] |= fVis
+				if d != 0 {
+					a, c = t.nueva(i0+x, k, &t.v[(y0+int(k))*w+x], nuevo, a, c)
+				}
+				fs[x] |= fVis << (3 * k & 31)
 			}
 		}
 	}
+	t.a, t.c = a, c
 }
 
 func (t *descodificador) significarCrudo(bp uint) {
 	nuevo := int32(3) << bp
 	for y0 := 0; y0 < t.h; y0 += 4 {
-		y1 := min(y0+4, t.h)
+		n := uint(min(4, t.h-y0))
+		i0 := (y0/4+1)*t.paso + 1
 		for x := 0; x < t.w; x++ {
-			for y := y0; y < y1; y++ {
-				i := (y+1)*t.paso + x + 1
-				f := t.f[i]
-				if t.causa && y == y0+3 {
-					f &^= delSurSig
-				}
-				if f&vecinas == 0 || f&fSig != 0 {
+			for k := uint(0); k < n; k++ {
+				f := t.f[i0+x] >> (3 * k)
+				if f&vecinas == 0 || f&muestra != 0 {
 					continue
 				}
 				if t.cru.bit() != 0 {
 					s := t.cru.bit()
-					t.v[y*t.w+x] = conSigno(nuevo, s)
-					t.marcar(i, s)
+					t.v[(y0+int(k))*t.w+x] = conSigno(nuevo, s)
+					t.marcar(i0+x, k, s)
 				}
-				t.f[i] |= fVis
+				t.f[i0+x] |= fVis << (3 * k)
 			}
 		}
 	}
 }
 
-// ajustar añade el bit d del plano a un valor que ya tenía el medio de reconstrucción puesto en él.
+// ajustar añade el bit d del plano a un valor que ya tenía el medio de reconstrucción puesto en él: suma medio si el
+// bit es 1 y lo resta si es 0, en valor absoluto.
 func ajustar(v int32, d uint32, medio int32) int32 {
-	if (d != 0) == (v > 0) {
-		return v + medio
-	}
-	return v - medio
+	m := v>>31 ^ (int32(d) - 1) // 0: suma; -1: resta
+	return v + (medio ^ m) - m
 }
 
 func (t *descodificador) refinar(bp uint) {
 	medio := int32(1) << bp
+	a, c := t.a, t.c
+	w, cx := t.w, &t.cx
 	for y0 := 0; y0 < t.h; y0 += 4 {
-		y1 := min(y0+4, t.h)
-		for x := 0; x < t.w; x++ {
-			for y := y0; y < y1; y++ {
-				i := (y+1)*t.paso + x + 1
-				f := t.f[i]
-				if f&(fSig|fVis) != fSig {
+		n := uint(min(4, t.h-y0))
+		i0 := (y0/4+1)*t.paso + 1
+		fs := t.f[i0 : i0+w]
+		for x, f0 := range fs {
+			if f0&columna == 0 {
+				continue
+			}
+			for k := uint(0); k < n; k++ {
+				f := f0 >> (3 * k & 31)
+				if f&(muestra|fVis) != muestra {
 					continue
 				}
-				if t.causa && y == y0+3 {
-					f &^= delSurSig
-				}
-				c := ctxRef
+				q := &cx[ctxRef]
 				if f&fRef != 0 {
-					c = ctxRef + 2
+					q = &cx[ctxRef+2]
 				} else if f&vecinas != 0 {
-					c = ctxRef + 1
+					q = &cx[ctxRef+1]
 				}
-				v := &t.v[y*t.w+x]
-				*v = ajustar(*v, t.mq.bit(&t.cx[c]), medio)
-				t.f[i] |= fRef
+				e := &tablaMQ[*q&127]
+				d := uint32(*q & 1)
+				a -= e.qe
+				if c < e.q48 {
+					d, a, c = t.mq.menos(e, q, a, c)
+				} else if c -= e.q48; a&0x8000 == 0 {
+					d, a, c = t.mq.mas(e, q, a, c)
+				}
+				v := &t.v[(y0+int(k))*w+x]
+				*v = ajustar(*v, d, medio)
+				f0 |= fRef << (3 * k & 31)
 			}
+			fs[x] = f0
 		}
 	}
+	t.a, t.c = a, c
 }
 
 func (t *descodificador) refinarCrudo(bp uint) {
 	medio := int32(1) << bp
 	for y0 := 0; y0 < t.h; y0 += 4 {
-		y1 := min(y0+4, t.h)
+		n := uint(min(4, t.h-y0))
+		i0 := (y0/4+1)*t.paso + 1
 		for x := 0; x < t.w; x++ {
-			for y := y0; y < y1; y++ {
-				i := (y+1)*t.paso + x + 1
-				if t.f[i]&(fSig|fVis) != fSig {
+			for k := uint(0); k < n; k++ {
+				if t.f[i0+x]>>(3*k)&(muestra|fVis) != muestra {
 					continue
 				}
-				v := &t.v[y*t.w+x]
+				v := &t.v[(y0+int(k))*t.w+x]
 				*v = ajustar(*v, t.cru.bit(), medio)
-				t.f[i] |= fRef
+				t.f[i0+x] |= fRef << (3 * k)
 			}
 		}
 	}
@@ -344,43 +368,45 @@ func (t *descodificador) refinarCrudo(bp uint) {
 
 func (t *descodificador) limpiar(bp uint) {
 	nuevo := int32(3) << bp
+	a, c := t.a, t.c
+	w, cx, zc := t.w, &t.cx, t.zc
 	for y0 := 0; y0 < t.h; y0 += 4 {
-		y1 := min(y0+4, t.h)
-		for x := 0; x < t.w; x++ {
-			y := y0
-			pendiente := false // la muestra y ya se sabe significativa: falta el signo
-			if y1-y0 == 4 {
-				i := (y0+1)*t.paso + x + 1
-				f3 := t.f[i+3*t.paso]
-				if t.causa {
-					f3 &^= delSurSig
+		n := uint(min(4, t.h-y0))
+		i0 := (y0/4+1)*t.paso + 1
+		fs := t.f[i0 : i0+w]
+		for x := range fs {
+			k := uint(0)
+			if fs[x] == 0 && n == 4 {
+				var d, r, s uint32
+				if d, a, c = t.mq.bit(&cx[ctxRacha], a, c); d == 0 {
+					continue
 				}
-				if (t.f[i]|t.f[i+t.paso]|t.f[i+2*t.paso]|f3)&(vecinas|fSig|fVis) == 0 {
-					if t.mq.bit(&t.cx[ctxRacha]) == 0 {
-						continue
-					}
-					r := t.mq.bit(&t.cx[ctxUni]) << 1
-					r |= t.mq.bit(&t.cx[ctxUni])
-					y += int(r)
-					pendiente = true
+				r, a, c = t.mq.bit(&cx[ctxUni], a, c)
+				s, a, c = t.mq.bit(&cx[ctxUni], a, c)
+				k = uint(r<<1 | s)
+				a, c = t.nueva(i0+x, k, &t.v[(y0+int(k))*w+x], nuevo, a, c)
+				k++
+			}
+			for ; k < n; k++ {
+				f := fs[x] >> (3 * k & 31)
+				if f&(muestra|fVis) != 0 {
+					continue
+				}
+				q := &cx[zc[f&511]&31]
+				e := &tablaMQ[*q&127]
+				d := uint32(*q & 1)
+				a -= e.qe
+				if c < e.q48 {
+					d, a, c = t.mq.menos(e, q, a, c)
+				} else if c -= e.q48; a&0x8000 == 0 {
+					d, a, c = t.mq.mas(e, q, a, c)
+				}
+				if d != 0 {
+					a, c = t.nueva(i0+x, k, &t.v[(y0+int(k))*w+x], nuevo, a, c)
 				}
 			}
-			for ; y < y1; y++ {
-				i := (y+1)*t.paso + x + 1
-				f := t.f[i]
-				if t.causa && y == y0+3 {
-					f &^= delSurSig
-				}
-				if pendiente || f&(fSig|fVis) == 0 {
-					if pendiente || t.mq.bit(&t.cx[t.zc[f&vecinas]]) != 0 {
-						s := t.signo(f)
-						t.v[y*t.w+x] = conSigno(nuevo, s)
-						t.marcar(i, s)
-					}
-					pendiente = false
-				}
-				t.f[i] &^= fVis
-			}
+			fs[x] &^= vistas4
 		}
 	}
+	t.a, t.c = a, c
 }
