@@ -2,6 +2,7 @@ package render
 
 import (
 	"math"
+	"slices"
 	"sort"
 )
 
@@ -283,11 +284,13 @@ func intersecar(a, b *tramos, dst *tramos, quitado func(sy int, x0, x1 float64))
 	sy0, sy1 := max(a.sy0, b.sy0), min(a.sy1, b.sy1)
 	if quitado != nil {
 		for sy := a.sy0; sy < a.sy1; sy++ {
-			if sy < sy0 || sy >= sy1 {
-				f := a.fila(sy)
-				for i := 0; i+1 < len(f); i += 2 {
-					quitado(sy, f[i], f[i+1])
-				}
+			if sy == sy0 && sy1 > sy0 {
+				sy = sy1 - 1
+				continue
+			}
+			f := a.fila(sy)
+			for i := 0; i+1 < len(f); i += 2 {
+				quitado(sy, f[i], f[i+1])
 			}
 		}
 	}
@@ -298,11 +301,16 @@ func intersecar(a, b *tramos, dst *tramos, quitado func(sy int, x0, x1 float64))
 		sy1 = sy0
 	}
 	n := sy1 - sy0
-	ini := dst.ini[:0]
-	iv := dst.iv[:0]
-	ini = append(ini, 0)
-	for sy := sy0; sy < sy1; sy++ {
-		fa, fb := a.fila(sy), b.fila(sy)
+	ini := slices.Grow(dst.ini[:0], n+1)[:n+1]
+	iv := slices.Grow(dst.iv[:0], 2*n)
+	ini[0] = 0
+	var inia, inib []int32
+	if n > 0 {
+		inia, inib = a.ini[sy0-a.sy0:][:n+1], b.ini[sy0-b.sy0:][:n+1]
+	}
+	for k := range n {
+		sy := sy0 + k
+		fa, fb := a.iv[inia[k]:inia[k+1]], b.iv[inib[k]:inib[k+1]]
 		if len(fa) == 2 && len(fb) == 2 {
 			// Lo más común: un intervalo en cada uno.
 			x0, x1 := max(fa[0], fb[0]), min(fa[1], fb[1])
@@ -319,7 +327,7 @@ func intersecar(a, b *tramos, dst *tramos, quitado func(sy int, x0, x1 float64))
 			} else if quitado != nil {
 				quitado(sy, fa[0], fa[1])
 			}
-			ini = append(ini, int32(len(iv)))
+			ini[k+1] = int32(len(iv))
 			continue
 		}
 		inicio := len(iv)
@@ -358,9 +366,8 @@ func intersecar(a, b *tramos, dst *tramos, quitado func(sy int, x0, x1 float64))
 				}
 			}
 		}
-		ini = append(ini, int32(len(iv)))
+		ini[k+1] = int32(len(iv))
 	}
-	_ = n
 	dst.sy0, dst.sy1, dst.ini, dst.iv = sy0, sy1, ini, iv
 	return dst
 }

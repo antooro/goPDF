@@ -1005,20 +1005,30 @@ func marcarTri(gan []uint32, R IRect, ax, ay, bx, by, cx, cy float64, t uint32) 
 	if den == 0 {
 		return
 	}
+	// Coordenadas baricéntricas: w0 y w1 son lineales en x y en y.
 	inv := 1 / den
+	w0x, w0y := (by-cy)*inv, (cx-bx)*inv
+	w1x, w1y := (cy-ay)*inv, (ax-cx)*inv
 	W := R.W()
+	dx := float64(x0) + 0.5 - cx
 	for y := y0; y <= y1; y++ {
-		py := float64(y) + 0.5
-		for x := x0; x <= x1; x++ {
-			px := float64(x) + 0.5
-			w0 := ((by-cy)*(px-cx) + (cx-bx)*(py-cy)) * inv
-			w1 := ((cy-ay)*(px-cx) + (ax-cx)*(py-cy)) * inv
-			w2 := 1 - w0 - w1
+		dy := float64(y) + 0.5 - cy
+		f0, f1 := w0y*dy, w1y*dy
+		fila := gan[(y-R.Y0)*W+x0-R.X0:]
+		fila = fila[:x1-x0+1]
+		dentro := false
+		for i := range fila {
+			px := dx + float64(i)
+			w0, w1 := w0x*px+f0, w1x*px+f1
 			const eps = -1e-9
-			if w0 < eps || w1 < eps || w2 < eps {
+			if min(w0, w1, 1-w0-w1) < eps {
+				if dentro {
+					break // es convexo: a la derecha ya no hay más
+				}
 				continue
 			}
-			p := &gan[(y-R.Y0)*W+(x-R.X0)]
+			dentro = true
+			p := &fila[i]
 			for {
 				v := atomic.LoadUint32(p)
 				if v >= t || atomic.CompareAndSwapUint32(p, v, t) {

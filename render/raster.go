@@ -507,7 +507,9 @@ func linea(acc []float32, rng []int32, w, ya, yb int, x0, y0, x1, y1 float64) {
 	if y1 > fyb {
 		y1 = fyb
 	}
-	st := w + 2
+	st, fw := w+2, float64(w)
+	xr := x // por dónde sigue la recta; x va siempre dentro de [0, w], a salvo del redondeo del recorte horizontal
+	x = min(max(x, 0), fw)
 	yi0 := int(y0)
 	yi1 := int(math.Ceil(y1))
 	for y := yi0; y < yi1; y++ {
@@ -516,43 +518,19 @@ func linea(acc []float32, rng []int32, w, ya, yb int, x0, y0, x1, y1 float64) {
 		if dy <= 0 {
 			continue
 		}
-		xn := x + dxdy*dy
-		// Errores de redondeo del recorte horizontal: siempre dentro de [0, w].
-		if xn < 0 {
-			xn = 0
-		} else if xn > float64(w) {
-			xn = float64(w)
-		}
-		if x < 0 {
-			x = 0
-		} else if x > float64(w) {
-			x = float64(w)
-		}
+		xn := min(max(xr+dxdy*dy, 0), fw)
 		d := dy * dir
-		base := y * st
-		xa, xb := x, xn
-		if xa > xb {
-			xa, xb = xb, xa
-		}
-		if xb > float64(w) {
-			xb = float64(w)
-		}
-		if xa > xb {
-			xa = xb
-		}
+		xa, xb := min(x, xn), max(x, xn)
 		xaf := math.Floor(xa)
 		xai := int(xaf)
 		xbc := math.Ceil(xb)
 		xbi := int(xbc)
 		// Celdas tocadas en esta fila: de xai a max(xbi, xai+1).
 		if rng != nil {
-			if int32(xai) < rng[2*y] {
-				rng[2*y] = int32(xai)
-			}
-			if t := int32(max(xbi, xai+1)); t > rng[2*y+1] {
-				rng[2*y+1] = t
-			}
+			q := rng[2*y : 2*y+2 : 2*y+2]
+			q[0], q[1] = min(q[0], int32(xai)), max(q[1], int32(max(xbi, xai+1)))
 		}
+		base := y * st
 		if xbi <= xai+1 {
 			xmf := 0.5*(x+xn) - xaf
 			acc[base+xai] += float32(d - d*xmf)
@@ -578,7 +556,7 @@ func linea(acc []float32, rng []int32, w, ya, yb int, x0, y0, x1, y1 float64) {
 			}
 			acc[base+xbi] += float32(d * am)
 		}
-		x = xn
+		x, xr = xn, xn
 	}
 }
 

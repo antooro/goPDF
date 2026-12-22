@@ -98,7 +98,7 @@ func (p *texto) decodificar(q *deco, m *mapa, t *arit, l *lector, cx *ctxTexto, 
 				q.gastarRefinar(w, h)
 				b = a.refinar(w, h, p.plR, b, dw>>1+dx, dh>>1+dy, false, p.atR, cxR)
 			}
-			q.gastar(32 + b.h*b.paso)
+			q.gastar(128 + b.h*b.paso)
 			derecha, abajo := p.esquina >= 2, p.esquina&1 == 0
 			x, y := s, v
 			if p.transpuesta {

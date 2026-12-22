@@ -121,8 +121,9 @@ func tramosOp(op *opRecorte, lo, hi int, t *tramos) *tramos {
 	} else {
 		t.iv = make([]float64, 2*n)
 	}
+	nada := math.NaN()
 	for k := range t.iv {
-		t.iv[k] = math.NaN()
+		t.iv[k] = nada
 	}
 	sy1 = t.sy1
 	y := func(j int) float64 { return P[2*((op.kmin+j)%m)+1] } // y del vértice j del recorrido
@@ -142,9 +143,10 @@ func tramosOp(op *opRecorte, lo, hi int, t *tramos) *tramos {
 			return
 		}
 		dxdy := (x1 - x0) / (y1 - y0)
-		for sy := a; sy < b; sy++ {
-			yc := (float64(sy) + 0.5) / SUB
-			t.iv[2*(sy-sy0)+lado] = x0 + (yc-y0)*dxdy
+		iv := t.iv[2*(a-sy0)+lado : 2*(b-sy0-1)+lado+1]
+		for i := 0; i < len(iv); i += 2 {
+			yc := (float64(a+i>>1) + 0.5) / SUB
+			iv[i] = x0 + (yc-y0)*dxdy
 		}
 	}
 	nu := op.nu
@@ -162,17 +164,16 @@ func tramosOp(op *opRecorte, lo, hi int, t *tramos) *tramos {
 	}
 	lx0, lx1 := float64(lim.X0), float64(lim.X1)
 	w := 0
-	for k := 0; k < n; k++ {
-		x0, x1 := t.iv[2*k], t.iv[2*k+1]
-		if x0 > x1 {
-			x0, x1 = x1, x0
-		}
-		x0, x1 = max(x0, lx0), min(x1, lx1)
+	fin := t.ini[1 : n+1]
+	for k := range fin {
+		f := t.iv[2*k : 2*k+2 : 2*k+2]
+		x0, x1 := max(min(f[0], f[1]), lx0), min(max(f[0], f[1]), lx1)
 		if x1 > x0 { // falso también con NaN
-			t.iv[w], t.iv[w+1] = x0, x1
+			d := t.iv[w : w+2 : w+2]
+			d[0], d[1] = x0, x1
 			w += 2
 		}
-		t.ini[k+1] = int32(w)
+		fin[k] = int32(w)
 	}
 	t.iv = t.iv[:w]
 	return t

@@ -42,7 +42,13 @@ type Lector struct {
 	ct uint32 // bits de datos que quedan por debajo
 	p  int
 	d  []byte // acaba en dos 0xFF, que paran la lectura
+
+	sobra int // octetos dados después del final
 }
+
+// Agotado dice si los datos se acabaron hace tanto que lo que se decodifique ya no significa nada: quien codifica puede
+// ahorrarse los últimos octetos, pero no tantos.
+func (m *Lector) Agotado() bool { return m.sobra > 64 }
 
 // El intervalo (a) y el código (c) van fuera, en variables de quien decodifica, para que vivan en registros. El caso
 // corriente (cae en el subintervalo de arriba y no hay que renormalizar) se escribe en cada sitio, como en Bit; los
@@ -50,7 +56,7 @@ type Lector struct {
 
 // Iniciar empieza a leer d, que acaba en dos 0xFF añadidos.
 func (m *Lector) Iniciar(d []byte) (a uint32, c uint64) {
-	m.d, m.p, m.ct = d, 0, 0
+	m.d, m.p, m.ct, m.sobra = d, 0, 0, 0
 	// El primer octeto va ocho bits más arriba que los demás, y todo se desplaza siete.
 	c = uint64(d[0]) << 48
 	c = m.leer(c)
@@ -73,6 +79,7 @@ func (m *Lector) leer(c uint64) uint64 {
 		} else {
 			c += 0xFF << (40 - ct)
 			ct += 8
+			m.sobra++
 		}
 	}
 	m.ct, m.p = ct, p

@@ -55,6 +55,9 @@ func (t *arit) generica(w, h, tipo int, tpgd bool, ats []at, cx []uint8, saltar 
 	a, c := t.a, t.c
 	n1, p1, n2, p2, queda := pl.n1, pl.p1, pl.n2, pl.p2, pl.queda
 	for y := range h {
+		if t.mq.Agotado() {
+			break // fichero cortado o roto: se queda lo que haya
+		}
 		o := m.fila(y)
 		if tpgd {
 			var d uint32
@@ -167,6 +170,9 @@ func (t *arit) refinar(w, h, tipo int, ref *mapa, dx, dy int, tpgr bool, ats []a
 	repetida := uint32(0)
 	cx = cx[:1<<13]
 	for y := range h {
+		if t.mq.Agotado() {
+			break
+		}
 		if tpgr {
 			repetida ^= t.bit(&cx[tipica])
 		}

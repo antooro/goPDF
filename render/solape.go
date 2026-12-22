@@ -30,9 +30,12 @@ const (
 	ordenMin, ordenMax = 0.7, 0.95
 )
 
-type corteSolape struct {
-	x float32
-	d int32
+// corteSolape es un corte de la línea con un borde: su x (float32, nunca negativa) en los bits altos, para que ordenar los
+// cortes sea ordenar enteros, y en el bajo si el borde suma una vuelta.
+type corteSolape uint64
+
+func nuevoCorte(x float32, d int32) corteSolape {
+	return corteSolape(math.Float32bits(x+0))<<32 | corteSolape(d+1)>>1
 }
 
 // medirSolape mide el solape de ps en las teselas de lim, como solapeFino pero en cada una.
@@ -93,7 +96,7 @@ func (m *mapaSolape) fila(ps []Polilinea, f int, cortes [][]corteSolape, base []
 					if u := x - float64(c*ladoSolape); u < 0 {
 						base[c] += d
 					} else {
-						cortes[c] = append(cortes[c], corteSolape{float32(u), d})
+						cortes[c] = append(cortes[c], nuevoCorte(float32(u), d))
 					}
 				}
 			}
@@ -104,15 +107,7 @@ func (m *mapaSolape) fila(ps []Polilinea, f int, cortes [][]corteSolape, base []
 	for c := range cortes {
 		v += base[c]
 		k := cortes[c]
-		slices.SortFunc(k, func(a, b corteSolape) int {
-			switch {
-			case a.x < b.x:
-				return -1
-			case a.x > b.x:
-				return 1
-			}
-			return 0
-		})
+		slices.Sort(k)
 		ant, union := float32(0), float32(0)
 		var px [ladoSolape]float32 // suma de áreas en cada píxel de la línea
 		tramo := func(x float32) {
@@ -128,8 +123,8 @@ func (m *mapaSolape) fila(ps []Polilinea, f int, cortes [][]corteSolape, base []
 			ant = x
 		}
 		for _, e := range k {
-			tramo(e.x)
-			v += e.d
+			tramo(math.Float32frombits(uint32(e >> 32)))
+			v += int32(e&1)*2 - 1
 		}
 		tramo(ladoSolape)
 		azar, suma := float32(0), float32(0)
