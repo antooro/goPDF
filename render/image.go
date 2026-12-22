@@ -26,6 +26,7 @@ type imagenDec struct {
 	// Reducción exacta (ver cortes.go): un elemento por píxel, desde (x0, y0), del revés si invX/invY.
 	exacta     bool
 	invX, invY bool
+	opaca      bool // toda: el alfa de cada elemento es 1
 	cx, cy     *cortesEje
 }
 
@@ -155,11 +156,34 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 	recta := f.inv[1] == 0 // toda la fila cae a la misma altura de la imagen
 	var fila0, fila1 []float32
 	var wy0, wy1 float32
+	xa, xb := x1, x1
+	if im.opaca {
+		// Con los cuatro vecinos dentro, de una vez. En una imagen opaca los pesos suman uno.
+		u, v := f.inv.Aplicar(float64(x0)+0.5, py)
+		u0, v0 := u*W-0.5, (1-v)*H-0.5
+		du, dv := f.inv[0]*W, -f.inv[1]*H
+		a, b := tramoDentro(u0, du, 0, W-1, 0, x1-x0)
+		if a, b = tramoDentro(v0, dv, 0, H-1, a, b); a < b {
+			o := out[4*a : 4*b]
+			clear(o)
+			bilineal(o, im.px, im.w, u0, v0, du, dv, a, 1)
+			for i := 3; i < len(o); i += 4 {
+				o[i] = 1
+			}
+			xa, xb = x0+a, x0+b
+		}
+	}
+	primera := true
 	for x := x0; x < x1; x++ {
+		if x == xa {
+			x = xb - 1
+			continue
+		}
 		u, v := f.inv.Aplicar(float64(x)+0.5, py)
 		// Bilineal. La fila 0 de la imagen está arriba (v = 1).
 		fx := u*W - 0.5
-		if !recta || x == x0 {
+		if !recta || primera {
+			primera = false
 			fy := (1-v)*H - 0.5
 			iy := int(math.Floor(fy))
 			wy1 = float32(fy - float64(iy))
@@ -222,6 +246,9 @@ func (it *Interprete) decodificarImagen(s *pdf.Stream, g rejilla) *imagenDec {
 	it.c.mu.Unlock()
 	return img
 }
+
+// minReducirParalelo: octetos comprimidos a partir de los que una imagen se infla y reduce a la vez.
+var minReducirParalelo = 32 << 20
 
 // decodificar lee una imagen (de XObject o en línea). datos, si no es nil, son los bytes en línea.
 func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recursos pdf.Dict) *imagenDec {
@@ -413,12 +440,14 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			tablaIdx[v] = [3]float32{r, g, b}
 		}
 	}
-	if rapido && s != nil && len(s.Raw) > 32<<20 && flateSimple(d, s) {
+	hecha := false // ya reducida, por otro camino
+	if rapido && s != nil && len(s.Raw) > minReducirParalelo && flateSimple(d, s) {
 		if reducirParalelo(s.Raw, img, w, h, n) {
-			return img
+			hecha = true
+		} else {
+			// Se sigue por el camino normal (que ya sabe tratar datos rotos).
+			clear(img.px)
 		}
-		// Si falla, se sigue por el camino normal (que ya sabe tratar datos rotos).
-		clear(img.px)
 	}
 	unBit := bpc == 1 && n == 1 && bytesFila*h <= maxOctetosBits
 	if unBit {
@@ -442,6 +471,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			bitsJB = leerBits(br, bytesFila*h)
 		}
 		reducirBits(img, bitsJB, bytesFila, w, h, val)
+		hecha = true
 	}
 	oy, leidas := 0, 0
 	filasOy := int64(0) // peso de las filas leídas de la salida oy (si faltan datos, menos que cy.peso)
@@ -466,7 +496,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		clear(acc)
 		acc, acc2 = acc2, acc
 	}
-	for y := 0; y < h && !unBit; y++ {
+	for y := 0; y < h && !hecha; y++ {
 		if _, err := io.ReadFull(br, fila); err != nil {
 			// Datos truncados: lo que falte queda transparente.
 			break
@@ -550,7 +580,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			}
 		}
 	}
-	if oy < oh && !unBit {
+	if oy < oh && !hecha {
 		volcar()
 		// La última fila leída puede ir a caballo de dos de salida.
 		if filasOy = 0; leidas > 0 && int(cy.de[leidas-1]) == oy {
@@ -560,6 +590,8 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			volcar()
 		}
 	}
+	// Los datos truncados dejan partes transparentes.
+	img.opaca = !esMascara && claves == nil && (leidas == h || hecha && (!unBit || len(bitsJB) >= bytesFila*h))
 	// Máscara suave o máscara explícita.
 	if jp != nil && jp.alfa != nil {
 		aplicarMascaraImagen(img, jp.mascara(), false)
@@ -633,6 +665,7 @@ func (m *imagenDec) media(c int, u0, u1, v0, v1 float64) float32 {
 // aplicarMascaraImagen multiplica el alfa de img por la máscara m (remuestreada al vecino más cercano o, si img se
 // redujo de forma exacta y m no, promediando el trozo de máscara que cae en cada píxel).
 func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
+	img.opaca = false
 	canal := 0 // gris
 	if esStencil {
 		canal = 3 // ya invertido: 1 donde se pinta

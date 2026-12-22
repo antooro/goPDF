@@ -443,14 +443,29 @@ func (f *fuenteTesela) Fila(y, x0, x1 int, out []float32) {
 		fu0[k] = (u - f.bx0) / f.xs
 		fv0[k] = (v - f.by0) / f.ys
 	}
-	for x := x0; x < x1; x++ {
-		var acc [4]float32
-		dx := float64(x - x0)
-		for k := range sub {
+	n := x1 - x0
+	out = out[:4*n]
+	clear(out)
+	// Si la fila sigue muchos píxeles dentro de una celda sin tocar su borde, esos van de una vez.
+	du, dv := dfu*W, dfv*H
+	largos := math.Abs(dfu) < 1.0/8 && math.Abs(dfv) < 1.0/8
+	const margen = 1e-6 // el redondeo no puede sacarlos de la celda
+	for k := range sub {
+		for x := 0; x < n; x++ {
+			dx := float64(x)
 			fu := fu0[k] + dx*dfu
 			fv := fv0[k] + dx*dfv
 			tu := (fu-math.Floor(fu))*W - 0.5
 			tv := (fv-math.Floor(fv))*H - 0.5
+			if largos && tu >= margen && tv >= margen && tu < W-1-margen && tv < H-1-margen {
+				u0, v0 := (fu0[k]-math.Floor(fu))*W-0.5, (fv0[k]-math.Floor(fv))*H-0.5
+				_, xb := tramoDentro(u0, du, margen, W-1-margen, x, n)
+				if _, xb = tramoDentro(v0, dv, margen, H-1-margen, x, xb); xb-x >= 3 {
+					bilineal(out[4*x:4*xb], px, tw, u0, v0, du, dv, x, 1)
+					x = xb - 1
+					continue
+				}
+			}
 			i0 := int(math.Floor(tu))
 			j0 := int(math.Floor(tv))
 			ax := float32(tu - float64(i0))
@@ -476,18 +491,21 @@ func (f *fuenteTesela) Fila(y, x0, x1 int, out []float32) {
 			w10 := ax * (1 - ay)
 			w01 := (1 - ax) * ay
 			w11 := ax * ay
+			acc := out[4*x : 4*x+4 : 4*x+4]
 			acc[0] += p00[0]*w00 + p10[0]*w10 + p01[0]*w01 + p11[0]*w11
 			acc[1] += p00[1]*w00 + p10[1]*w10 + p01[1]*w01 + p11[1]*w11
 			acc[2] += p00[2]*w00 + p10[2]*w10 + p01[2]*w01 + p11[2]*w11
 			acc[3] += p00[3]*w00 + p10[3]*w10 + p01[3]*w01 + p11[3]*w11
 		}
-		o := out[4*(x-x0) : 4*(x-x0)+4 : 4*(x-x0)+4]
-		a := acc[3] / nSub
+	}
+	for x := range n {
+		o := out[4*x : 4*x+4 : 4*x+4]
+		a := o[3] / nSub
 		if a <= 1e-6 {
 			o[3] = 0
 			continue
 		}
-		o[0], o[1], o[2], o[3] = acc[0]/acc[3], acc[1]/acc[3], acc[2]/acc[3], min(a, 1)
+		o[0], o[1], o[2], o[3] = o[0]/o[3], o[1]/o[3], o[2]/o[3], min(a, 1)
 	}
 }
 

@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"compress/zlib"
 	"fmt"
 	"os"
 	"testing"
@@ -81,5 +82,45 @@ func TestImagenBits(t *testing.T) {
 	}
 	if y := dibujar("/BitsPerComponent 1 /ImageMask true /Decode [1 0]", crudos, 200, "100 0 0 100 0 0"); !bytes.Equal(x, y) {
 		t.Error("una máscara invertida con /Decode [1 0] no sale igual")
+	}
+}
+
+// Una imagen que se infla y reduce en paralelo sale como por el camino normal, también con máscara suave.
+func TestReducirParaleloMascara(t *testing.T) {
+	defer func(v int) { minReducirParalelo = v }(minReducirParalelo)
+	const w, h = 900, 1400
+	datos := make([]byte, w*h)
+	v := uint32(1)
+	for i := range datos {
+		v = v*1664525 + 1013904223
+		datos[i] = byte(v>>24) & 0x7F
+	}
+	comprimir := func(b []byte) []byte {
+		var o bytes.Buffer
+		z := zlib.NewWriter(&o)
+		z.Write(b)
+		z.Close()
+		return o.Bytes()
+	}
+	stream := func(w, h int, dic string, b []byte) string {
+		b = comprimir(b)
+		return fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 "+
+			"/Filter /FlateDecode %s /Length %d >>\nstream\n%s\nendstream", w, h, dic, len(b), b)
+	}
+	f := form("/BBox [0 0 100 100] /Resources << /XObject << /I 7 0 R >> >>", "1 0 0 rg 0 0 100 100 re f 100 0 0 100 0 0 cm /I Do")
+	d := pdfAnotaciones(t, "5 0 R", "<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /AP << /N 6 0 R >> >>", f,
+		stream(w, h, "/SMask 8 0 R", datos), stream(2, 1, "", []byte{0, 255}))
+	p, err := d.Pagina(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := DibujarPagina(d, p, 200, 200, NuevasCaches())
+	minReducirParalelo = 0
+	b := DibujarPagina(d, p, 200, 200, NuevasCaches())
+	if !bytes.Equal(a, b) {
+		t.Error("no salen iguales")
+	}
+	if i := 3 * (100*200 + 10); a[i] != 255 || a[i+1] != 0 {
+		t.Error("la parte transparente no deja ver el fondo:", a[i:i+3])
 	}
 }

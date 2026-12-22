@@ -376,30 +376,23 @@ func remuestrear(dst, src *Lienzo, m Matriz, n int) {
 				u0, v0 := m.Aplicar(float64(dst.R.X0)+of[0], float64(y)+of[1])
 				u0 -= ox
 				v0 -= oy
+				// Con los cuatro vecinos dentro, de una vez.
+				xa, xb := tramoDentro(u0, du, 0, float64(sw-1), 0, w)
+				xa, xb = tramoDentro(v0, dv, 0, float64(sh-1), xa, xb)
+				if xa < xb {
+					bilineal(fila[4*xa:4*xb], src.P, sw, u0, v0, du, dv, xa, peso)
+				}
 				for x := 0; x < w; x++ {
+					if x == xa && xa < xb {
+						x = xb - 1
+						continue
+					}
 					u := u0 + float64(x)*du
 					v := v0 + float64(x)*dv
 					if u <= -1 || v <= -1 || u >= float64(sw) || v >= float64(sh) {
 						continue
 					}
 					o := fila[4*x : 4*x+4 : 4*x+4]
-					if u >= 0 && v >= 0 && u < float64(sw-1) && v < float64(sh-1) {
-						// Los cuatro vecinos dentro: sin comprobaciones.
-						x0, y0 := int(u), int(v)
-						fx, fy := float32(u-float64(x0)), float32(v-float64(y0))
-						i := 4 * (y0*sw + x0)
-						p := src.P[i : i+8 : i+8]
-						q := src.P[i+4*sw : i+4*sw+8 : i+4*sw+8]
-						w00 := (1 - fx) * (1 - fy) * peso
-						w01 := fx * (1 - fy) * peso
-						w10 := (1 - fx) * fy * peso
-						w11 := fx * fy * peso
-						o[0] += p[0]*w00 + p[4]*w01 + q[0]*w10 + q[4]*w11
-						o[1] += p[1]*w00 + p[5]*w01 + q[1]*w10 + q[5]*w11
-						o[2] += p[2]*w00 + p[6]*w01 + q[2]*w10 + q[6]*w11
-						o[3] += p[3]*w00 + p[7]*w01 + q[3]*w10 + q[7]*w11
-						continue
-					}
 					var acc [4]float32
 					muestraBilineal(src, u+ox, v+oy, peso, &acc)
 					o[0] += acc[0]
