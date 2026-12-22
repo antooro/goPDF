@@ -859,8 +859,8 @@ func reducirParalelo(raw []byte, img *imagenDec, w, h, n int) bool {
 // sumarCanales suma los bytes de p por canal (p[0] es del canal c0) en acc.
 func sumarCanales(p []byte, c0, n int, acc []uint32) {
 	if n == 1 {
-		var s uint32
-		for _, v := range p {
+		s, i := sumarGris(p)
+		for _, v := range p[i:] {
 			s += uint32(v)
 		}
 		acc[0] += s
@@ -871,7 +871,9 @@ func sumarCanales(p []byte, c0, n int, acc []uint32) {
 		acc[c] += uint32(p[i])
 		i++
 	}
-	var r, g, b uint32
+	var t [3]uint32
+	i += sumarRGB(p[i:], &t)
+	r, g, b := t[0], t[1], t[2]
 	for ; i+2 < len(p); i += 3 {
 		r += uint32(p[i])
 		g += uint32(p[i+1])
