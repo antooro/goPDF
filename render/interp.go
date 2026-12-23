@@ -107,6 +107,8 @@ type Interprete struct {
 	txt     textoActivo
 	// Para grupos de transparencia: el lienzo donde está todo el dispositivo.
 	pagina IRect
+	// borde: dónde acaba la página en dest, en píxeles (ver escalas), o cero si dest no es el lienzo de la página.
+	borde [2]float64
 	// Espacio por defecto del contenido actual (para las matrices de los patrones).
 	baseFija *Matriz
 	// Relleno opaco aplazado (ver clipspans.go).
@@ -1494,7 +1496,17 @@ func (it *Interprete) convexoContiene(r IRect) bool {
 	// Cada esquina de r del lado de dentro de todas las aristas (y el polígono da una sola vuelta). Una
 	// esquina sobre una arista, o fuera por menos de una millonésima de píxel (el redondeo de un BBox que
 	// cae justo en el borde de la página), también vale: la cobertura de esos píxeles no cambia.
-	esq := [4][2]float64{{float64(r.X0), float64(r.Y0)}, {float64(r.X1), float64(r.Y0)}, {float64(r.X0), float64(r.Y1)}, {float64(r.X1), float64(r.Y1)}}
+	x0, y0, x1, y1 := float64(r.X0), float64(r.Y0), float64(r.X1), float64(r.Y1)
+	// Lo que el último píxel sobresale de la página no cuenta: no hay nada que ver ahí.
+	if b := it.borde; b[0] > 0 {
+		if x1-b[0] < 1 {
+			x1 = min(x1, b[0])
+		}
+		if y1-b[1] < 1 {
+			y1 = min(y1, b[1])
+		}
+	}
+	esq := [4][2]float64{{x0, y0}, {x1, y0}, {x0, y1}, {x1, y1}}
 	for k := 0; k < n; k++ {
 		j := (k + 1) % n
 		ex, ey := p[2*j]-p[2*k], p[2*j+1]-p[2*k+1]

@@ -55,6 +55,7 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 		return
 	}
 	h := it.subinterprete(nil, it.estadoGrupo(ctm, it.gs.Rec), recursos)
+	h.borde = it.borde
 	h.baseFija = &ctm
 	alfa, masc := it.gs.AlfaR, it.gs.Mascara
 	masc.retener()

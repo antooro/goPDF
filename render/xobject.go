@@ -34,6 +34,9 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	}
 	it.vaciarPend()
 	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, directas: it.directas, colorFijo: it.colorFijo}
+	if dest == it.dest {
+		h.borde = it.borde
+	}
 	return h
 }
 
@@ -131,6 +134,7 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	g.ko = excluye
 	gs = it.estadoGrupo(ctm, it.gs.Rec)
 	h := it.subinterprete(g, gs, recursos)
+	h.borde = it.borde
 	h.baseFija = &ctm
 	h.recortarCaja(caja)
 	if extra != nil {

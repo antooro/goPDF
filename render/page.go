@@ -3,6 +3,7 @@ package render
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"strconv"
@@ -68,32 +69,54 @@ func Encajar(w, h float64, lado int) (int, int) {
 	return max(wpx, 1), max(hpx, 1)
 }
 
+// escalas da los píxeles por punto en cada eje de una página de w x h puntos en wpx x hpx píxeles. Es la misma en los
+// dos, la del lado mayor, si lo que falta o sobra en el otro es solo el redondeo a píxeles enteros: estirar la página
+// para que encaje desplazaría el dibujo hasta medio píxel. Con otras proporciones, la página se estira.
+func escalas(w, h float64, wpx, hpx int) (kx, ky float64) {
+	kx, ky = float64(wpx)/w, float64(hpx)/h
+	k := kx
+	if h > w {
+		k = ky
+	}
+	if math.Abs(w*k-float64(wpx)) <= 0.5+1e-6 && math.Abs(h*k-float64(hpx)) <= 0.5+1e-6 {
+		return k, k
+	}
+	return kx, ky
+}
+
 // DibujarPagina dibuja la página en un lienzo de wpx x hpx y devuelve los píxeles RGB de 8 bits.
 func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	c.nuevaPagina()
 	b := cajaVisible(p)
 	x0, y0, x1, y1 := b[0], b[1], b[2], b[3]
 	var m Matriz
-	switch rotacion(p) {
+	var kx, ky float64
+	rot := rotacion(p)
+	if rot == 90 || rot == 270 {
+		kx, ky = escalas(y1-y0, x1-x0, wpx, hpx)
+	} else {
+		kx, ky = escalas(x1-x0, y1-y0, wpx, hpx)
+	}
+	borde := [2]float64{(x1 - x0) * kx, (y1 - y0) * ky}
+	switch rot {
 	case 90:
-		kx, ky := float64(wpx)/(y1-y0), float64(hpx)/(x1-x0)
 		m = Matriz{0, ky, kx, 0, -y0 * kx, -x0 * ky}
 	case 180:
-		kx, ky := float64(wpx)/(x1-x0), float64(hpx)/(y1-y0)
 		m = Matriz{-kx, 0, 0, ky, x1 * kx, -y0 * ky}
 	case 270:
-		kx, ky := float64(wpx)/(y1-y0), float64(hpx)/(x1-x0)
 		m = Matriz{0, -ky, -kx, 0, y1 * kx, x1 * ky}
 	default:
-		kx, ky := float64(wpx)/(x1-x0), float64(hpx)/(y1-y0)
 		m = Matriz{kx, 0, 0, -ky, -x0 * kx, y1 * ky}
+	}
+	if rot == 90 || rot == 270 {
+		borde = [2]float64{(y1 - y0) * kx, (x1 - x0) * ky}
 	}
 	r := IRect{0, 0, wpx, hpx}
 	recursos := p.Recursos
 	if recursos == nil {
 		recursos = pdf.Dict{}
 	}
-	if out := dibujarPorBandas(d, p, wpx, hpx, m, recursos, c); out != nil {
+	if out := dibujarPorBandas(d, p, wpx, hpx, m, borde, recursos, c); out != nil {
 		return out
 	}
 	t0 := time.Now()
@@ -121,6 +144,7 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 		fmt.Fprintln(os.Stderr, "contenido:", len(contenido)>>20, "MB en", time.Since(t0))
 	}
 	it := nuevoInterprete(d, l, m, nil, recursos, c, r)
+	it.borde = borde
 	base := m
 	it.baseFija = &base
 	if !sinFondoAplazado {
@@ -141,6 +165,7 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	it.pintarFondo() // página sin nada pintado: se encola y se pinta al convertir
 	if p.Dict["Annots"] != nil {
 		ia := nuevoInterprete(d, l, m, nil, recursos, c, r)
+		ia.borde = borde
 		ia.baseFija = &base
 		ia.anotaciones(p)
 	}
@@ -207,7 +232,7 @@ func (it *Interprete) salirDeBandas() {
 	}
 }
 
-func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, recursos pdf.Dict, c *Caches) []byte {
+func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [2]float64, recursos pdf.Dict, c *Caches) []byte {
 	if sinBandas || tiempos || wpx*hpx < minPixBandas {
 		return nil
 	}
@@ -243,6 +268,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, recurso
 		y0, y1 := k*alto, min((k+1)*alto, hpx)
 		l := &Lienzo{R: IRect{0, y0, wpx, y1}, P: buf[:4*wpx*(y1-y0)], serie: true}
 		it := nuevoInterprete(d, l, m, nil, recursos, c, r)
+		it.borde = borde
 		base := m
 		it.baseFija = &base
 		it.fondo = l
@@ -251,6 +277,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, recurso
 		it.pintarFondo()
 		if p.Dict["Annots"] != nil {
 			ia := nuevoInterprete(d, l, m, nil, recursos, c, r)
+			ia.borde = borde
 			ia.baseFija = &base
 			ia.enBandas = &cachesOrden
 			ia.anotaciones(p)
