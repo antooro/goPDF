@@ -1,8 +1,10 @@
 package render
 
 import (
+	"cmp"
 	"math"
 	"math/rand"
+	"slices"
 	"testing"
 )
 
@@ -14,6 +16,50 @@ func rasterFino(ps []Polilinea) (*Cobertura, int) {
 	l := NuevasLineas()
 	LineasRelleno(ps, l)
 	return RasterizarModo(l, IRect{0, 0, 100, 100}, modo), modo
+}
+
+// unionFila da la parte de cada píxel de la fila y que cubre la unión de ps, exacta en n líneas horizontales.
+func unionFila(ps []Polilinea, y, ancho, n int) []float64 {
+	type corte struct {
+		x float64
+		d int
+	}
+	u := make([]float64, ancho+1)
+	for s := range n {
+		yy := float64(y) + (float64(s)+0.5)/float64(n)
+		var c []corte
+		for _, p := range ps {
+			m := len(p.P) / 2
+			for i := range m {
+				if p.Sueltas && i&1 == 1 {
+					continue
+				}
+				j := (i + 1) % m
+				ax, ay, bx, by := p.P[2*i], p.P[2*i+1], p.P[2*j], p.P[2*j+1]
+				if (ay <= yy) != (by <= yy) {
+					d := 1
+					if by < ay {
+						d = -1
+					}
+					c = append(c, corte{ax + (bx-ax)*(yy-ay)/(by-ay), d})
+				}
+			}
+		}
+		slices.SortFunc(c, func(a, b corte) int { return cmp.Compare(a.x, b.x) })
+		v := 0
+		for k, e := range c {
+			if v != 0 {
+				for a, z := max(c[k-1].x, 0), min(e.x, float64(ancho)); a < z; {
+					i := int(a)
+					f := min(z, float64(i+1))
+					u[i] += (f - a) / float64(n)
+					a = f
+				}
+			}
+			v += e.d
+		}
+	}
+	return u[:ancho]
 }
 
 func mediaCob(c *Cobertura, x0, y0, x1, y1 int) float64 {
@@ -114,13 +160,18 @@ func TestFinoMezcla(t *testing.T) {
 	LineasRelleno(ps, l)
 	lim := IRect{0, 0, 100, 100}
 	c := RasterizarModo(l, lim, modoDensidad)
-	antes := mediaCob(c, 70, 40, 80, 60)
 	medirSolape(ps, lim).aplicar(c)
 	if m := mediaCob(c, 2, 34, 30, 62); m < 0.99 {
 		t.Errorf("tiras que se tocan: cobertura %.3f, se esperaba 1", m)
 	}
-	if m := mediaCob(c, 70, 40, 80, 60); math.Abs(m-antes) > 1e-6 {
-		t.Errorf("las agujas han cambiado: %.3f, antes %.3f", m, antes)
+	exacta := 0.0
+	for y := 40; y < 60; y++ {
+		for _, u := range unionFila(ps, y, 100, 16)[70:80] {
+			exacta += u / 200
+		}
+	}
+	if m := mediaCob(c, 70, 40, 80, 60); math.Abs(m-exacta) > 0.005 {
+		t.Errorf("agujas: cobertura %.4f, y la unión es %.4f", m, exacta)
 	}
 }
 

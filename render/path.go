@@ -143,6 +143,7 @@ func (t *Trazado) Actual() (float64, float64, bool) { return t.cx, t.cy, t.hay }
 type Polilinea struct {
 	P       []float64
 	Cerrada bool
+	Sueltas bool // P son segmentos sueltos, de dos en dos puntos (ver simplificarAristas)
 }
 
 // Aplanar convierte el trazado en polilíneas en el espacio que da m, con tolerancia tol (en ese espacio).
@@ -292,6 +293,9 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 }
 
 func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) []float64 {
+	if (x1 == x0 && y1 == y0 || x1 == x3 && y1 == y3) && (x2 == x3 && y2 == y3 || x2 == x0 && y2 == y0) {
+		return append(cur, x3, y3) // los puntos de control en los extremos: es el segmento
+	}
 	ddx := max(math.Abs(x0-2*x1+x2), math.Abs(x1-2*x2+x3))
 	ddy := max(math.Abs(y0-2*y1+y2), math.Abs(y1-2*y2+y3))
 	dd := math.Hypot(ddx, ddy)
@@ -321,6 +325,14 @@ func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) [
 // LineasRelleno convierte polilíneas (ya en dispositivo) en segmentos para rellenar: cada subtrazado
 // se cierra.
 func LineasRelleno(ps []Polilinea, l *Lineas) {
+	if len(ps) > 0 && ps[0].Sueltas {
+		for _, p := range ps {
+			for q := p.P; len(q) >= 4; q = q[4:] {
+				l.Add(q[0], q[1], q[2], q[3])
+			}
+		}
+		return
+	}
 	invertir := orientarDisjuntos(ps)
 	for i, p := range ps {
 		n := len(p.P) / 2

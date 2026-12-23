@@ -795,6 +795,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if parImpar {
 		modo = modoParImpar
 	} else if geometriaFina(ps) {
+		ps = simplificarAristas(ps)
 		// El solape se mide mientras se preparan las líneas (las dos cosas solo leen ps).
 		solape = make(chan *mapaSolape, 1)
 		go func() {
@@ -917,6 +918,9 @@ func solapeFino(ps []Polilinea) float64 {
 			continue
 		}
 		for i := 0; i < n; i++ {
+			if p.Sueltas && i&1 == 1 {
+				continue
+			}
 			j := i + 1
 			if j == n {
 				j = 0

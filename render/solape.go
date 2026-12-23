@@ -25,9 +25,6 @@ const (
 	ladoSolape = 16 // píxeles por tesela; se mira una línea horizontal de cada una (con más mejora poco y cuesta mucho)
 	// maxSinSolape: parte cubierta entre suma de lo que cubre cada pieza a partir de la que no hay solape.
 	maxSinSolape = 0.97
-	// ordenMin, ordenMax: por debajo del primero lo medido no se distingue bastante del azar y vale la densidad; por
-	// encima del segundo, la suma de áreas.
-	ordenMin, ordenMax = 0.7, 0.95
 )
 
 // corteSolape es un corte de la línea con un borde: su x (float32, nunca negativa) en los bits altos, para que ordenar los
@@ -82,6 +79,10 @@ func (m *mapaSolape) fila(ps []Polilinea, f int, cortes [][]corteSolape, base []
 		ax, ay := p.P[2*n-2], p.P[2*n-1]
 		for i := 0; i < n; i++ {
 			bx, by := p.P[2*i], p.P[2*i+1]
+			if p.Sueltas && i&1 == 0 {
+				ax, ay = bx, by
+				continue
+			}
 			if (ay <= y) != (by <= y) {
 				d := int32(1)
 				if by < ay {
@@ -166,7 +167,7 @@ func (m *mapaSolape) aplicar(cov *Cobertura) {
 				g, h := gana[ca]*(1-q)+gana[cb]*q, hueco[ca]*(1-q)+hueco[cb]*q
 				orden := float32(1) // sin nada que mirar cerca, la suma de áreas
 				if h > 1e-6 {
-					orden = max(0, min((g/h-ordenMin)/(ordenMax-ordenMin), 1))
+					orden = max(0, min(g/h, 1))
 				}
 				if orden > 0 {
 					area := float32(1)
