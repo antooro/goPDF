@@ -1,6 +1,9 @@
 package render
 
-import "math"
+import (
+	"math"
+	"math/bits"
+)
 
 // Análisis de rangos de las funciones PostScript de tipo 4.
 //
@@ -124,6 +127,30 @@ func rangoInstr(op psOp, a, b, c rango) rango {
 	return rangoTodo
 }
 
+// rangoOperacion: como rangoInstr, con el tipo de los operandos de las operaciones lógicas (entero o booleano).
+func rangoOperacion(op psOp, tp uint8, a, b, c rango) rango {
+	switch op {
+	case psNot, psAnd, psOr, psXor:
+		if tp != tpBool {
+			return rangoLogico(op, a, b)
+		}
+	}
+	return rangoInstr(op, a, b, c)
+}
+
+// rangoLogico: and, or y xor de enteros que no son negativos.
+func rangoLogico(op psOp, a, b rango) rango {
+	natural := func(r rango) bool { return r.ok && r.ent && r.lo >= 0 && r.hi < 1<<52 }
+	if op == psNot || !natural(a) || !natural(b) {
+		return rangoTodo
+	}
+	if op == psAnd {
+		return rangoDe(0, math.Min(a.hi, b.hi), true)
+	}
+	// Ningún bit por encima del más alto de los dos.
+	return rangoDe(0, float64(uint64(1)<<bits.Len64(uint64(math.Max(a.hi, b.hi)))-1), true)
+}
+
 // rangosPlantilla propaga los rangos de las entradas por una plantilla. prm(q) da el rango del parámetro q.
 // perez, si no es nil, marca los restos perezosos (ver planPerezoso): su resultado queda en [0, 2k).
 func rangosPlantilla(p *plantillaPS, ent []rango, prm func(q int) rango, perez []bool, k float64) []rango {
@@ -148,11 +175,7 @@ func rangosPlantilla(p *plantillaPS, ent []rango, prm func(q int) rango, perez [
 		case opSel:
 			b, c = op(in.b), op(in.c)
 		}
-		R[in.d] = rangoInstr(in.op, a, b, c)
-		// Los not de enteros y los and/or/xor con un booleano: tipo de los operandos.
-		if (in.op == psNot || in.op == psAnd || in.op == psOr || in.op == psXor) && in.tp != tpBool {
-			R[in.d] = rangoTodo
-		}
+		R[in.d] = rangoOperacion(in.op, in.tp, a, b, c)
 	}
 	out := make([]rango, len(p.salidas))
 	for i, s := range p.salidas {
@@ -239,7 +262,12 @@ func (t *tramoPS) rangosTramo(ent []rango, pp *planPerezoso) (dentro, fuera []ra
 			}
 		}
 		if !cambio {
-			return S, S
+			// Al salir ya se han dado todas las vueltas: lo de la entrada que no sobrevive a unas pocas no cuenta.
+			F := S
+			for range min(t.reps, 4) {
+				F = aplicar(F)
+			}
+			return S, F
 		}
 	}
 	return make([]rango, len(S)), make([]rango, len(S))

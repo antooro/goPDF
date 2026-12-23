@@ -45,7 +45,8 @@ func (t *tramoPS) planPerezoso(ent, fuera []rango) *planPerezoso {
 			return 0, false
 		}
 		k, ok := fijo(j, int(-in.b-1))
-		return k, ok && k >= 2 && k < 1<<15 && k == math.Trunc(k)
+		// (Los de una potencia de dos ya son una sola instrucción.)
+		return k, ok && k >= 2 && k < 1<<15 && k == math.Trunc(k) && int64(k)&(int64(k)-1) != 0
 	}
 	for j, p := range t.periodo {
 		for _, in := range p.instr {

@@ -828,10 +828,20 @@ func compilarPS(prog []psItem, dom, rng []float64) Funcion {
 	f := &funcionPS{nIn: nIn, nOut: nOut, dom: dom, rng: rng}
 	f.tramos = agruparTramos(inst)
 	if len(f.tramos) > 16 && !sinFundirPS {
-		if fund, _ := fundirInstancias(inst); fund != nil {
-			if t := agruparTramos(fund); len(t) < len(f.tramos)/2 {
+		inst = mascarasARestos(inst, dom)
+		for _, porDivisor := range []bool{false, true} {
+			fund, _ := fundirInstancias(inst, porDivisor)
+			if fund == nil {
+				continue
+			}
+			// Separar por divisores compensa mientras no trocee.
+			if t := agruparTramos(fund); len(t) < len(f.tramos)/2 || porDivisor && len(t) <= len(f.tramos)+8 && len(t) <= 32 {
 				f.tramos = t
 			}
+		}
+		f.tramos = partirExtremos(f.tramos)
+		for i := range f.tramos {
+			f.tramos[i].simplificar()
 		}
 	}
 	for _, t := range f.tramos {

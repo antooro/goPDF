@@ -263,12 +263,9 @@ func (tr *traductor) plantilla(p *plantillaPS, ent []valorJ, j int) []valorJ {
 		case opSel:
 			rb, rc = opnd(in.b).rg, opnd(in.c).rg
 		}
-		rgRes := rangoInstr(in.op, ra, rb, rc)
+		rgRes := rangoOperacion(in.op, in.tp, ra, rb, rc)
 		if perezoso {
 			rgRes = rangoDe(0, 2*tr.pp.k-1, true)
-		}
-		if (in.op == psNot || in.op == psAnd || in.op == psOr || in.op == psXor) && in.tp != tpBool {
-			rgRes = rangoTodo
 		}
 		if cj.i32 {
 			if !cabeI32(rgRes) || tr.fallo {
@@ -323,6 +320,8 @@ func (tr *traductor) plantilla(p *plantillaPS, ent []valorJ, j int) []valorJ {
 				x := R[in.a].f
 				if R[in.a].rg.hi < k {
 					r.f = x
+				} else if n := uint64(k); cj.i32 && n&(n-1) == 0 {
+					r.f = cj.op2(vAND, x, cj.kf(k-1))
 				} else {
 					r.f = cj.restoNatural(x, k, R[in.a].rg.hi)
 				}
@@ -399,6 +398,8 @@ func (tr *traductor) plantilla(p *plantillaPS, ent []valorJ, j int) []valorJ {
 			enc := map[psOp]uint32{psAnd: vAND, psOr: vORR, psXor: vEOR}[in.op]
 			if in.tp == tpBool {
 				r.m = cj.op2(enc, tr.noCeroNormal(opnd(in.a)), tr.noCeroNormal(opnd(in.b)))
+			} else if cj.i32 {
+				r.f = cj.op2(enc, f(in.a), f(in.b))
 			} else {
 				r.f = cj.op1(vSCVTF, cj.op2(enc, ent64(in.a), ent64(in.b)))
 			}

@@ -12,6 +12,9 @@ import (
 // de una o dos vueltas. Si las plantillas tienen el mismo esqueleto (las mismas operaciones en el mismo orden y
 // las mismas salidas), se funden en una: cada operando que cambia se elige con una selección cuya condición es
 // un parámetro de la repetición. El resultado es el mismo y la secuencia entera vuelve a ser un solo tramo.
+//
+// Lo mismo si en un sitio unas suman y otras hacen un xor: se hacen las dos cosas y se elige. Y como x and 2^n - 1
+// es x mod 2^n si x no es negativo, antes se pasan a restos las máscaras en las que eso está demostrado.
 
 // maxElegir: selecciones que puede añadir una fusión; con más, no compensa.
 const maxElegir = 4
@@ -33,11 +36,22 @@ func mismoEsqueleto(p, q *plantillaPS) bool {
 	}
 	for i := range p.instr {
 		a, b := &p.instr[i], &q.instr[i]
-		if a.op != b.op || a.tp != b.tp || a.d != b.d {
+		if a.d != b.d || (a.op != b.op || a.tp != b.tp) && !(barata(a) && barata(b)) {
 			return false
 		}
 	}
 	return true
+}
+
+// barata: una operación de dos operandos que sale a cuenta hacer aunque quizá no se use.
+func barata(in *instrPS) bool {
+	switch in.op {
+	case psAdd, psSub:
+		return true
+	case psAnd, psOr, psXor:
+		return in.tp == tpInt
+	}
+	return false
 }
 
 // formaFundida: la plantilla común de un grupo y cómo sacar sus parámetros de los de cada miembro.
@@ -135,10 +149,33 @@ func fundirGrupo(g []*plantillaPS) *formaFundida {
 		}
 		// El intérprete solo admite un parámetro en a en opDifundir: si en unos es un parámetro y en otros un
 		// registro, siempre queda una selección (un registro). Un parámetro en todos ya estaba en todos.
-		reg[in.d] = sig
+		d := in.d
 		in.d = sig
 		sig++
 		n.instr = append(n.instr, in)
+		act := in.d
+		// Las demás operaciones que haya en este sitio, con los mismos operandos.
+		hechas := []instrPS{in}
+		for _, p := range g {
+			o := p.instr[i]
+			if slices.ContainsFunc(hechas, func(h instrPS) bool { return h.op == o.op && h.tp == o.tp }) {
+				continue
+			}
+			cond := make([]int32, len(g))
+			for m := range g {
+				cond[m] = siNo
+				if q := g[m].instr[i]; q.op == o.op && q.tp == o.tp {
+					cond[m] = siSi
+				}
+			}
+			otra := instrPS{op: o.op, tp: o.tp, d: sig, a: in.a, b: in.b}
+			hechas = append(hechas, otra)
+			n.instr = append(n.instr, otra, instrPS{op: opSel, d: sig + 1, a: param(cond), b: sig, c: act})
+			act = sig + 1
+			sig += 2
+			elegidas++
+		}
+		reg[d] = act
 	}
 	if elegidas == 0 || elegidas > maxElegir {
 		return nil
@@ -162,17 +199,51 @@ func fundirGrupo(g []*plantillaPS) *formaFundida {
 
 // fundirInstancias devuelve la secuencia con las plantillas parecidas fundidas y las plantillas nuevas, o nil si no
 // hay nada que fundir.
-func fundirInstancias(inst []instanciaPS) ([]instanciaPS, []*plantillaPS) {
+//
+// Con porDivisor, los pasos que sacan restos por números distintos son plantillas distintas (el código nativo es mucho
+// más rápido si el divisor es fijo en todo el tramo).
+func fundirInstancias(inst []instanciaPS, porDivisor bool) ([]instanciaPS, []*plantillaPS) {
+	type clave struct {
+		p   *plantillaPS
+		div uint64
+	}
 	var formas []*plantillaPS
-	cual := map[*plantillaPS]int{}
-	for _, x := range inst {
-		if _, ok := cual[x.p]; !ok {
+	var divs []uint64
+	num := map[clave]int{}
+	cual := make([]int, len(inst)) // la forma de cada instancia
+	partida := false               // una misma plantilla con varios divisores
+	divisores := map[*plantillaPS][]int32{}
+	for i, x := range inst {
+		k := clave{p: x.p}
+		if porDivisor {
+			qs, ok := divisores[x.p]
+			if !ok {
+				for _, in := range x.p.instr {
+					if in.op == psMod && in.b < 0 {
+						qs = append(qs, -in.b-1)
+					}
+				}
+				divisores[x.p] = qs
+			}
+			for _, q := range qs {
+				k.div = mezclaH(k.div, math.Float64bits(x.params[q]))
+			}
+		}
+		n, ok := num[k]
+		if !ok {
 			if len(formas) >= 64 {
 				return nil, nil
 			}
-			cual[x.p] = len(formas)
-			formas = append(formas, x.p)
+			n = len(formas)
+			num[k] = n
+			p := x.p
+			if slices.Contains(formas, p) {
+				c := *p
+				p, partida = &c, true
+			}
+			formas, divs = append(formas, p), append(divs, k.div)
 		}
+		cual[i] = n
 	}
 	type sitio struct {
 		f *formaFundida
@@ -187,7 +258,7 @@ func fundirInstancias(inst []instanciaPS) ([]instanciaPS, []*plantillaPS) {
 		}
 		g, idx := []*plantillaPS{p}, []int{i}
 		for k := i + 1; k < len(formas); k++ {
-			if !hecho[k] && mismoEsqueleto(p, formas[k]) {
+			if !hecho[k] && divs[i] == divs[k] && mismoEsqueleto(p, formas[k]) {
 				g, idx = append(g, formas[k]), append(idx, k)
 				hecho[k] = true
 			}
@@ -202,7 +273,7 @@ func fundirInstancias(inst []instanciaPS) ([]instanciaPS, []*plantillaPS) {
 			}
 		}
 	}
-	if nuevas == nil {
+	if nuevas == nil && !partida {
 		return nil, nil
 	}
 	// Los parámetros que una repetición no usa llevan el último valor visto: así no ensanchan sus rangos.
@@ -211,8 +282,8 @@ func fundirInstancias(inst []instanciaPS) ([]instanciaPS, []*plantillaPS) {
 		u := make([]float64, len(f.de[0]))
 		falta := len(u)
 		puesto := make([]bool, len(u))
-		for _, x := range inst {
-			d := destino[cual[x.p]]
+		for i, x := range inst {
+			d := destino[cual[i]]
 			if d.f != f {
 				continue
 			}
@@ -234,9 +305,9 @@ func fundirInstancias(inst []instanciaPS) ([]instanciaPS, []*plantillaPS) {
 	out := make([]instanciaPS, len(inst))
 	var trozo []float64
 	for i, x := range inst {
-		d := destino[cual[x.p]]
+		d := destino[cual[i]]
 		if d.f == nil {
-			out[i] = x
+			out[i] = instanciaPS{formas[cual[i]], x.params}
 			continue
 		}
 		u, ok := ult[d.f.p]
@@ -262,6 +333,285 @@ func fundirInstancias(inst []instanciaPS) ([]instanciaPS, []*plantillaPS) {
 		trozo = trozo[len(u):]
 	}
 	return out, nuevas
+}
+
+// mascarasARestos cambia x and 2^n - 1 por x mod 2^n donde los rangos demuestran que x es un entero que no es negativo
+// (da lo mismo, y así los dos se funden). Si no cambia nada, devuelve inst.
+func mascarasARestos(inst []instanciaPS, dom []float64) []instanciaPS {
+	esMascara := func(in *instrPS) bool { return in.op == psAnd && in.tp == tpInt && in.a >= 0 && in.b < 0 }
+	hay := false
+	conocidas := []*plantillaPS{}
+	for _, x := range inst {
+		if !slices.Contains(conocidas, x.p) {
+			if len(conocidas) >= 64 {
+				return inst
+			}
+			conocidas = append(conocidas, x.p)
+			hay = hay || slices.ContainsFunc(x.p.instr, func(in instrPS) bool { return esMascara(&in) })
+		}
+	}
+	if !hay {
+		return inst
+	}
+	type cambio struct {
+		p      *plantillaPS
+		cuales uint64
+	}
+	hechas := map[cambio]*plantillaPS{}
+	nueva := func(p *plantillaPS, cuales uint64) *plantillaPS {
+		if q := hechas[cambio{p, cuales}]; q != nil {
+			return q
+		}
+		q := *p
+		q.instr = slices.Clone(p.instr)
+		for i := range q.instr {
+			if cuales>>i&1 != 0 {
+				q.instr[i].op, q.instr[i].tp = psMod, 0
+			}
+		}
+		r := &q
+		for _, c := range conocidas { // quizá ya había una igual
+			if c.nIn == q.nIn && slices.Equal(c.instr, q.instr) && slices.Equal(c.salidas, q.salidas) && slices.Equal(c.tiposOut, q.tiposOut) {
+				r = c
+				break
+			}
+		}
+		if r == &q {
+			conocidas = append(conocidas, r)
+		}
+		hechas[cambio{p, cuales}] = r
+		return r
+	}
+	S := make([]rango, len(dom)/2)
+	for k := range S {
+		S[k] = rangoDe(dom[2*k], dom[2*k+1], false)
+	}
+	out := make([]instanciaPS, len(inst))
+	var R []rango
+	for i, x := range inst {
+		out[i] = x
+		if len(S) != x.p.nIn {
+			S = make([]rango, x.p.nIn)
+		}
+		R = append(R[:0], S...)
+		var cuales uint64
+		params := x.params
+		for k := range x.p.instr {
+			in := &x.p.instr[k]
+			r := func(o int32) rango {
+				if o >= 0 {
+					return R[o]
+				}
+				v := x.params[-o-1]
+				return rangoDe(v, v, v == math.Trunc(v))
+			}
+			var b, c rango
+			conB, conC := leeOperandos(in.op)
+			if conB {
+				b = r(in.b)
+			}
+			if conC {
+				c = r(in.c)
+			}
+			a := r(in.a)
+			R = append(R, rangoOperacion(in.op, in.tp, a, b, c))
+			if k >= 64 || !esMascara(in) || !a.ok || !a.ent || a.lo < 0 || a.hi >= 1<<52 {
+				continue
+			}
+			m := x.params[-in.b-1]
+			if m < 1 || m >= 1<<31 || m != math.Trunc(m) || int64(m)&(int64(m)+1) != 0 || usosParametro(x.p, in.b) != 1 {
+				continue
+			}
+			if cuales == 0 {
+				params = slices.Clone(params)
+			}
+			params[-in.b-1] = m + 1
+			cuales |= 1 << k
+		}
+		if cuales != 0 {
+			out[i] = instanciaPS{nueva(x.p, cuales), params}
+		}
+		N := make([]rango, len(x.p.salidas))
+		for k, s := range x.p.salidas {
+			N[k] = R[s]
+		}
+		S = N
+	}
+	return out
+}
+
+func usosParametro(p *plantillaPS, o int32) int {
+	n := 0
+	for i := range p.instr {
+		in := &p.instr[i]
+		conB, conC := leeOperandos(in.op)
+		if in.a == o {
+			n++
+		}
+		if conB && in.b == o {
+			n++
+		}
+		if conC && in.c == o {
+			n++
+		}
+	}
+	return n
+}
+
+// partirExtremos separa la primera o la última repetición de los tramos largos en los que alguna condición de una
+// selección solo cambia en ella: el resto se puede simplificar.
+func partirExtremos(tramos []tramoPS) []tramoPS {
+	var out []tramoPS
+	for _, t := range tramos {
+		np := len(t.periodo)
+		if t.reps < 16 || t.constante {
+			out = append(out, t)
+			continue
+		}
+		primera, ultima := false, false
+		for j, p := range t.periodo {
+			for _, in := range p.instr {
+				if in.op != opSel || in.a >= 0 {
+					continue
+				}
+				q := -in.a - 1
+				en := func(r int) bool { return t.params[r*np+j][q] != 0 }
+				medio := true // igual en las de en medio
+				for r := 2; r < t.reps-1 && medio; r++ {
+					medio = en(r) == en(1)
+				}
+				if medio {
+					primera = primera || en(0) != en(1)
+					ultima = ultima || en(t.reps-1) != en(1)
+				}
+			}
+		}
+		trozo := func(a, b int) {
+			n := t
+			n.periodo, n.reps, n.params = slices.Clone(t.periodo), b-a, t.params[a*np:b*np]
+			out = append(out, n)
+		}
+		a, b := 0, t.reps
+		if primera {
+			trozo(0, 1)
+			a = 1
+		}
+		if ultima {
+			b--
+		}
+		trozo(a, b)
+		if ultima {
+			trozo(b, t.reps)
+		}
+	}
+	return out
+}
+
+// simplificar quita de las plantillas del tramo las selecciones cuya condición es un parámetro que no cambia en ninguna
+// repetición, y lo que deja de usarse.
+func (t *tramoPS) simplificar() {
+	np := len(t.periodo)
+	fijo := func(j int, o int32) (bool, bool) {
+		q := -o - 1
+		v := t.params[j][q] != 0
+		for k := j + np; k < len(t.params); k += np {
+			if (t.params[k][q] != 0) != v {
+				return false, false
+			}
+		}
+		return v, true
+	}
+	for j, p := range t.periodo {
+		por := make([]int32, p.nReg) // registro -> el que vale lo mismo (o un parámetro)
+		for i := range por {
+			por[i] = int32(i)
+		}
+		ver := func(o int32) int32 {
+			if o < 0 {
+				return o
+			}
+			return por[o]
+		}
+		var instr []instrPS
+		cambia := false
+		for _, in := range p.instr {
+			conB, conC := leeOperandos(in.op)
+			in.a = ver(in.a)
+			if conB {
+				in.b = ver(in.b)
+			}
+			if conC {
+				in.c = ver(in.c)
+			}
+			if in.op == opSel && in.a < 0 {
+				if v, ok := fijo(j, in.a); ok {
+					o := in.c
+					if v {
+						o = in.b
+					}
+					cambia = true
+					if o >= 0 {
+						por[in.d] = o
+						continue
+					}
+					in = instrPS{op: opDifundir, d: in.d, a: o}
+				}
+			}
+			instr = append(instr, in)
+		}
+		if !cambia {
+			continue
+		}
+		vivo := make([]bool, p.nReg)
+		for _, s := range p.salidas {
+			vivo[ver(s)] = true
+		}
+		var quedan []instrPS
+		for i := len(instr) - 1; i >= 0; i-- {
+			in := instr[i]
+			if !vivo[in.d] {
+				continue
+			}
+			conB, conC := leeOperandos(in.op)
+			for k, o := range [3]int32{in.a, in.b, in.c} {
+				if o >= 0 && (k == 0 || k == 1 && conB || k == 2 && conC) {
+					vivo[o] = true
+				}
+			}
+			quedan = append(quedan, in)
+		}
+		slices.Reverse(quedan)
+		n := &plantillaPS{nIn: p.nIn, tiposOut: p.tiposOut, rel: p.rel}
+		num := make([]int32, p.nReg)
+		for i := range p.nIn {
+			num[i] = int32(i)
+		}
+		pon := func(o int32) int32 {
+			if o < 0 {
+				return o
+			}
+			return num[o]
+		}
+		for i, in := range quedan {
+			conB, conC := leeOperandos(in.op)
+			in.a = pon(in.a)
+			if conB {
+				in.b = pon(in.b)
+			}
+			if conC {
+				in.c = pon(in.c)
+			}
+			num[in.d] = int32(p.nIn + i)
+			in.d = num[in.d]
+			n.instr = append(n.instr, in)
+		}
+		n.nReg = p.nIn + len(quedan)
+		for _, s := range p.salidas {
+			n.salidas = append(n.salidas, num[ver(s)])
+		}
+		n.prepararPlan()
+		t.periodo[j] = n
+	}
 }
 
 // mascaraPS: los bits de una condición como máscara (para el código nativo).
