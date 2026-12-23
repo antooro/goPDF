@@ -441,8 +441,8 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	hecha := false // ya reducida, por otro camino
-	if rapido && s != nil && len(s.Raw) > minReducirParalelo && flateSimple(d, s) {
-		if reducirParalelo(s.Raw, img, w, h, n) {
+	if rapido && s != nil && len(s.Raw) > minReducirParalelo && flateSimple(d, s, w, n) {
+		if reducirParalelo(s.Raw, img, w, h, n, conPredictor(d, s)) {
 			hecha = true
 		} else {
 			// Se sigue por el camino normal (que ya sabe tratar datos rotos).
@@ -848,8 +848,8 @@ func abreviaturaFiltro(o any) any {
 	return o
 }
 
-// flateSimple: el flujo lleva un único FlateDecode sin predictor.
-func flateSimple(d *pdf.Doc, s *pdf.Stream) bool {
+// flateSimple: el flujo lleva un único FlateDecode, sin predictor o con uno PNG para w muestras de n octetos.
+func flateSimple(d *pdf.Doc, s *pdf.Stream, w, n int) bool {
 	f := d.Resolver(s.Dict["Filter"])
 	if a, ok := f.(pdf.Array); ok {
 		if len(a) != 1 {
@@ -860,58 +860,82 @@ func flateSimple(d *pdf.Doc, s *pdf.Stream) bool {
 	if nm, ok := f.(pdf.Name); !ok || (nm != "FlateDecode" && nm != "Fl") {
 		return false
 	}
-	parms := d.Resolver(s.Dict["DecodeParms"])
-	if a, ok := parms.(pdf.Array); ok && len(a) > 0 {
-		parms = d.Resolver(a[0])
-	}
-	if pd, ok := parms.(pdf.Dict); ok {
-		if pr, ok := pdf.Int(d.Resolver(pd["Predictor"])); ok && pr > 1 {
-			return false
+	_, p := d.UltimoFiltro(s)
+	num := func(k pdf.Name, def int) int {
+		if v, ok := pdf.Int(d.Resolver(p[k])); ok {
+			return v
 		}
+		return def
 	}
-	return true
+	switch pred := num("Predictor", 1); {
+	case pred <= 1:
+		return true
+	case pred == 2:
+		return false
+	}
+	return num("Colors", 1) == n && num("BitsPerComponent", 8) == 8 && num("Columns", 1) == w
+}
+
+func conPredictor(d *pdf.Doc, s *pdf.Stream) bool {
+	_, p := d.UltimoFiltro(s)
+	v, ok := pdf.Int(d.Resolver(p["Predictor"]))
+	return ok && v > 1
 }
 
 // reducirParalelo descomprime en paralelo una imagen de 8 bits (n = 1 o 3 componentes) y la reduce
-// directamente en img, con sus cortes.
-func reducirParalelo(raw []byte, img *imagenDec, w, h, n int) bool {
+// directamente en img, con sus cortes. png: las filas llevan predictor PNG.
+func reducirParalelo(raw []byte, img *imagenDec, w, h, n int, png bool) bool {
 	ow, oh := img.w, img.h
 	cx, cy := img.cx, img.cy
 	bytesFila := int64(w * n)
 	suma := make([]uint64, oh*n*ow)
 	cerrojos := make([]sync.Mutex, oh)
 	piscina := sync.Pool{New: func() any { s := make([]uint64, n*ow); return &s }}
-	total, err := pdf.InflarParalelo(raw, func(off int64, b []byte) {
-		lp := piscina.Get().(*[]uint64)
-		loc := *lp
-		for len(b) > 0 {
-			y := off / bytesFila
-			if y >= int64(h) {
-				break
+	// sumar añade los octetos b de la fila y, desde el ini.
+	sumar := func(y, ini int, b []byte, loc []uint64) {
+		o0, o1 := cx.sumarFila(b, ini, n, loc)
+		for v, p := range [2]int32{cy.p[y], cy.siguiente(y)} {
+			if p <= 0 {
+				continue
 			}
-			ini := off - y*bytesFila
-			k := min(int64(len(b)), bytesFila-ini)
-			o0, o1 := cx.sumarFila(b[:k], int(ini), n, loc)
-			for v, p := range [2]int32{cy.p[y], cy.siguiente(int(y))} {
-				if p <= 0 {
-					continue
-				}
-				oy := int(cy.de[y]) + v
-				cerrojos[oy].Lock()
-				fila := suma[oy*n*ow : (oy+1)*n*ow]
-				for i := n * o0; i < n*o1; i++ {
-					fila[i] += loc[i] * uint64(p)
-				}
-				cerrojos[oy].Unlock()
+			oy := int(cy.de[y]) + v
+			cerrojos[oy].Lock()
+			fila := suma[oy*n*ow : (oy+1)*n*ow]
+			for i := n * o0; i < n*o1; i++ {
+				fila[i] += loc[i] * uint64(p)
 			}
-			clear(loc[n*o0 : n*o1])
-			off += k
-			b = b[k:]
+			cerrojos[oy].Unlock()
 		}
-		piscina.Put(lp)
-	})
-	if err != nil || total < bytesFila*int64(h) {
-		return false
+		clear(loc[n*o0 : n*o1])
+	}
+	if png {
+		des := pdf.NuevoDesfiltroPNG(w*n, n, h, func(y int, b []byte) {
+			lp := piscina.Get().(*[]uint64)
+			sumar(y, 0, b, *lp)
+			piscina.Put(lp)
+		})
+		if _, err := pdf.InflarParalelo(raw, des.Poner); err != nil || !des.Completo() {
+			return false
+		}
+	} else {
+		total, err := pdf.InflarParalelo(raw, func(off int64, b []byte) {
+			lp := piscina.Get().(*[]uint64)
+			for len(b) > 0 {
+				y := off / bytesFila
+				if y >= int64(h) {
+					break
+				}
+				ini := off - y*bytesFila
+				k := min(int64(len(b)), bytesFila-ini)
+				sumar(int(y), int(ini), b[:k], *lp)
+				off += k
+				b = b[k:]
+			}
+			piscina.Put(lp)
+		})
+		if err != nil || total < bytesFila*int64(h) {
+			return false
+		}
 	}
 	for oy := 0; oy < oh; oy++ {
 		volcarSumas(img.px[4*oy*ow:4*(oy+1)*ow], suma[oy*n*ow:(oy+1)*n*ow], cx, cy.peso(oy), n)

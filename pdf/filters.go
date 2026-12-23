@@ -200,13 +200,14 @@ func conPredictor(r io.Reader, p Dict, d *Doc) io.Reader {
 	if pred == 2 {
 		return &tiffPred{r: r, bpp: bpp, fila: make([]byte, fila), bpc: bpc, colores: colores}
 	}
-	return &pngPred{r: bufio.NewReaderSize(r, 1<<16), bpp: bpp, prev: make([]byte, fila), cur: make([]byte, fila+1)}
+	return &pngPred{r: bufio.NewReaderSize(r, 1<<16), bpp: bpp, prev: make([]byte, fila), cur: make([]byte, fila+1), sal: make([]byte, fila)}
 }
 
 type pngPred struct {
 	r         *bufio.Reader
 	bpp       int
-	prev, cur []byte
+	prev, cur []byte // la fila anterior, sin filtro, y la que se lee, con él
+	sal       []byte
 	pend      []byte
 }
 
@@ -225,55 +226,11 @@ func (p *pngPred) Read(out []byte) (int, error) {
 			}
 			return 0, io.EOF
 		}
-		tipo, f := p.cur[0], p.cur[1:]
-		prev, bpp := p.prev, p.bpp
-		switch tipo {
-		case 1:
-			for i := bpp; i < len(f); i++ {
-				f[i] += f[i-bpp]
-			}
-		case 2:
-			for i := range f {
-				f[i] += prev[i]
-			}
-		case 3:
-			for i := range f {
-				var a byte
-				if i >= bpp {
-					a = f[i-bpp]
-				}
-				f[i] += byte((int(a) + int(prev[i])) / 2)
-			}
-		case 4:
-			for i := range f {
-				var a, c int
-				if i >= bpp {
-					a = int(f[i-bpp])
-					c = int(prev[i-bpp])
-				}
-				b := int(prev[i])
-				pp := a + b - c
-				pa, pb, pc := abs(pp-a), abs(pp-b), abs(pp-c)
-				pr := c
-				if pa <= pb && pa <= pc {
-					pr = a
-				} else if pb <= pc {
-					pr = b
-				}
-				f[i] += byte(pr)
-			}
-		}
-		copy(p.prev, f)
+		desfiltrar(p.cur[0], p.sal, p.cur[1:], p.prev, p.bpp)
+		p.prev, p.sal = p.sal, p.prev
 		p.pend = p.prev
 	}
 	return n, nil
-}
-
-func abs(x int) int {
-	if x < 0 {
-		return -x
-	}
-	return x
 }
 
 type tiffPred struct {
