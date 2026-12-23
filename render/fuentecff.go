@@ -257,7 +257,19 @@ func leerCFF(b []byte) (*programaFuente, error) {
 			fds = fds[:256]
 		}
 		for _, f := range fds {
-			dw, nw, subrs := privadoCFF(b, dicCFF(f))
+			df := dicCFF(f)
+			dw, nw, subrs := privadoCFF(b, df)
+			// La matriz puede ir en cada FD, en el Top o repartida entre los dos.
+			m := Identidad
+			if v := df[1207]; len(v) == 6 {
+				m = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
+				if len(top[1207]) == 6 {
+					m = m.Mul(p.matriz)
+				}
+			} else {
+				m = p.matriz
+			}
+			p.fdMat = append(p.fdMat, m)
 			p.defW = append(p.defW, dw)
 			p.nomW = append(p.nomW, nw)
 			p.fdSubrs = append(p.fdSubrs, subrs)

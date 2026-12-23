@@ -21,6 +21,8 @@ type rejilla struct {
 	// fila 0 arriba, lo mismo en vertical).
 	nx, ny         int
 	ax, bx, ay, by float64
+	// Por bloques, y con una máscara más fina que la imagen: muestras por lado que como mucho se notan en ella.
+	mx, my int
 }
 
 // ladoExacta: lado mínimo en píxeles para reducir de forma exacta. Cada posición de la imagen necesita su propia

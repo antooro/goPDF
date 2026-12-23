@@ -321,7 +321,7 @@ func (p *parser) objeto(prof int) (any, error) {
 		v, j, ok := LeerNumero(p.b, p.i)
 		if !ok {
 			p.i++
-			return nil, errSintaxis
+			return 0, nil // un signo o un punto sueltos: como los demás lectores, cero
 		}
 		p.i = j
 		// ¿Referencia indirecta?

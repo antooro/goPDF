@@ -42,6 +42,14 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 	}
 	if fo := dic["Function"]; fo != nil {
 		s.F = it.c.funcion(d, fo)
+		// Una función de tantas entradas como haga falta para el tipo; si no, el sombreado no vale.
+		entradas := 1
+		if t == 1 {
+			entradas = 2
+		}
+		if m, ok := s.F.(*funcMuestreada); ok && len(m.tam) != entradas {
+			return nil
+		}
 	}
 	s.Caja = d.Nums(dic["BBox"])
 	s.Fondo = d.Nums(dic["Background"])
@@ -165,7 +173,7 @@ func (it *Interprete) fuenteSombreado(sh *Sombreado, ctm Matriz) Fuente {
 		}
 		// Tabla de colores.
 		var in [1]float64
-		out := make([]float64, 8)
+		out := make([]float64, max(8, sh.Esp.N(), sh.F.NumSalidas()))
 		n := sh.Esp.N()
 		for k := 0; k < len(f.lut)/3; k++ {
 			in[0] = f.t0 + (f.t1-f.t0)*float64(k)/float64(len(f.lut)/3-1)

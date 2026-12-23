@@ -39,16 +39,27 @@ var errContrasena = errors.New("documento cifrado: hace falta una contraseña")
 
 // prepararCifrado lee /Encrypt del trailer, si lo hay, y calcula la clave del fichero.
 func (d *Doc) prepararCifrado() error {
+	c, err := d.leerCifrado()
+	if err == errContrasena && c != nil && c.stm == 0 && c.str == 0 {
+		return nil // solo van cifrados los ficheros adjuntos: lo demás se lee sin contraseña
+	}
+	if err == nil {
+		d.cif = c
+	}
+	return err
+}
+
+func (d *Doc) leerCifrado() (*cifrado, error) {
 	o := d.Trailer["Encrypt"]
 	if o == nil {
-		return nil
+		return nil, nil
 	}
 	e := d.Dic(o)
 	if e == nil {
-		return nil
+		return nil, nil
 	}
 	if f := d.Nombre(e["Filter"]); f != "" && f != "Standard" {
-		return errors.New("documento cifrado con un método no soportado: " + string(f))
+		return nil, errors.New("documento cifrado con un método no soportado: " + string(f))
 	}
 	c := &cifrado{filtroCF: map[Name]metodoCifrado{}}
 	if r, ok := o.(Ref); ok {
@@ -88,29 +99,28 @@ func (d *Doc) prepararCifrado() error {
 		// Sin el filtro, o con /Identity, no se cifra.
 		c.stm, c.str = c.filtroCF[d.Nombre(e["StmF"])], c.filtroCF[d.Nombre(e["StrF"])]
 	default:
-		return errors.New("documento cifrado con una versión no soportada")
+		return nil, errors.New("documento cifrado con una versión no soportada")
 	}
 	texto := func(k Name) []byte { s, _ := d.Resolver(e[k]).(String); return []byte(s) }
 	O, U := texto("O"), texto("U")
 	if V == 5 {
 		if len(U) < 48 {
-			return errors.New("diccionario /Encrypt inválido")
+			return nil, errors.New("diccionario /Encrypt inválido")
 		}
 		UE := texto("UE")
 		if len(UE) < 32 || !bytes.Equal(resumen256(nil, U[32:40], R), U[:32]) {
-			return errContrasena
+			return c, errContrasena
 		}
 		b, err := aes.NewCipher(resumen256(nil, U[40:48], R))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		c.clave = make([]byte, 32)
 		cipher.NewCBCDecrypter(b, make([]byte, 16)).CryptBlocks(c.clave, UE[:32])
-		d.cif = c
-		return nil
+		return c, nil
 	}
 	if len(O) < 32 {
-		return errors.New("diccionario /Encrypt inválido")
+		return nil, errors.New("diccionario /Encrypt inválido")
 	}
 	n := min(bits/8, 16)
 	if R < 3 {
@@ -141,10 +151,9 @@ func (d *Doc) prepararCifrado() error {
 	}
 	c.clave = k[:n]
 	if !c.claveBuena(U, id, R) {
-		return errContrasena
+		return c, errContrasena
 	}
-	d.cif = c
-	return nil
+	return c, nil
 }
 
 // claveBuena comprueba la clave contra /U (algoritmos 4 y 5).

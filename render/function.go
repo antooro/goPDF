@@ -87,8 +87,12 @@ type funcArray struct{ fs []Funcion }
 
 func (f *funcArray) NumSalidas() int { return len(f.fs) }
 func (f *funcArray) Eval(in, out []float64) {
-	var tmp [8]float64
+	var buf [8]float64
 	for k, g := range f.fs {
+		tmp := buf[:]
+		if n := g.NumSalidas(); n > len(tmp) {
+			tmp = make([]float64, n)
+		}
 		g.Eval(in, tmp[:g.NumSalidas()])
 		if k < len(out) {
 			out[k] = tmp[0]

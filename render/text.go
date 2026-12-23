@@ -57,9 +57,14 @@ type Tipo struct {
 	identGid bool
 	cm       *cmap // Type0: de bytes a CID
 	// Escritura vertical: vector y avance por defecto, y los de cada CID (w1, vx, vy), en milésimas.
-	dw2   [2]float64
-	vert  map[int][3]float64
-	susti bool // no va incrustada: sf es una fuente parecida, y sus glifos se ajustan al ancho pedido
+	dw2       [2]float64
+	vert      map[int][3]float64
+	susti     bool                       // no va incrustada: sf es una fuente parecida, y sus glifos se ajustan al ancho pedido
+	aUnic     map[int]rune               // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
+	simbolica bool                       // TrueType simbólica: los códigos van directos a la cmap
+	porNombre map[string]sfnt.GlyphIndex // ver glifoPorNombre
+	propia    bool                       // sustituta con su propia codificación (Symbol, ZapfDingbats)
+	falta     float64                    // ancho de los códigos que no están en /Widths (/MissingWidth)
 	// Type3
 	procs      map[int]*pdf.Stream
 	matriz     Matriz
@@ -134,8 +139,7 @@ func (c *Caches) fuente(d *pdf.Doc, o any) *Tipo {
 func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 	f := &Tipo{anchos: map[int]float64{}, glifos: map[int]*glifo{}, matriz: Matriz{0.001, 0, 0, 0.001, 0, 0}}
 	if fd == nil {
-		f.sf = fuenteGoPara("Helvetica")
-		f.susti = true
+		f.sustituir(d, nil, "Helvetica")
 		f.upem = float64(f.sf.UnitsPerEm())
 		f.prepararSimple(d, nil, "Helvetica")
 		return f
@@ -178,8 +182,9 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			}
 		}
 		if f.sf == nil && f.prog == nil {
-			f.sf = fuenteGoPara(base)
-			f.identGid = false
+			f.sustituir(d, fd, base)
+			f.identGid, f.cidGid = false, nil
+			f.aUnic = leerAUnicode(d, fd["ToUnicode"], f.cm)
 		}
 	case "Type3":
 		f.tipo = 3
@@ -189,7 +194,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 		f.recT3 = d.Dic(fd["Resources"])
 		f.procs = map[int]*pdf.Stream{}
 		procs := d.Dic(fd["CharProcs"])
-		nombres := codificacion(d, fd, nil)
+		nombres := codificacion(d, fd)
 		for code := 0; code < 256; code++ {
 			if n := nombres[code]; n != "" {
 				if s := d.Str(procs[pdf.Name(n)]); s != nil {
@@ -207,8 +212,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 		fdesc := d.Dic(fd["FontDescriptor"])
 		f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
 		if f.sf == nil && f.prog == nil {
-			f.sf = fuenteGoPara(base)
-			f.susti = true
+			f.sustituir(d, fd, base)
 		}
 		f.prepararSimple(d, fd, base)
 	}
@@ -216,6 +220,32 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 		f.upem = float64(f.sf.UnitsPerEm())
 	}
 	return f
+}
+
+// sustituir pone en f una fuente parecida a la que el PDF no trae.
+func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
+	f.susti = true
+	flags := 0
+	if fd != nil {
+		desc := d.Dic(fd["FontDescriptor"])
+		if a := d.Arr(fd["DescendantFonts"]); desc == nil && len(a) > 0 {
+			if cid := d.Dic(a[0]); cid != nil {
+				desc = d.Dic(cid["FontDescriptor"])
+			}
+		}
+		if desc != nil {
+			flags, _ = pdf.Int(d.Resolver(desc["Flags"]))
+		}
+	}
+	e := estiloDe(base, flags)
+	if s := fuenteSustituta(base, e); s != nil {
+		f.sf = s.sf
+		if e.familia == "symbol" || e.familia == "dingbats" {
+			f.cmaps, f.propia = s.cmaps, true
+		}
+		return
+	}
+	f.sf = fuenteGoPara(base)
 }
 
 // fuenteIncrustada lee el programa de fuente del descriptor: TrueType u OpenType con sfnt, y si no, CFF
@@ -233,19 +263,20 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, 
 		if err != nil || len(b) == 0 {
 			continue
 		}
-		if k != "FontFile" {
+		// Por su contenido, no por la clave: hay ficheros con un CFF en FontFile, o una TrueType en FontFile3.
+		var p *programaFuente
+		if bytes.HasPrefix(b, []byte("%!")) || b[0] == 0x80 {
+			p, err = leerType1(b)
+		} else {
 			if f, cm := abrirTrueType(b); f != nil {
 				return f, nil, cm
 			}
 			if cff := leerTablasTT(b)["CFF "]; cff != nil { // OpenType que sfnt no entiende: su CFF
 				b = cff
 			}
-		}
-		var p *programaFuente
-		if k == "FontFile" {
-			p, err = leerType1(b)
-		} else {
-			p, err = leerCFF(b)
+			if p, err = leerCFF(b); err != nil {
+				p, err = leerType1(b)
+			}
 		}
 		if err == nil {
 			return nil, p, nil
@@ -361,35 +392,46 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 	if fd != nil {
 		leerAnchosSimples(d, fd, f.anchos)
 	}
-	nombres := codificacion(d, fd, nil)
+	nombres, dichos := codificacionDe(d, fd)
 	simbolica, marcada := false, false // marcada: lo dice /Flags, aunque haya /Encoding
 	if fd != nil {
 		if desc := d.Dic(fd["FontDescriptor"]); desc != nil {
 			fl, _ := pdf.Int(d.Resolver(desc["Flags"]))
 			simbolica = fl&4 != 0
 			marcada = simbolica
+			f.falta, _ = d.Num(desc["MissingWidth"])
 		}
-		if fd["Encoding"] != nil {
+		switch e := d.Resolver(fd["Encoding"]).(type) {
+		case pdf.Dict:
 			simbolica = false
+		case pdf.Name:
+			simbolica = simbolica && !codificacionConocida(string(e))
 		}
 	}
 	if f.prog != nil {
-		// Con /Encoding manda la del PDF; sin ella, la de la fuente. Lo que no se encuentre, por la otra.
-		propia := fd == nil || fd["Encoding"] == nil
+		// Manda lo que diga /Encoding; lo que no diga, o no se encuentre, la codificación de la fuente.
+		hay := false
+		for _, n := range f.prog.codif {
+			hay = hay || n != "" && n != ".notdef"
+		}
 		for code := 0; code < 256; code++ {
 			var g int
-			if propia {
-				g = f.prog.glifoNombre(f.prog.codif[code])
+			if dichos[code] {
+				g = f.prog.glifoNombre(nombres[code])
+				if g == 0 {
+					g = f.prog.glifoRuna(runaDeNombre(nombres[code]))
+				}
 			}
 			if g == 0 {
-				g = f.prog.glifoNombre(nombres[code])
-			}
-			if g == 0 && !propia {
 				g = f.prog.glifoNombre(f.prog.codif[code])
+			}
+			if g == 0 && !hay {
+				g = f.prog.glifoNombre(nombres[code])
 			}
 			f.gidProg[code] = g
 		}
 	}
+	f.simbolica = simbolica
 	var buf sfnt.Buffer
 	for code := 0; code < 256; code++ {
 		r := runaDeNombre(nombres[code])
@@ -401,6 +443,19 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			continue
 		}
 		var g sfnt.GlyphIndex
+		if f.propia {
+			// Symbol y ZapfDingbats: por nombre si /Differences lo dice; si no, por el código.
+			if dichos[code] && nombres[code] != "" {
+				if g = f.glifoPorNombre(&buf, nombres[code]); g == 0 && r != 0 {
+					g, _ = f.sf.GlyphIndex(&buf, r)
+				}
+			}
+			if g == 0 {
+				g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
+			}
+			f.gid[code] = g
+			continue
+		}
 		if simbolica && f.cmaps != nil {
 			g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
 		}
@@ -415,11 +470,12 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		}
 		if g == 0 && nombres[code] != "" {
 			// Nombre de glifo en la tabla post de la fuente.
-			for gi := 0; gi < f.sf.NumGlyphs() && gi < 4096; gi++ {
-				if n, err := f.sf.GlyphName(&buf, sfnt.GlyphIndex(gi)); err == nil && n == nombres[code] {
-					g = sfnt.GlyphIndex(gi)
-					break
-				}
+			g = f.glifoPorNombre(&buf, nombres[code])
+			if g == 0 && marcada && f.cmaps != nil {
+				g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
+			}
+			if g == 0 && !f.susti && dichos[code] {
+				g = sfnt.GlyphIndex(glifoNumerado(nombres[code], f.sf.NumGlyphs()))
 			}
 		}
 		if g == 0 && f.cmaps != nil {
@@ -447,8 +503,12 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		if f.susti {
 			if t := metricaEstandar(base); t != nil {
 				for code := 0; code < 256; code++ {
+					r := f.runas[code]
+					if nombres[code] == ".notdef" { // sin glifo, pero el hueco es el de su código
+						r = rune(winAnsi[code])
+					}
 					for c, u := range winAnsi {
-						if u != 0 && rune(u) == f.runas[code] && t[c] != 0 {
+						if u != 0 && rune(u) == r && t[c] != 0 {
 							f.anchos[code] = float64(t[c])
 							break
 						}
@@ -469,18 +529,64 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 	}
 }
 
+// glifoPorNombre busca un nombre de glifo en la tabla post de la fuente.
+func (f *Tipo) glifoPorNombre(buf *sfnt.Buffer, nombre string) sfnt.GlyphIndex {
+	if f.porNombre == nil {
+		f.porNombre = map[string]sfnt.GlyphIndex{}
+		for gi := 0; gi < f.sf.NumGlyphs() && gi < 4096; gi++ {
+			n, err := f.sf.GlyphName(buf, sfnt.GlyphIndex(gi))
+			if err != nil {
+				break
+			}
+			if _, ya := f.porNombre[n]; !ya {
+				f.porNombre[n] = sfnt.GlyphIndex(gi)
+			}
+		}
+	}
+	return f.porNombre[nombre]
+}
+
+// glifoNumerado: los nombres que solo son un número de glifo (g123, glyph123, cid123, index123).
+func glifoNumerado(nombre string, ng int) int {
+	for _, p := range [...]string{"glyph", "index", "cid", "gid", "g"} {
+		if s, ok := strings.CutPrefix(nombre, p); ok {
+			if v, err := strconv.Atoi(s); err == nil && v > 0 && v < ng {
+				return v
+			}
+		}
+	}
+	return 0
+}
+
+func codificacionConocida(n string) bool {
+	return n == "WinAnsiEncoding" || n == "MacRomanEncoding" || n == "StandardEncoding" || n == "MacExpertEncoding"
+}
+
 // codificacion devuelve el nombre de glifo de cada código.
-func codificacion(d *pdf.Doc, fd pdf.Dict, _ any) [256]string {
+func codificacion(d *pdf.Doc, fd pdf.Dict) [256]string {
+	n, _ := codificacionDe(d, fd)
+	return n
+}
+
+// codificacionDe devuelve también qué códigos nombra el PDF (los demás los pone la fuente).
+func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 	var n [256]string
+	var dichos [256]bool
 	base := "WinAnsiEncoding"
+	dicha := false
+	if fd != nil && d.Nombre(fd["Subtype"]) != "TrueType" {
+		base = "StandardEncoding"
+	}
 	var dif pdf.Array
 	if fd != nil {
 		switch e := d.Resolver(fd["Encoding"]).(type) {
 		case pdf.Name:
-			base = string(e)
+			if codificacionConocida(string(e)) {
+				base, dicha = string(e), true
+			}
 		case pdf.Dict:
-			if b := d.Nombre(e["BaseEncoding"]); b != "" {
-				base = string(b)
+			if b := d.Nombre(e["BaseEncoding"]); codificacionConocida(string(b)) {
+				base, dicha = string(b), true
 			} else if d.Nombre(fd["Subtype"]) == "Type3" {
 				base = ""
 			}
@@ -488,18 +594,22 @@ func codificacion(d *pdf.Doc, fd pdf.Dict, _ any) [256]string {
 		}
 	}
 	for c := 0; c < 256; c++ {
+		if base == "StandardEncoding" {
+			if s := nombreEstandar(c); s != "" && s != ".notdef" {
+				n[c], dichos[c] = s, dicha
+			}
+			continue
+		}
 		var r rune
 		switch base {
 		case "MacRomanEncoding":
 			r = rune(macRoman[c])
-		case "StandardEncoding":
-			r = rune(winAnsi[c])
 		case "":
 		default:
 			r = rune(winAnsi[c])
 		}
 		if r != 0 {
-			n[c] = nombreDeRuna(r)
+			n[c], dichos[c] = nombreDeRuna(r), dicha
 		}
 	}
 	code := 0
@@ -511,12 +621,12 @@ func codificacion(d *pdf.Doc, fd pdf.Dict, _ any) [256]string {
 			code = int(v)
 		case pdf.Name:
 			if code >= 0 && code < 256 {
-				n[code] = string(v)
+				n[code], dichos[code] = string(v), true
 			}
 			code++
 		}
 	}
-	return n
+	return n, dichos
 }
 
 // ---------------------------------------------------------------- glifos
@@ -528,7 +638,7 @@ func (f *Tipo) ancho(code int) float64 {
 	if f.tipo == 1 {
 		return f.anchoDef
 	}
-	return 0
+	return f.falta
 }
 
 // glifoDe devuelve el contorno del código en unidades de texto.
@@ -552,7 +662,7 @@ func (f *Tipo) glifoDe(code int) *glifo {
 		case code >= 0 && code < 256:
 			gid = f.gidProg[code]
 		}
-		if gid != 0 {
+		if gid != 0 || f.tipo == 1 { // en una Type0 incrustada, .notdef también se dibuja
 			g.tr, _ = f.prog.contorno(gid)
 		}
 	} else if f.sf != nil {
@@ -566,13 +676,17 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			}
 		case f.tipo == 1:
 			var buf sfnt.Buffer
-			gid, _ = f.sf.GlyphIndex(&buf, rune(code))
+			r := rune(code)
+			if f.aUnic != nil {
+				r = f.aUnic[code]
+			}
+			gid, _ = f.sf.GlyphIndex(&buf, r)
 		default:
 			if code >= 0 && code < 256 {
 				gid = f.gid[code]
 			}
 		}
-		if gid != 0 {
+		if gid != 0 || !f.susti && f.gidCeroVale(code) {
 			var buf sfnt.Buffer
 			ppem := fixed.Int26_6(f.sf.UnitsPerEm()) << 6
 			segs, err := f.sf.LoadGlyph(&buf, gid, ppem, nil)
@@ -582,7 +696,11 @@ func (f *Tipo) glifoDe(code int) *glifo {
 				ex := s // escala horizontal
 				if f.susti {
 					adv, err := f.sf.GlyphAdvance(&buf, gid, ppem, font.HintingNone)
-					if w := f.ancho(code) / 1000; err == nil && adv > 0 && w > 0 {
+					w, dicho := f.anchos[code]
+					if f.tipo == 1 && !dicho {
+						w = f.anchoDef
+					}
+					if w /= 1000; err == nil && adv > 0 && w > 0 {
 						ex *= recortar(w/(float64(adv)*s), 0.5, 2)
 					}
 				}
@@ -630,6 +748,15 @@ func (f *Tipo) glifoDe(code int) *glifo {
 	f.glifos[code] = g
 	f.mu.Unlock()
 	return g
+}
+
+// gidCeroVale: si el código, que da el glifo 0 de una fuente incrustada, se dibuja con él (.notdef). En una fuente
+// simple, solo si el PDF cuenta con ese código (le da ancho); los blancos no.
+func (f *Tipo) gidCeroVale(code int) bool {
+	if f.tipo == 1 {
+		return true
+	}
+	return f.anchos[code] > 0 && f.simbolica
 }
 
 // ---------------------------------------------------------------- operadores
@@ -1013,6 +1140,7 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 		rec = it.recursos
 	}
 	h := it.subinterprete(it.dest, gs, rec)
+	h.colorFijo = false // cada glifo dice con d0 o d1 si pone colores
 	h.Ejecutar(it.c.contenido(it.doc, s))
 }
 
@@ -1109,6 +1237,9 @@ func runaDeNombre(n string) rune {
 	}
 	if r, ok := nombresGlifo[n]; ok {
 		return r
+	}
+	if i := strings.IndexByte(n, '.'); i > 0 { // a.sc, one.alt
+		return runaDeNombre(n[:i])
 	}
 	if strings.HasPrefix(n, "uni") && len(n) >= 7 {
 		if v, err := strconv.ParseUint(n[3:7], 16, 32); err == nil {

@@ -86,7 +86,11 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color) Fuente {
 		if n := sh.Esp.N(); n > 0 && len(sh.Fondo) >= n {
 			// /Background: el color de lo que el sombreado no cubre (solo cuando se usa como patrón).
 			r, g, b := sh.Esp.RGB(sh.Fondo[:n])
-			return &fuenteConFondo{f: f, r: r, g: g, b: b}
+			f = &fuenteConFondo{f: f, r: r, g: g, b: b}
+		}
+		if inv, ok := D.Inversa(); ok && f != nil && len(sh.Caja) >= 4 {
+			f = &fuenteRecortada{f: f, inv: inv, x0: min(sh.Caja[0], sh.Caja[2]), y0: min(sh.Caja[1], sh.Caja[3]),
+				x1: max(sh.Caja[0], sh.Caja[2]), y1: max(sh.Caja[1], sh.Caja[3])}
 		}
 		return f
 	}
@@ -124,6 +128,22 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color) Fuente {
 	f := &fuenteTesela{t: t, inv: inv, bx0: bx0, by0: by0, xs: xs, ys: ys}
 	f.alinear()
 	return f
+}
+
+// fuenteRecortada deja otra fuente en la /BBox de su sombreado.
+type fuenteRecortada struct {
+	f              Fuente
+	inv            Matriz
+	x0, y0, x1, y1 float64
+}
+
+func (f *fuenteRecortada) Fila(y, x0, x1 int, out []float32) {
+	f.f.Fila(y, x0, x1, out)
+	for x := x0; x < x1; x++ {
+		if u, v := f.inv.Aplicar(float64(x)+0.5, float64(y)+0.5); u < f.x0 || u > f.x1 || v < f.y0 || v > f.y1 {
+			clear(out[4*(x-x0) : 4*(x-x0)+4])
+		}
+	}
 }
 
 // fuenteConFondo pone un color opaco detrás de otra fuente (que puede ser nil).

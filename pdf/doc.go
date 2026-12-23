@@ -223,11 +223,14 @@ func (d *Doc) xrefClasica(i int) (Dict, error) {
 			}
 			tipo := b[j]
 			i = j + 1
+			ofs, _ := Int(ov)
+			if k == 0 && primero == 1 && ofs == 0 && tipo == 'f' {
+				primero = 0 // la lista empieza por el objeto 0 aunque diga que por el 1
+			}
 			num := primero + k
 			if num == 0 {
 				continue
 			}
-			ofs, _ := Int(ov)
 			if tipo == 'n' && num < len(d.xref) && d.xref[num].tipo == 0 {
 				d.xref[num] = entrada{off: int64(ofs), tipo: 1}
 			} else if tipo == 'f' && num < len(d.xref) && d.xref[num].tipo == 0 {

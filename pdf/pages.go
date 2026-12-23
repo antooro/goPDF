@@ -27,13 +27,48 @@ type Pagina struct {
 func (d *Doc) NumPaginas() int {
 	raiz := d.Dic(d.Catalogo()["Pages"])
 	if raiz == nil {
-		return 0
+		if raiz = d.recuperarPaginas(); raiz == nil {
+			return 0
+		}
 	}
 	n, _ := Int(d.Resolver(raiz["Count"]))
 	if n < 0 {
 		n = 0
 	}
 	return n
+}
+
+// recuperarPaginas: el catálogo no lleva a ningún árbol de páginas. Se rehace la xref buscando los objetos por el
+// fichero; si ni así, el árbol se hace con las páginas sueltas que haya. Devuelve su raíz, o nil.
+func (d *Doc) recuperarPaginas() Dict {
+	xref, trailer := d.xref, d.Trailer
+	d.mu.Lock()
+	d.cache, d.stms = map[int]any{}, map[int]*objStm{}
+	d.mu.Unlock()
+	if d.reconstruir() != nil {
+		d.xref, d.Trailer = xref, trailer
+	}
+	if r := d.Dic(d.Catalogo()["Pages"]); r != nil {
+		return r
+	}
+	kids := Array{}
+	for n := range d.xref {
+		if d.xref[n].tipo != 1 {
+			continue
+		}
+		if p, ok := d.Obj(n).(Dict); ok && p["Type"] == Name("Page") {
+			kids = append(kids, Ref{N: n})
+		}
+	}
+	if len(kids) == 0 {
+		if d.Catalogo() == nil {
+			return nil
+		}
+		kids = Array{Dict{"Type": Name("Page")}} // un documento sin páginas legibles: una en blanco
+	}
+	r := Dict{"Type": Name("Pages"), "Kids": kids, "Count": len(kids)}
+	d.Trailer = Dict{"Root": Dict{"Type": Name("Catalog"), "Pages": r}}
+	return r
 }
 
 func (d *Doc) rect(o any) ([4]float64, bool) {

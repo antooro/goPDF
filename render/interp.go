@@ -142,8 +142,10 @@ type Interprete struct {
 	// pintar. prefijo: las partes del trazado actual hechas en trozos anteriores, que se juntan con
 	// it.tr cuando hace falta su geometría.
 	soloEstado bool
-	prefijo    []*parteTrazado
-	reinicios  int // trazados acabados (finTrazado)
+	// colorFijo: dentro de un glifo Type 3 que empieza con d1 (solo da la forma), los colores no cuentan.
+	colorFijo bool
+	prefijo   []*parteTrazado
+	reinicios int // trazados acabados (finTrazado)
 }
 
 func (it *Interprete) base() Matriz {
@@ -159,6 +161,8 @@ const profMax = 64
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
 	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
+	// Como un q antes del contenido: una Q de más vuelve al estado inicial (y las siguientes no hacen nada).
+	it.pila = append(it.pila, it.gs)
 	return it
 }
 
@@ -432,6 +436,105 @@ func (it *Interprete) nums(ops []operando, k int) bool {
 // espiaOperador, si no es nil, ve cada operador con sus operandos antes de ejecutarlo (para las pruebas).
 var espiaOperador func(op []byte, ops []operando)
 
+// operadorColor ejecuta un operador de color.
+func (it *Interprete) operadorColor(op string, ops []operando) {
+	gs := &it.gs
+	a := func(k int) []float64 {
+		if !it.nums(ops, k) {
+			return nil
+		}
+		r := it.numsOp[:k]
+		for i := 0; i < k; i++ {
+			r[i] = ops[len(ops)-k+i].n
+		}
+		return r
+	}
+	switch op {
+	case "g":
+		if v := a(1); v != nil {
+			gs.Relleno.fijar(esGray{}, v)
+		}
+	case "G":
+		if v := a(1); v != nil {
+			gs.Trazo.fijar(esGray{}, v)
+		}
+	case "rg":
+		if v := a(3); v != nil {
+			gs.Relleno.fijar(esRGB{}, v)
+		}
+	case "RG":
+		if v := a(3); v != nil {
+			gs.Trazo.fijar(esRGB{}, v)
+		}
+	case "k":
+		if v := a(4); v != nil {
+			gs.Relleno.fijar(esCMYK{}, v)
+		}
+	case "K":
+		if v := a(4); v != nil {
+			gs.Trazo.fijar(esCMYK{}, v)
+		}
+	case "cs", "CS":
+		if len(ops) >= 1 {
+			var col Color
+			if u := &it.ultCs; ops[len(ops)-1].t == tNombre && u.esp != nil && bytes.Equal(u.nombre, ops[len(ops)-1].s) {
+				col = Color{Esp: u.esp, C: u.ini}
+			} else {
+				var o any
+				if ops[len(ops)-1].t == tNombre {
+					o = pdf.Name(ops[len(ops)-1].s)
+				} else {
+					o = ops[len(ops)-1].o
+				}
+				esp := it.c.espacio(it.doc, o, it.recursos)
+				col = Color{Esp: esp, C: esp.Inicial()}
+				if ops[len(ops)-1].t == tNombre {
+					u.nombre = append(u.nombre[:0], ops[len(ops)-1].s...)
+					u.esp, u.ini = esp, col.C
+				}
+			}
+			col.actualizar()
+			if op[0] == 'c' {
+				gs.Relleno = col
+			} else {
+				gs.Trazo = col
+			}
+		}
+	case "sc", "scn", "SC", "SCN":
+		col := &gs.Relleno
+		if op[0] == 'S' {
+			col = &gs.Trazo
+		}
+		if len(ops) > 0 && ops[len(ops)-1].t == tNombre {
+			col.Patron = it.patron(pdf.Name(ops[len(ops)-1].s))
+			ops = ops[:len(ops)-1]
+			if pe, ok := col.Esp.(esPatron); ok && pe.base != nil {
+				v := []float64{}
+				for _, o := range ops {
+					if o.t == tNum {
+						v = append(v, o.n)
+					}
+				}
+				if len(v) >= pe.base.N() {
+					col.C = v
+					col.r, col.g, col.b = pe.base.RGB(v)
+				}
+			}
+			return
+		}
+		var buf [32]float64
+		v := buf[:0]
+		for _, o := range ops {
+			if o.t == tNum {
+				v = append(v, o.n)
+			}
+		}
+		if col.Esp != nil && len(v) >= col.Esp.N() && col.Esp.N() > 0 {
+			col.fijar(col.Esp, v[len(v)-col.Esp.N():])
+		}
+	}
+}
+
 func (it *Interprete) operador(op []byte, ops []operando) {
 	if espiaOperador != nil {
 		espiaOperador(op, ops)
@@ -593,87 +696,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		}
 	case "i", "ri":
 	// ------------------------------------------------ color
-	case "g":
-		if v := a(1); v != nil {
-			gs.Relleno.fijar(esGray{}, v)
-		}
-	case "G":
-		if v := a(1); v != nil {
-			gs.Trazo.fijar(esGray{}, v)
-		}
-	case "rg":
-		if v := a(3); v != nil {
-			gs.Relleno.fijar(esRGB{}, v)
-		}
-	case "RG":
-		if v := a(3); v != nil {
-			gs.Trazo.fijar(esRGB{}, v)
-		}
-	case "k":
-		if v := a(4); v != nil {
-			gs.Relleno.fijar(esCMYK{}, v)
-		}
-	case "K":
-		if v := a(4); v != nil {
-			gs.Trazo.fijar(esCMYK{}, v)
-		}
-	case "cs", "CS":
-		if len(ops) >= 1 {
-			var col Color
-			if u := &it.ultCs; ops[len(ops)-1].t == tNombre && u.esp != nil && bytes.Equal(u.nombre, ops[len(ops)-1].s) {
-				col = Color{Esp: u.esp, C: u.ini}
-			} else {
-				var o any
-				if ops[len(ops)-1].t == tNombre {
-					o = pdf.Name(ops[len(ops)-1].s)
-				} else {
-					o = ops[len(ops)-1].o
-				}
-				esp := it.c.espacio(it.doc, o, it.recursos)
-				col = Color{Esp: esp, C: esp.Inicial()}
-				if ops[len(ops)-1].t == tNombre {
-					u.nombre = append(u.nombre[:0], ops[len(ops)-1].s...)
-					u.esp, u.ini = esp, col.C
-				}
-			}
-			col.actualizar()
-			if op[0] == 'c' {
-				gs.Relleno = col
-			} else {
-				gs.Trazo = col
-			}
-		}
-	case "sc", "scn", "SC", "SCN":
-		col := &gs.Relleno
-		if op[0] == 'S' {
-			col = &gs.Trazo
-		}
-		if len(ops) > 0 && ops[len(ops)-1].t == tNombre {
-			col.Patron = it.patron(pdf.Name(ops[len(ops)-1].s))
-			ops = ops[:len(ops)-1]
-			if pe, ok := col.Esp.(esPatron); ok && pe.base != nil {
-				v := []float64{}
-				for _, o := range ops {
-					if o.t == tNum {
-						v = append(v, o.n)
-					}
-				}
-				if len(v) >= pe.base.N() {
-					col.C = v
-					col.r, col.g, col.b = pe.base.RGB(v)
-				}
-			}
-			return
-		}
-		var buf [32]float64
-		v := buf[:0]
-		for _, o := range ops {
-			if o.t == tNum {
-				v = append(v, o.n)
-			}
-		}
-		if col.Esp != nil && len(v) >= col.Esp.N() && col.Esp.N() > 0 {
-			col.fijar(col.Esp, v[len(v)-col.Esp.N():])
+	case "g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "scn", "SC", "SCN":
+		if !it.colorFijo {
+			it.operadorColor(string(op), ops)
 		}
 	// ------------------------------------------------ objetos externos
 	case "Do":
@@ -688,6 +713,7 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	case "BT", "ET", "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts", "Td", "TD", "Tm", "T*", "Tj", "TJ", "'", "\"":
 		it.operadorTexto(string(op), ops)
 	case "d0", "d1":
+		it.colorFijo = string(op) == "d1"
 		it.operadorTexto(string(op), ops)
 	// ------------------------------------------------ contenido marcado
 	case "BMC", "BDC", "EMC":

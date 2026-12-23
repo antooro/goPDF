@@ -18,10 +18,12 @@ type programaFuente struct {
 	subrs   [][]byte       // subrutinas locales (Type 1, o CFF no CID)
 	// Type 2 (CFF)
 	gsubrs  [][]byte
-	fdSubrs [][][]byte // subrutinas locales de cada FD (CFF CID)
-	fdSel   []uint8    // FD de cada glifo (CFF CID)
-	defW    []float64  // defaultWidthX de cada FD (o del único Private)
-	nomW    []float64  // nominalWidthX
+	fdSubrs [][][]byte   // subrutinas locales de cada FD (CFF CID)
+	fdMat   []Matriz     // matriz de glifo a em de cada FD (CFF CID)
+	runas   map[rune]int // carácter -> glifo (ver glifoRuna)
+	fdSel   []uint8      // FD de cada glifo (CFF CID)
+	defW    []float64    // defaultWidthX de cada FD (o del único Private)
+	nomW    []float64    // nominalWidthX
 	esCID   bool
 	cidGid  map[int]int // CID -> glifo (CFF CID)
 }
@@ -32,6 +34,27 @@ func (p *programaFuente) glifoNombre(n string) int {
 		return 0
 	}
 	return p.nombres[n]
+}
+
+// glifoRuna devuelve el glifo cuyo nombre es el de ese carácter, aunque se escriba de otra forma (0 si no hay).
+func (p *programaFuente) glifoRuna(r rune) int {
+	if r == 0 {
+		return 0
+	}
+	if p.runas == nil {
+		p.runas = map[rune]int{}
+		for n, g := range p.nombres {
+			if strings.IndexByte(n, '.') >= 0 {
+				continue
+			}
+			if x := runaDeNombre(n); x != 0 {
+				if h, ya := p.runas[x]; !ya || g < h {
+					p.runas[x] = g
+				}
+			}
+		}
+	}
+	return p.runas[r]
 }
 
 // glifoCID: glifo de un CID en una fuente Type0.
@@ -61,12 +84,15 @@ func (p *programaFuente) dibujar(gid int, dx, dy float64, tr *Trazado, prof int)
 	if gid < 0 || gid >= len(p.cs) || prof > 2 {
 		return 0
 	}
-	t := &trazador{p: p, tr: tr, x: dx, y: dy}
+	t := &trazador{p: p, tr: tr, x: dx, y: dy, mat: p.matriz}
 	if p.tipo1 {
 		t.ejecutar1(p.cs[gid], 0)
 	} else {
 		if p.esCID && gid < len(p.fdSel) {
 			t.fd = int(p.fdSel[gid])
+			if t.fd < len(p.fdMat) {
+				t.mat = p.fdMat[t.fd]
+			}
 		}
 		t.ancho = p.anchoFD(t.fd, false)
 		t.ejecutar2(p.cs[gid], 0)
@@ -79,7 +105,7 @@ func (p *programaFuente) dibujar(gid int, dx, dy float64, tr *Trazado, prof int)
 		p.dibujar(base, dx, dy, tr, prof+1)
 		p.dibujar(acento, dx+s[1]-s[0], dy+s[2], tr, prof+1)
 	}
-	return t.ancho * p.matriz[0] * 1000
+	return t.ancho * t.mat[0] * 1000
 }
 
 func (p *programaFuente) anchoFD(fd int, nominal bool) float64 {
@@ -96,6 +122,7 @@ func (p *programaFuente) anchoFD(fd int, nominal bool) float64 {
 // trazador interpreta un charstring.
 type trazador struct {
 	p       *programaFuente
+	mat     Matriz
 	tr      *Trazado
 	fd      int
 	pila    [64]float64
@@ -133,7 +160,7 @@ func (t *trazador) pop() float64 {
 }
 
 func (t *trazador) punto(x, y float64) (float64, float64) {
-	return t.p.matriz.Aplicar(x, y)
+	return t.mat.Aplicar(x, y)
 }
 
 func (t *trazador) mover() {

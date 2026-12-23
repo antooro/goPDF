@@ -18,7 +18,8 @@ Rust.
 ## Lo que lo hace distinto
 
 - **Go puro, un solo binario.** `CGO_ENABLED=0` y listo. La única dependencia es `golang.org/x/image`, de
-  los autores de Go, para leer fuentes TrueType y OpenType.
+  los autores de Go, para leer fuentes TrueType y OpenType. Las fuentes que un PDF no trae
+  incrustadas se toman del sistema si están (Times New Roman, Arial, Courier New, Liberation…); si no, las de Go.
 - **Deflate en paralelo.** Un flujo comprimido de cientos de MB no se lee en serie: cada núcleo arranca en un
   trozo distinto y las referencias a la ventana anterior, que aún no se conoce, se guardan como marcas y se
   resuelven al juntar los trozos.

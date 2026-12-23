@@ -2,6 +2,7 @@ package render
 
 import (
 	"encoding/binary"
+	"slices"
 	"sort"
 
 	"golang.org/x/image/font/sfnt"
@@ -19,10 +20,16 @@ func leerTablasTT(b []byte) tablasTT {
 	if len(b) < 12 {
 		return nil
 	}
-	n := int(binary.BigEndian.Uint16(b[4:]))
+	dir := 0
+	if string(b[:4]) == "ttcf" && len(b) >= 16 { // colección: la primera fuente
+		if dir = int(binary.BigEndian.Uint32(b[12:])); dir < 0 || dir+12 > len(b) {
+			return nil
+		}
+	}
+	n := int(binary.BigEndian.Uint16(b[dir+4:]))
 	t := tablasTT{}
-	for i := 0; i < n && 28+16*i <= len(b); i++ {
-		e := b[12+16*i:]
+	for i := 0; i < n && dir+28+16*i <= len(b); i++ {
+		e := b[dir+12+16*i:]
 		o, l := uint64(binary.BigEndian.Uint32(e[8:])), uint64(binary.BigEndian.Uint32(e[12:]))
 		if o >= uint64(len(b)) {
 			continue
@@ -72,8 +79,15 @@ func rehacerTT(t tablasTT, propias bool) []byte {
 	head, maxp := deTamano(t["head"], 54), deTamano(t["maxp"], 32)
 	ng := int(be.Uint16(maxp[4:]))
 	largo := be.Uint16(head[50:]) != 0
+	if !largo && len(t["loca"]) >= 4*(ng+1) { // dice que es corta, pero mide lo que una larga
+		largo = true
+	}
 	// loca: ng+1 posiciones crecientes y dentro de glyf. Si vienen menos, los glifos que faltan, vacíos.
 	loca := make([]byte, 4*(ng+1))
+	glyf := t["glyf"]
+	if largo && len(t["loca"]) >= 4*(ng+1) {
+		glyf, t["loca"] = ordenarGlifos(glyf, t["loca"][:4*(ng+1)])
+	}
 	ant := uint32(0)
 	for i := 0; i <= ng; i++ {
 		v := ant
@@ -82,7 +96,7 @@ func rehacerTT(t tablasTT, propias bool) []byte {
 		} else if !largo && 2*i+2 <= len(l) {
 			v = 2 * uint32(be.Uint16(l[2*i:]))
 		}
-		v = max(ant, min(v, uint32(len(t["glyf"]))))
+		v = max(ant, min(v, uint32(len(glyf))))
 		be.PutUint32(loca[4*i:], v)
 		ant = v
 	}
@@ -109,7 +123,7 @@ func rehacerTT(t tablasTT, propias bool) []byte {
 		nombre string
 		b      []byte
 	}
-	tt := []tabla{{"cmap", cmap}, {"glyf", t["glyf"]}, {"head", head}, {"hhea", hhea}, {"hmtx", hmtx}, {"loca", loca}, {"maxp", maxp}, {"post", post}}
+	tt := []tabla{{"cmap", cmap}, {"glyf", glyf}, {"head", head}, {"hhea", hhea}, {"hmtx", hmtx}, {"loca", loca}, {"maxp", maxp}, {"post", post}}
 	sort.Slice(tt, func(i, j int) bool { return tt[i].nombre < tt[j].nombre })
 	total := 12 + 16*len(tt)
 	for _, x := range tt {
@@ -127,6 +141,36 @@ func rehacerTT(t tablasTT, propias bool) []byte {
 		out = append(out, make([]byte, -len(x.b)&3)...)
 	}
 	return out
+}
+
+// ordenarGlifos: si las posiciones de loca (de 32 bits) no van en orden, copia los glifos uno detrás de otro. Cada uno
+// llega entonces hasta donde empieza el siguiente en el fichero; el que empieza donde el siguiente de la lista, vacío.
+func ordenarGlifos(glyf, loca []byte) (g, l []byte) {
+	be := binary.BigEndian
+	n := len(loca) / 4
+	pos := make([]uint32, n)
+	ordenada := true
+	for i := range pos {
+		pos[i] = min(be.Uint32(loca[4*i:]), uint32(len(glyf)))
+		ordenada = ordenada && (i == 0 || pos[i] >= pos[i-1])
+	}
+	if ordenada {
+		return glyf, loca
+	}
+	inicios := append(slices.Clone(pos), uint32(len(glyf)))
+	slices.Sort(inicios)
+	l = make([]byte, len(loca))
+	tope := 4*len(glyf) + 1<<16 // muchos glifos en el mismo sitio: no se copia sin fin
+	for i, a := range pos {
+		be.PutUint32(l[4*i:], uint32(len(g)))
+		if i+1 == n || a == pos[i+1] || len(g) > tope {
+			continue
+		}
+		if k, _ := slices.BinarySearch(inicios, a+1); k < len(inicios) {
+			g = append(g, glyf[a:inicios[k]]...)
+		}
+	}
+	return g, l
 }
 
 // ---------------------------------------------------------------- cmap
@@ -172,7 +216,13 @@ func (c *cmapsTT) simbolo(code int) int {
 			return g
 		}
 	}
-	return buscarCmap(c.mac, uint32(code))
+	if g := buscarCmap(c.mac, uint32(code)); g != 0 {
+		return g
+	}
+	if g := buscarCmap(c.unicode, uint32(0xF000+code)); g != 0 {
+		return g
+	}
+	return buscarCmap(c.unicode, uint32(code))
 }
 
 // runa da el glifo de un carácter, en la subtabla Unicode o en la de Mac Roman.

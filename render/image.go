@@ -65,6 +65,18 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 		ry = h
 	}
 	g := rejilla{rx: rx, ry: ry}
+	mk := d.Str(s.Dict["SMask"])
+	if mk == nil {
+		mk = d.Str(s.Dict["Mask"])
+	}
+	if mk != nil && rx == 1 && ry == 1 {
+		mw, _ := pdf.Int(d.Resolver(mk.Dict["Width"]))
+		mh, _ := pdf.Int(d.Resolver(mk.Dict["Height"]))
+		if mw > w || mh > h {
+			// Potencias de dos, para que los usos de tamaño parecido compartan la imagen en la caché.
+			g.mx, g.my = potenciaDeDos(fw), potenciaDeDos(fh)
+		}
+	}
 	pix := caja.Pixeles()
 	if inv, ok := ctm.Inversa(); ok {
 		if ge, ok := rejillaExacta(w, h, ctm, inv, pix); ok {
@@ -76,6 +88,15 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 		return
 	}
 	it.dibujarImagen(img, ctm, lim, pix)
+}
+
+// potenciaDeDos: la primera que no es menor que v.
+func potenciaDeDos(v float64) int {
+	p := 1
+	for float64(p) < v && p < 1<<20 {
+		p *= 2
+	}
+	return p
 }
 
 // dibujarImagen pinta img. pix son los píxeles de la imagen entera (solo hacen falta si es exacta).
@@ -293,7 +314,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			return nil
 		}
 		raw, _ := io.ReadAll(r)
-		im, err := jpeg.Decode(bytes.NewReader(raw))
+		im, err := leerJPEG(raw)
 		if err != nil {
 			return nil
 		}
@@ -384,6 +405,11 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			dmin[c], dmax[c] = 0, maxv
 		} else {
 			dmin[c], dmax[c] = 0, 1
+			if l, ok := esp.(esLab); ok {
+				if dmax[c] = 100; c > 0 {
+					dmin[c], dmax[c] = l.rangos()[2*c-2], l.rangos()[2*c-1]
+				}
+			}
 		}
 		if len(dec) >= 2*c+2 {
 			dmin[c], dmax[c] = dec[2*c], dec[2*c+1]
@@ -597,12 +623,12 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		aplicarMascaraImagen(img, jp.mascara(), false)
 	} else if !esMascara && s != nil {
 		if sm := d.Str(dic["SMask"]); sm != nil {
-			m := it.decodificar(sm, sm.Dict, rejillaMascara(g), recursos)
+			m := it.decodificar(sm, sm.Dict, it.rejillaMascara(g, sm), recursos)
 			if m != nil {
 				aplicarMascaraImagen(img, m, false)
 			}
 		} else if mk := d.Str(dic["Mask"]); mk != nil {
-			m := it.decodificar(mk, mk.Dict, rejillaMascara(g), recursos)
+			m := it.decodificar(mk, mk.Dict, it.rejillaMascara(g, mk), recursos)
 			if m != nil {
 				aplicarMascaraImagen(img, m, true)
 			}
@@ -629,11 +655,29 @@ func volcarSumas(o []float32, acc []uint64, cx *cortesEje, filas int64, n int) {
 }
 
 // rejillaMascara: la de la máscara de una imagen reducida con g. Si es exacta, los mismos píxeles; si no, entera.
-func rejillaMascara(g rejilla) rejilla {
+func (it *Interprete) rejillaMascara(g rejilla, m *pdf.Stream) rejilla {
 	if g.nx > 0 {
 		return g
 	}
-	return rejilla{rx: 1, ry: 1}
+	r := rejilla{rx: 1, ry: 1}
+	if g.mx > 0 {
+		w, _ := pdf.Int(it.doc.Resolver(m.Dict["Width"]))
+		h, _ := pdf.Int(it.doc.Resolver(m.Dict["Height"]))
+		r.rx, r.ry = max(w/g.mx, 1), max(h/g.my, 1)
+	}
+	return r
+}
+
+// ampliar pasa la imagen a w x h muestras, al vecino más cercano.
+func (m *imagenDec) ampliar(w, h int) {
+	px := make([]float32, 4*w*h)
+	for y := range h {
+		fila := m.px[4*(y*m.h/h)*m.w:]
+		for x := range w {
+			copy(px[4*(y*w+x):4*(y*w+x)+4], fila[4*(x*m.w/w):])
+		}
+	}
+	m.w, m.h, m.px = w, h, px
 }
 
 func esDecodeNormal(dmin, dmax []float64) bool {
@@ -666,6 +710,10 @@ func (m *imagenDec) media(c int, u0, u1, v0, v1 float64) float32 {
 // redujo de forma exacta y m no, promediando el trozo de máscara que cae en cada píxel).
 func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
 	img.opaca = false
+	if !img.exacta && !m.exacta && (m.w > img.w || m.h > img.h) && img.cx.n() == len(img.cx.de) && img.cy.n() == len(img.cy.de) {
+		// La máscara es más fina que la imagen: se pasa la imagen a su resolución para no perder el contorno.
+		img.ampliar(max(m.w, img.w), max(m.h, img.h))
+	}
 	canal := 0 // gris
 	if esStencil {
 		canal = 3 // ya invertido: 1 donde se pinta
@@ -711,6 +759,56 @@ func leerMuestra(fila []byte, i, bpc int) uint32 {
 	}
 	sh := 8 - bpc - (bit & 7)
 	return uint32(fila[b]>>uint(sh)) & (1<<uint(bpc) - 1)
+}
+
+// leerJPEG decodifica un JPEG. Si lleva basura detrás de los datos o le falta el final, vale lo que haya.
+func leerJPEG(b []byte) (image.Image, error) {
+	if k := bytes.Index(b[:min(len(b), 1024)], []byte{0xFF, 0xD8}); k > 0 {
+		b = b[k:] // algo delante de la marca de inicio
+	}
+	im, err := jpeg.Decode(bytes.NewReader(b))
+	if err == nil {
+		return im, nil
+	}
+	// Se recorren los segmentos y sus datos hasta el primer marcador que no puede ir ahí, y se acaba en él.
+	i, datos, reinicios := 2, false, false
+	for i+4 <= len(b) {
+		if b[i] != 0xFF {
+			if !datos {
+				break
+			}
+			i++
+			continue
+		}
+		m := b[i+1]
+		switch {
+		case m == 0xFF:
+			i++
+			continue
+		case datos && (m == 0 || m >= 0xD0 && m <= 0xD7):
+			i += 2
+			continue
+		case m >= 0xC0 && m <= 0xFE && (m < 0xD0 || m > 0xD9):
+			largo := int(b[i+2])<<8 | int(b[i+3])
+			if largo < 2 || i+2+largo > len(b) {
+				break
+			}
+			datos = m == 0xDA
+			reinicios = reinicios || m == 0xDD
+			i += 2 + largo
+			continue
+		}
+		break
+	}
+	i = min(i, len(b))
+	cola := []byte{0xFF, 0xD9}
+	if !reinicios { // los bloques que falten, a cero
+		cola = append(make([]byte, 1<<16), cola...)
+	}
+	if im, err2 := jpeg.Decode(bytes.NewReader(append(b[:i:i], cola...))); err2 == nil {
+		return im, nil
+	}
+	return nil, err
 }
 
 func pixelesJPEG(im image.Image) ([]byte, int, int, int) {
@@ -792,14 +890,29 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 		dic[k] = v
 		i = j2
 	}
-	if i < len(b) && pdf.EsBlanco(b[i]) {
+	if i+1 < len(b) && b[i] == '\r' && b[i+1] == '\n' {
+		i += 2
+	} else if i < len(b) && pdf.EsBlanco(b[i]) {
 		i++
 	}
 	ini := i
 	// Fin: "EI" rodeado de blancos.
 	fin := -1
-	for k := ini; k+1 < len(b); k++ {
-		if b[k] == 'E' && b[k+1] == 'I' && (k == 0 || pdf.EsBlanco(b[k-1])) && (k+2 >= len(b) || pdf.EsBlanco(b[k+2])) {
+	desde := ini
+	filtro := dic["F"]
+	if filtro == nil {
+		filtro = dic["Filter"]
+	}
+	if a, ok := filtro.(pdf.Array); ok && len(a) == 1 {
+		filtro = a[0]
+	}
+	if f, _ := abreviaturaFiltro(filtro).(pdf.Name); f == "DCTDecode" {
+		if k := bytes.Index(b[ini:], []byte{0xFF, 0xD9}); k >= 0 {
+			desde = ini + k + 2 // en un JPEG, después de su marca de fin
+		}
+	}
+	for k := desde; k+1 < len(b); k++ {
+		if b[k] == 'E' && b[k+1] == 'I' && (k == desde || pdf.EsBlanco(b[k-1])) && (k+2 >= len(b) || pdf.EsBlanco(b[k+2])) && esContenido(b[k+2:]) {
 			fin = k
 			break
 		}
@@ -827,6 +940,16 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 		}
 	}
 	return fin + 2
+}
+
+// esContenido: lo que sigue a un EI parece contenido y no los datos de la imagen, donde EI puede salir por azar.
+func esContenido(b []byte) bool {
+	for _, c := range b[:min(len(b), 12)] {
+		if c >= 0x7F || c < ' ' && !pdf.EsBlanco(c) {
+			return false
+		}
+	}
+	return true
 }
 
 func abreviaturaFiltro(o any) any {

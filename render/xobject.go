@@ -33,7 +33,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		gs.Rec.compartido = true
 	}
 	it.vaciarPend()
-	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, directas: it.directas}
+	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, directas: it.directas, colorFijo: it.colorFijo}
 	return h
 }
 
@@ -164,32 +164,42 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 		r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
 		lim = lim.Interseca(r.Transformar(ctm).Pixeles())
 	}
+	var bc [3]float32
+	if lum {
+		esp := it.c.espacio(d, d.Dic(g.Dict["Group"])["CS"], it.recursos)
+		if v := d.Nums(sm["BC"]); len(v) > 0 {
+			if esp != nil && len(v) >= esp.N() && esp.N() > 0 {
+				bc[0], bc[1], bc[2] = esp.RGB(v)
+			}
+		} else if _, ok := esp.(esCMYK); ok {
+			bc = [3]float32{1, 1, 1} // sin /BC, las componentes a cero: en CMYK, el papel
+		}
+	}
+	tr := LeerFuncion(d, sm["TR"])
+	if d.Nombre(sm["TR"]) == "Identity" || tr != nil && tr.NumSalidas() != 1 {
+		tr = nil
+	}
+	// Fuera de la caja del grupo solo está el fondo.
+	fuera := lum3(bc)
+	if tr != nil {
+		var o [1]float64
+		tr.Eval([]float64{float64(fuera)}, o[:])
+		fuera = float32(recortar(o[0], 0, 1))
+	}
+	if fuera > 0 {
+		lim = it.dest.R
+	}
 	if lim.Vacio() {
 		return &Cobertura{R: IRect{}}
 	}
 	l := NuevoLienzo(lim)
-	var bc [3]float32
-	if lum {
-		if v := d.Nums(sm["BC"]); len(v) > 0 {
-			grupo := d.Dic(g.Dict["Group"])
-			esp := it.c.espacio(d, grupo["CS"], it.recursos)
-			if esp != nil && len(v) >= esp.N() && esp.N() > 0 {
-				bc[0], bc[1], bc[2] = esp.RGB(v)
-			}
-		}
-	}
 	// Se dibuja el grupo con un estado limpio, sin la máscara que se está definiendo.
 	gs := estadoInicial(it.gs.CTM, nil)
 	h := it.subinterprete(l, gs, it.recursos)
 	h.lienzoVacio = true
 	h.formulario(g, nil)
 	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
-	tr := LeerFuncion(d, sm["TR"])
-	if d.Nombre(sm["TR"]) == "Identity" {
-		tr = nil
-	}
 	cov := &Cobertura{R: lim, A: make([]float32, lim.W()*lim.H())}
-	bcl := lum3(bc)
 	for i := range cov.A {
 		p := l.P[4*i : 4*i+4]
 		var v float32
@@ -200,7 +210,6 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 			gg := p[1] + bc[1]*(1-a)
 			b := p[2] + bc[2]*(1-a)
 			v = 0.3*r + 0.59*gg + 0.11*b
-			_ = bcl
 		} else {
 			v = p[3]
 		}

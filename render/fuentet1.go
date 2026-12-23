@@ -210,7 +210,11 @@ func leerType1(b []byte) (*programaFuente, error) {
 			if err != nil || n < 0 {
 				continue
 			}
-			p.subrs = make([][]byte, min(n, 1<<16))
+			// Hay fuentes con dos juegos (según la resolución): vale el primero.
+			repetida := p.subrs != nil
+			if !repetida {
+				p.subrs = make([][]byte, min(n, 1<<16))
+			}
 			// dup i n RD <bytes> NP ...
 			for {
 				ant := l.i
@@ -226,7 +230,7 @@ func leerType1(b []byte) (*programaFuente, error) {
 				m, e2 := strconv.Atoi(l.ficha())
 				l.ficha() // RD o -|
 				d := l.binario(m)
-				if e1 == nil && e2 == nil && i >= 0 && i < len(p.subrs) {
+				if !repetida && e1 == nil && e2 == nil && i >= 0 && i < len(p.subrs) {
 					p.subrs[i] = descifrarCS(d)
 				}
 			}
