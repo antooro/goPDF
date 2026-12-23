@@ -115,10 +115,14 @@ func (d *Doc) ContenidoFlujo(p *Pagina) *Flujo {
 	return d.flujoDe(partes, varias, est)
 }
 
+// holguraFlujo: cuántas veces lo estimado se reserva (con un tope de 4 GB de más).
+const holguraFlujo = 4
+
 // flujoDe empieza a descomprimir partes (juntándolas como Contenido) en un búfer de est bytes, que crece
 // si no basta.
 func (d *Doc) flujoDe(partes []*Stream, varias bool, est int) *Flujo {
-	f := &Flujo{b: make([]byte, est), hechos: map[int]int{}, est: est}
+	// Con holgura: la memoria que no se llega a tocar no cuesta nada, y lo que no cabe no se entrega hasta el final.
+	f := &Flujo{b: make([]byte, min(est*holguraFlujo, est+4<<30)), hechos: map[int]int{}, est: est}
 	f.cond.L = &f.mu
 	if d == nil {
 		go f.producir(d, partes, varias)
