@@ -214,6 +214,10 @@ func leerCFF(b []byte) (*programaFuente, error) {
 				sids[g] = g
 			}
 		}
+	case cso == 1: // Expert
+		for g := 1; g < ng && g <= len(charsetExperto); g++ {
+			sids[g] = int(charsetExperto[g-1])
+		}
 	case cso > 2 && cso < len(b):
 		formato := b[cso]
 		i := cso + 1
@@ -311,6 +315,10 @@ func leerCFF(b []byte) (*programaFuente, error) {
 	case eo == 0:
 		for c := 0; c < 256; c++ {
 			p.codif[c] = nombreEstandar(c)
+		}
+	case eo == 1:
+		for c, sid := range codificacionExperta() {
+			p.codif[c] = nombre(sid)
 		}
 	case eo > 1 && eo < len(b):
 		formato := b[eo]

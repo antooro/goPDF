@@ -45,10 +45,12 @@ func leerTablasTT(b []byte) tablasTT {
 // abrirTrueType lee una fuente sfnt incrustada, rehaciéndola si hace falta. Devuelve también sus cmap.
 func abrirTrueType(b []byte) (*sfnt.Font, *cmapsTT) {
 	f, err := sfnt.Parse(b)
-	if err == nil && f.NumGlyphs() > 0 {
-		return f, leerCmapsTT(leerTablasTT(b)["cmap"])
-	}
 	t := leerTablasTT(b)
+	cmaps := leerCmapsTT(t["cmap"])
+	cmaps.tt = t
+	if err == nil && f.NumGlyphs() > 0 {
+		return f, cmaps
+	}
 	if t["glyf"] == nil || t["loca"] == nil {
 		return nil, nil
 	}
@@ -56,7 +58,7 @@ func abrirTrueType(b []byte) (*sfnt.Font, *cmapsTT) {
 	for _, propias := range []bool{true, false} {
 		if r := rehacerTT(t, propias); r != nil {
 			if f, err := sfnt.Parse(r); err == nil {
-				return f, leerCmapsTT(t["cmap"])
+				return f, cmaps
 			}
 		}
 	}
@@ -87,6 +89,7 @@ func rehacerTT(t tablasTT, propias bool) []byte {
 	glyf := t["glyf"]
 	if largo && len(t["loca"]) >= 4*(ng+1) {
 		glyf, t["loca"] = ordenarGlifos(glyf, t["loca"][:4*(ng+1)])
+		t["glyf"] = glyf // van juntas: puede haber una segunda vuelta
 	}
 	ant := uint32(0)
 	for i := 0; i <= ng; i++ {
@@ -179,6 +182,69 @@ func ordenarGlifos(glyf, loca []byte) (g, l []byte) {
 // de Mac Roman (1, 0) y la Unicode.
 type cmapsTT struct {
 	simbolos, mac, unicode []byte
+	tt                     tablasTT // la fuente entera, para sangria
+}
+
+// sangria: lo que hay que correr en horizontal el glifo g, en unidades de la fuente. El margen izquierdo que da hmtx manda
+// sobre el que sale de sus puntos, y casi siempre son el mismo.
+func (c *cmapsTT) sangria(g, prof int) int {
+	if c == nil {
+		return 0
+	}
+	be := binary.BigEndian
+	head, hhea, hmtx, loca, glyf := c.tt["head"], c.tt["hhea"], c.tt["hmtx"], c.tt["loca"], c.tt["glyf"]
+	if len(head) < 52 || len(hhea) < 36 || g < 0 {
+		return 0
+	}
+	var o, fin int
+	if be.Uint16(head[50:]) != 0 {
+		if 4*g+8 > len(loca) {
+			return 0
+		}
+		o, fin = int(be.Uint32(loca[4*g:])), int(be.Uint32(loca[4*g+4:]))
+	} else {
+		if 2*g+4 > len(loca) {
+			return 0
+		}
+		o, fin = 2*int(be.Uint16(loca[2*g:])), 2*int(be.Uint16(loca[2*g+2:]))
+	}
+	if fin <= o || o+10 > len(glyf) {
+		return 0
+	}
+	if int16(be.Uint16(glyf[o:])) < 0 && prof < 8 {
+		// Compuesto: si toma las medidas de una de sus partes, las de esa.
+		for q := glyf[o+10 : min(fin, len(glyf))]; len(q) >= 6; {
+			marcas := be.Uint16(q)
+			if marcas&0x200 != 0 {
+				return c.sangria(int(be.Uint16(q[2:])), prof+1)
+			}
+			n := 6
+			if marcas&1 != 0 {
+				n += 2
+			}
+			switch {
+			case marcas&8 != 0:
+				n += 2
+			case marcas&0x40 != 0:
+				n += 4
+			case marcas&0x80 != 0:
+				n += 8
+			}
+			if marcas&0x20 == 0 || n > len(q) {
+				break
+			}
+			q = q[n:]
+		}
+	}
+	nm := int(be.Uint16(hhea[34:]))
+	i := 4*g + 2
+	if g >= nm {
+		i = 4*nm + 2*(g-nm)
+	}
+	if i+2 > len(hmtx) {
+		return 0
+	}
+	return int(int16(be.Uint16(hmtx[i:]))) - int(int16(be.Uint16(glyf[o+2:])))
 }
 
 func leerCmapsTT(b []byte) *cmapsTT {

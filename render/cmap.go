@@ -12,7 +12,9 @@ type cmap struct {
 	espacios []espacioCod
 	rangos   []rangoCID // ordenados por (n, lo)
 	vertical bool
-	identico bool // códigos de dos bytes que ya son el CID
+	identico bool    // códigos de dos bytes que ya son el CID
+	uni      decoUni // CMap predefinido que lleva a caracteres (ver fuenteasia.go); da baseUni + r
+	media    int     // ver cidMedia
 }
 
 type espacioCod struct {
@@ -27,11 +29,14 @@ type rangoCID struct {
 }
 
 // leerCMap lee /Encoding de una fuente Type0: un nombre predefinido o un CMap incrustado. De los predefinidos
-// solo se conocen los Identity; los demás se leen como si lo fueran.
+// los que no se conocen se leen como Identity.
 func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	s, ok := d.Resolver(o).(*pdf.Stream)
 	if !ok {
-		return &cmap{identico: true, vertical: strings.HasSuffix(string(d.Nombre(o)), "-V")}
+		n := string(d.Nombre(o))
+		c := &cmap{vertical: n == "V" || strings.HasSuffix(n, "-V"), uni: decodificadorCMap(n), media: cidMedia(n)}
+		c.identico = c.uni == nil
+		return c
 	}
 	c := &cmap{}
 	if u := s.Dict["UseCMap"]; u != nil && prof < 8 {
@@ -212,6 +217,15 @@ func (c *cmap) leer(b []byte) {
 
 // siguiente lee un código al principio de s: su CID y cuántos bytes ocupa.
 func (c *cmap) siguiente(s []byte) (cid, n int) {
+	if c.uni != nil {
+		for n := 1; n <= min(len(s), 4) && len(c.rangos) > 0; n++ { // lo que cambie un CMap propio que parte de este
+			if g, ok := c.buscar(n, numeroHex(string(s[:n]))); ok {
+				return g, n
+			}
+		}
+		r, n := c.uni(s)
+		return baseUni + int(r), max(n, 1)
+	}
 	if len(c.espacios) == 0 {
 		if len(s) < 2 {
 			return 0, len(s)

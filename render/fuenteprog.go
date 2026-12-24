@@ -766,3 +766,37 @@ func nombreEstandar(code int) string {
 	}
 	return cadenasCFF()[sid]
 }
+
+// codificacionExperta: Adobe Expert Encoding, como SID de cada código (CFF, apéndice B).
+func codificacionExperta() [256]int {
+	var c [256]int
+	c[32] = 1
+	for k, sid := range []int{229, 230, 0, 231, 232, 233, 234, 235, 236, 237, 238, 13, 14, 15, 99, 239, 240, 241, 242, 243, 244,
+		245, 246, 247, 248, 27, 28, 249, 250, 251, 252, 0, 253, 254, 255, 256, 257, 0, 0, 0, 258, 0, 0, 259, 260, 261, 262, 0, 0,
+		263, 264, 265, 0, 266, 109, 110, 267, 268, 269, 0, 270, 271, 272, 273} {
+		c[33+k] = sid
+	}
+	for k := 97; k <= 126; k++ {
+		c[k] = 274 + k - 97
+	}
+	for k, sid := range []int{304, 305, 306, 0, 0, 307, 308, 309, 310, 311, 0, 312, 0, 0, 313, 0, 0, 314, 315, 0, 0, 316, 317, 318,
+		0, 0, 0, 158, 155, 163, 319, 320, 321, 322, 323, 324, 325, 0, 0, 326, 150, 164, 169} {
+		c[161+k] = sid
+	}
+	for k := 204; k <= 255; k++ {
+		c[k] = 327 + k - 204
+	}
+	return c
+}
+
+// charsetExperto: el charset predefinido Expert (CFF, apéndice C), desde el glifo 1.
+var charsetExperto = func() []uint16 {
+	s := []uint16{1}
+	for _, r := range [][2]uint16{{229, 238}, {13, 15}, {99, 99}, {239, 248}, {27, 28}, {249, 266}, {109, 110}, {267, 318}, {158, 158},
+		{155, 155}, {163, 163}, {319, 326}, {150, 150}, {164, 164}, {169, 169}, {327, 378}} {
+		for v := r[0]; v <= r[1]; v++ {
+			s = append(s, v)
+		}
+	}
+	return s
+}()

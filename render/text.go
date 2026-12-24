@@ -63,6 +63,10 @@ type Tipo struct {
 	aUnic     map[int]rune               // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
 	simbolica bool                       // TrueType simbólica: los códigos van directos a la cmap
 	porNombre map[string]sfnt.GlyphIndex // ver glifoPorNombre
+	mismoGid  bool                       // sustituida por la del mismo nombre: sin /ToUnicode, los CID son sus glifos
+	asia      *fuenteAsia                // para pasar de carácter a CID (ver fuenteasia.go)
+	deAsia    bool                       // sin incrustar: prog es el de asia
+	media     int                        // ver cidMedia
 	propia    bool                       // sustituta con su propia codificación (Symbol, ZapfDingbats)
 	falta     float64                    // ancho de los códigos que no están en /Widths (/MissingWidth)
 	// Type3
@@ -181,10 +185,17 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 				f.identGid = true
 			}
 		}
+		if cid != nil {
+			f.prepararAsia(d, cid, base)
+		}
 		if f.sf == nil && f.prog == nil {
 			f.sustituir(d, fd, base)
-			f.identGid, f.cidGid = false, nil
+			f.identGid = false
 			f.aUnic = leerAUnicode(d, fd["ToUnicode"], f.cm)
+			f.mismoGid = d.Nombre(cid["Subtype"]) == "CIDFontType2" && f.sf != nil && abrirSis(nombreLlano(base)) != nil
+			if !f.mismoGid {
+				f.cidGid = nil
+			}
 		}
 	case "Type3":
 		f.tipo = 3
@@ -345,6 +356,7 @@ func leerVerticalesCID(d *pdf.Doc, w pdf.Array) map[int][3]float64 {
 
 // vertical da el avance y el vector de posición de un CID en escritura vertical, en milésimas.
 func (f *Tipo) vertical(cid int) (w1, vx, vy float64) {
+	cid = f.cidDe(cid)
 	if v, ok := f.vert[cid]; ok {
 		return v[0], v[1], v[2]
 	}
@@ -574,7 +586,7 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 	var dichos [256]bool
 	base := "WinAnsiEncoding"
 	dicha := false
-	if fd != nil && d.Nombre(fd["Subtype"]) != "TrueType" {
+	if fd != nil && (d.Nombre(fd["Subtype"]) != "TrueType" || d.Resolver(fd["Encoding"]) == nil) {
 		base = "StandardEncoding"
 	}
 	var dif pdf.Array
@@ -634,6 +646,7 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 // ---------------------------------------------------------------- glifos
 
 func (f *Tipo) ancho(code int) float64 {
+	code = f.cidDe(code)
 	if w, ok := f.anchos[code]; ok {
 		return w
 	}
@@ -652,9 +665,23 @@ func (f *Tipo) glifoDe(code int) *glifo {
 		return g
 	}
 	g = &glifo{tr: &Trazado{}}
+	pedido := code
+	if code >= baseUni && !f.deAsia && !f.susti {
+		code = f.cidDe(code) // incrustada: sus glifos van por CID
+	}
 	if f.prog != nil {
 		gid := 0
+		recta := false // el glifo ya es el de escritura vertical
 		switch {
+		case f.deAsia && code >= baseUni:
+			r := rune(code - baseUni)
+			if v := formasVerticales[r]; v != 0 && f.cm.vertical {
+				gid = buscarCmap(f.asia.cmaps.unicode, uint32(v))
+				recta = gid != 0
+			}
+			if gid == 0 {
+				gid = buscarCmap(f.asia.cmaps.unicode, uint32(r))
+			}
 		case f.tipo == 1 && f.cidGid != nil && !f.prog.esCID:
 			if code < len(f.cidGid) {
 				gid = int(f.cidGid[code])
@@ -664,11 +691,20 @@ func (f *Tipo) glifoDe(code int) *glifo {
 		case code >= 0 && code < 256:
 			gid = f.gidProg[code]
 		}
-		if gid != 0 || f.tipo == 1 { // en una Type0 incrustada, .notdef también se dibuja
-			g.tr, _ = f.prog.contorno(gid)
+		if gid != 0 || f.tipo == 1 && !f.deAsia { // en una Type0 incrustada, .notdef también se dibuja
+			var w float64
+			g.tr, w = f.prog.contorno(gid)
+			if f.deAsia && f.cm.vertical {
+				if girados[rune(pedido-baseUni)] && !recta {
+					g.tr = transformarTrazado(g.tr, Matriz{0, -1, 1, 0, w/2000 - 0.38, w/2000 + 0.38})
+				}
+			} else if pide := f.ancho(pedido); f.deAsia && w > 0 && pide > 0 && pide != w {
+				g.tr = transformarTrazado(g.tr, Matriz{recortar(pide/w, 0.5, 2), 0, 0, 1, 0, 0})
+			}
 		}
 	} else if f.sf != nil {
 		var gid sfnt.GlyphIndex
+		sf, upem := f.sf, f.upem
 		switch {
 		case f.tipo == 1 && f.identGid:
 			gid = sfnt.GlyphIndex(code)
@@ -676,13 +712,24 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			if code < len(f.cidGid) {
 				gid = sfnt.GlyphIndex(f.cidGid[code])
 			}
+		case f.tipo == 1 && f.mismoGid && f.aUnic[code] == 0:
+			gid = sfnt.GlyphIndex(code)
 		case f.tipo == 1:
 			var buf sfnt.Buffer
 			r := rune(code)
-			if f.aUnic != nil {
+			if code >= baseUni {
+				r -= baseUni
+			} else if f.aUnic != nil {
 				r = f.aUnic[code]
 			}
-			gid, _ = f.sf.GlyphIndex(&buf, r)
+			if gid, _ = f.sf.GlyphIndex(&buf, r); gid == 0 && r > 0x7F {
+				// Lo que no tiene la sustituta (chino, coreano...), de una que lo tiene casi todo.
+				if u := abrirSis("arialunicode"); u != nil {
+					if g, _ := u.sf.GlyphIndex(&buf, r); g != 0 {
+						gid, sf, upem = g, u.sf, float64(u.sf.UnitsPerEm())
+					}
+				}
+			}
 		default:
 			if code >= 0 && code < 256 {
 				gid = f.gid[code]
@@ -690,20 +737,29 @@ func (f *Tipo) glifoDe(code int) *glifo {
 		}
 		if gid != 0 || !f.susti && f.gidCeroVale(code) {
 			var buf sfnt.Buffer
-			ppem := fixed.Int26_6(f.sf.UnitsPerEm()) << 6
-			segs, err := f.sf.LoadGlyph(&buf, gid, ppem, nil)
+			ppem := fixed.Int26_6(sf.UnitsPerEm()) << 6
+			segs, err := sf.LoadGlyph(&buf, gid, ppem, nil)
 			if err == nil {
-				s := 1 / (64 * f.upem)
+				s := 1 / (64 * upem)
 				t := g.tr
 				ex := s // escala horizontal
 				if f.susti {
-					adv, err := f.sf.GlyphAdvance(&buf, gid, ppem, font.HintingNone)
-					w, dicho := f.anchos[code]
+					adv, err := sf.GlyphAdvance(&buf, gid, ppem, font.HintingNone)
+					w, dicho := f.anchos[f.cidDe(code)]
 					if f.tipo == 1 && !dicho {
 						w = f.anchoDef
 					}
 					if w /= 1000; err == nil && adv > 0 && w > 0 {
 						ex *= recortar(w/(float64(adv)*s), 0.5, 2)
+					}
+				}
+				if !f.susti {
+					if k := f.cmaps.sangria(int(gid), 0); k != 0 {
+						for i := range segs {
+							for j := range segs[i].Args {
+								segs[i].Args[j].X += fixed.Int26_6(k * 64)
+							}
+						}
 					}
 				}
 				var cx, cy float64
