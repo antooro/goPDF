@@ -191,6 +191,43 @@ func areaEnCelda(p []float64, r IRect, cx, cy int, a, b []float64) (float32, boo
 	return float32(math.Abs(areaDoble(p)) / 2), true
 }
 
+// areasEnCeldas deja en cel la cobertura del polígono p en cada píxel de r, que lo contiene y mide como mucho 2 x 2.
+// Recorta una vez por cada lado que parte a p y saca lo demás restando: el área con signo de las partes suma la del
+// entero.
+func areasEnCeldas(p []float64, r IRect, cel *[4]float32, a, b []float64) {
+	w, h := r.W(), r.H()
+	total := areaDoble(p)
+	// Filas de arriba: su parte del total (arr) y la de su columna izquierda (arrI); izq, la columna izquierda entera.
+	arr, izq := total, total
+	pi := p
+	if w == 2 {
+		n := max(recortarPlano(p, a, 0, float64(r.X0+1), false), 0)
+		pi = a[:2*n]
+		izq = areaDoble(pi)
+	}
+	arrI := izq
+	if h == 2 {
+		n := max(recortarPlano(pi, b, 1, float64(r.Y0+1), false), 0)
+		arrI = areaDoble(b[:2*n])
+		arr = arrI
+		if w == 2 {
+			n = max(recortarPlano(p, b, 1, float64(r.Y0+1), false), 0)
+			arr = areaDoble(b[:2*n])
+		}
+	}
+	medio := func(v float64) float32 { return min(float32(math.Abs(v)/2), 1) }
+	cel[0] = medio(arrI)
+	if w == 2 {
+		cel[1] = medio(arr - arrI)
+	}
+	if h == 2 {
+		cel[w] = medio(izq - arrI)
+		if w == 2 {
+			cel[3] = medio(total - izq - arr + arrI)
+		}
+	}
+}
+
 // areaDoble: el doble del área con signo del polígono cerrado a.
 func areaDoble(a []float64) float64 {
 	n := len(a) / 2

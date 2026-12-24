@@ -889,6 +889,14 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 				p[i], p[i+1] = forma.p[i]+cx, forma.p[i+1]+cy
 			}
 			var cel [4]float32
+			if w <= 2 && r.H() <= 2 {
+				areasEnCeldas(p[:n], r, &cel, t.ta[:], t.tb[:])
+				for y := y0; y < y1; y++ {
+					dst := c.P[4*((y-c.R.Y0)*W+(r.X0-c.R.X0)):]
+					componerSolidaCob(dst[:4*w], cel[(y-r.Y0)*w:][:w], e.col, e.alfa)
+				}
+				continue
+			}
 			for y := y0; y < y1; y++ {
 				for x := 0; x < w; x++ {
 					v, _ := areaEnCelda(p[:n], r, r.X0+x, y, t.ta[:], t.tb[:])
@@ -902,6 +910,14 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 		if e.tipo == elemPoli {
 			var cel [4]float32
 			p := q.segs[e.s0:e.s1]
+			if w <= 2 && r.H() <= 2 {
+				areasEnCeldas(p, r, &cel, t.ta[:], t.tb[:])
+				for y := y0; y < y1; y++ {
+					dst := c.P[4*((y-c.R.Y0)*W+(r.X0-c.R.X0)):]
+					componerSolidaCob(dst[:4*w], cel[(y-r.Y0)*w:][:w], e.col, e.alfa)
+				}
+				continue
+			}
 			for y := y0; y < y1; y++ {
 				for x := 0; x < w; x++ {
 					v, _ := areaEnCelda(p, r, r.X0+x, y, t.ta[:], t.tb[:])
