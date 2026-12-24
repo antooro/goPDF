@@ -121,6 +121,42 @@ func (t *fichas) operandoOtro(b []byte, x int) operando {
 	return operando{t: o.t, s: b[a:z:z]}
 }
 
+// maxBuscaPintar: hasta dónde se busca un sitio mejor para cortar (ver trasPintar); en trozos pequeños, menos.
+const maxBuscaPintar = 32 << 10
+
+// trasPintar busca en b[q:lim] un operador que deja el trazado acabado (o un ET) y da dónde empieza lo siguiente; 0 si
+// no lo hay. Un corte en medio de un trazado también vale, pero entonces el trozo siguiente no puede pintarlo hasta que
+// este acabe entero, y si a todos les pasa van en fila en vez de a la vez. Que caiga dentro de una cadena da igual que
+// con cualquier otro corte: se nota al leer.
+func trasPintar(b []byte, q, lim int) int {
+	for i := q; i+3 < lim; i++ {
+		if !pdf.EsBlanco(b[i]) {
+			continue
+		}
+		j := i + 2
+		switch c := b[i+1]; {
+		case c == 'E' && b[i+2] == 'T':
+			j++
+		case c == 'f' || c == 'F' || c == 'S' || c == 'B' || c == 'b' || c == 's':
+			if b[j] == '*' {
+				j++
+			}
+		default:
+			continue
+		}
+		if !pdf.EsBlanco(b[j]) {
+			continue
+		}
+		for j < lim && pdf.EsBlanco(b[j]) {
+			j++
+		}
+		if j < lim {
+			return j
+		}
+	}
+	return 0
+}
+
 // umbralLexPar: tamaño a partir del cual el contenido se lee en paralelo.
 var umbralLexPar = 8 << 20
 
@@ -384,6 +420,9 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 						q++
 					}
 					if q < len(b) {
+						if r := trasPintar(b, q, min(len(b), q+min(maxBuscaPintar, tam/32))); r > 0 {
+							q = r
+						}
 						break
 					}
 				}

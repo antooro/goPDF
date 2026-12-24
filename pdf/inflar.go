@@ -595,7 +595,10 @@ func porTramos[T uint16 | byte](f *inflador, out []T, sinVentana bool) ([]T, err
 			out = crecer(out[:o], 300)
 			out = out[:cap(out)]
 		}
-		if lentos++; lentos > maxLentos+(l.pos-ini)/maxLentos {
+		if o < ventana && !sinVentana {
+			// Aún salen marcas, que siempre van por aquí: no dicen nada de lo que viene después.
+			ini = l.pos
+		} else if lentos++; lentos > maxLentos+(l.pos-ini)/maxLentos {
 			// Casi nada encaja (una imagen que se repite a pocos octetos, por ejemplo): lo que queda, como siempre.
 			f.descanso = bloquesDescanso
 			return huffman(f, out[:o], sinVentana)
