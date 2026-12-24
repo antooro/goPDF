@@ -81,9 +81,31 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 	}
 	borde := ctm
 	if img.exacta && it.unicaImagen() {
-		borde = exacta
+		borde = bordeSuave(exacta, ctm, pix, it.dest.R)
 	}
 	it.dibujarImagen(img, ctm, borde, lim, pix)
+}
+
+// bordeSuave da exacta con los lados que llegan al filo del lienzo como en ajustada: allí el píxel puede salirse de la
+// página, y no hay nada con lo que suavizar.
+func bordeSuave(exacta, ajustada Matriz, pix, lienzo IRect) Matriz {
+	eje := func(o, l, ao, al float64, ini, fin bool) (float64, float64) {
+		a, b, aa, ab := min(o, o+l), max(o, o+l), min(ao, ao+al), max(ao, ao+al)
+		if ini {
+			a = aa
+		}
+		if fin {
+			b = ab
+		}
+		if l < 0 {
+			return b, a - b
+		}
+		return a, b - a
+	}
+	m := exacta
+	m[4], m[0] = eje(m[4], m[0], ajustada[4], ajustada[0], pix.X0 <= lienzo.X0, pix.X1 >= lienzo.X1)
+	m[5], m[3] = eje(m[5], m[3], ajustada[5], ajustada[3], pix.Y0 <= lienzo.Y0, pix.Y1 >= lienzo.Y1)
+	return m
 }
 
 // unicaImagen: los recursos del contenido no tienen más que una. Entonces no hay trozos pegados entre los que pueda

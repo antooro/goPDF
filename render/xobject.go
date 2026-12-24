@@ -391,14 +391,45 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 		return true
 	}
 	tmp := NuevoLienzo(zona)
-	remuestrear(tmp, g, m, muestrasRemuestreo(sb/sm))
+	ratio := sb / sm
+	for ; ratio > maxReduccion && g.R.W()*g.R.H() > 1; ratio /= 2 {
+		g = g.reducido()
+		m = m.Mul(Matriz{0.5, 0, 0, 0.5, 0, 0})
+	}
+	remuestrear(tmp, g, m, muestrasRemuestreo(ratio))
 	it.dest.ComponerLienzo(tmp, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), zona)
 	tmp.Liberar()
 	return true
 }
 
 // minCanonico: lado mínimo en píxeles de la copia canónica de un grupo remuestreado.
-const minCanonico = 24
+const minCanonico = 256
+
+// maxReduccion: una copia que haya que reducir más que esto se reduce antes a la mitad, las veces que haga falta. Así
+// cuenta toda su área, con pocas muestras: tomándolas de la copia grande, lo que quedase entre ellas se perdería.
+const maxReduccion = 4
+
+// reducido da l, que ya no cambia y empieza en (0, 0), a la mitad de tamaño: cada píxel es la media de cuatro (fuera
+// de l no hay nada). Se hace una vez.
+func (l *Lienzo) reducido() *Lienzo {
+	l.unaMitad.Do(func() {
+		w, h := l.R.W(), l.R.H()
+		r := &Lienzo{R: IRect{0, 0, (w + 1) / 2, (h + 1) / 2}}
+		r.P = make([]float32, 4*r.R.X1*r.R.Y1)
+		for y := range h {
+			fila := r.P[4*(y/2)*r.R.X1:]
+			for x := range w {
+				p, q := l.P[4*(y*w+x):][:4], fila[4*(x/2):][:4]
+				q[0] += p[0] / 4
+				q[1] += p[1] / 4
+				q[2] += p[2] / 4
+				q[3] += p[3] / 4
+			}
+		}
+		l.mitad = r
+	})
+	return l.mitad
+}
 
 // muestrasRemuestreo: muestras por eje al reducir una copia ratio veces más fina que el destino. Hasta 3,
 // 2x2; más, tantas como haga falta para cubrir el área.

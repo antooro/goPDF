@@ -31,6 +31,9 @@ type Lienzo struct {
 	// ko: lienzo de un grupo de exclusión, con su fondo inicial baseKO (nil: transparente). Ver grupos.go.
 	ko     bool
 	baseKO []float32
+	// La copia reducida a la mitad, si se ha pedido (ver reducido).
+	unaMitad sync.Once
+	mitad    *Lienzo
 }
 
 func NuevoLienzo(r IRect) *Lienzo {

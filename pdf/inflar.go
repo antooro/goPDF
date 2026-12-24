@@ -1087,6 +1087,11 @@ func descomprimirTrozo(datos []byte, ini, fin int64, primero bool, o *salidaTroz
 		hasta = int64(len(datos)) * 8
 	}
 	n := int((hasta-ini)/8) * 8
+	// Lo mismo para todos los trozos de largo parecido: o se recicla, y si cada uno que es algo más largo que los de antes
+	// pidiera otra, casi todos estrenarían memoria.
+	if m := reservaTrozo(tamTrozoInflar); n > m/4 {
+		n = max(n, m)
+	}
 	if !primero && cap(o.pre) < n {
 		o.pre = make([]uint16, 0, n)
 	}
@@ -1134,6 +1139,10 @@ func descomprimirTrozo(datos []byte, ini, fin int64, primero bool, o *salidaTroz
 		}
 	}
 }
+
+// reservaTrozo: la salida que se reserva para un trozo de tam bytes, con sitio para los que acaban en un bloque tardío y
+// los que se comprimen algo más de lo normal.
+func reservaTrozo(tam int) int { return 12 * tam }
 
 func sinMarcas(v []uint16) bool {
 	for _, x := range v {
