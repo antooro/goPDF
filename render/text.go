@@ -603,7 +603,9 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 		var r rune
 		switch base {
 		case "MacRomanEncoding":
-			r = rune(macRoman[c])
+			if r = rune(macRoman[c]); c == 0xDB {
+				r = '¤' // en la norma (anexo D) sigue siendo la moneda genérica; Apple puso después el euro
+			}
 		case "":
 		default:
 			r = rune(winAnsi[c])

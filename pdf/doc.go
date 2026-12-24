@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"sort"
 	"sync"
 	"syscall"
 )
@@ -404,10 +405,11 @@ func (d *Doc) reconstruir() error {
 		}
 		i += k + 7
 	}
+	tr = d.recuperarComprimidos(tr)
 	if tr == nil {
 		// Busca un catálogo a mano.
 		for n := range d.xref {
-			if d.xref[n].tipo != 1 {
+			if d.xref[n].tipo == 0 {
 				continue
 			}
 			if dd, ok := d.Obj(n).(Dict); ok && dd["Type"] == Name("Catalog") {
@@ -421,6 +423,73 @@ func (d *Doc) reconstruir() error {
 	}
 	d.Trailer = tr
 	return nil
+}
+
+// recuperarComprimidos completa la xref rehecha con lo que hay dentro de los object streams, y si no hay trailer (tr) lo
+// saca del diccionario del último xref stream. De un objeto que esté en varios sitios vale el que va más tarde en el
+// fichero, que es como se actualiza un PDF.
+func (d *Doc) recuperarComprimidos(tr Dict) Dict {
+	var stms []int
+	var posTr int64 = -1
+	conTrailer := tr != nil
+	for n, e := range d.xref {
+		if e.tipo != 1 {
+			continue
+		}
+		cab := d.Datos[e.off:min(e.off+2048, int64(len(d.Datos)))]
+		if k := bytes.Index(cab, []byte("stream")); k >= 0 {
+			cab = cab[:k]
+		}
+		if bytes.Contains(cab, []byte("ObjStm")) {
+			stms = append(stms, n)
+		} else if !conTrailer && e.off > posTr && bytes.Contains(cab, []byte("XRef")) {
+			if s, ok := d.Obj(n).(*Stream); ok && s.Dict["Root"] != nil {
+				tr, posTr = s.Dict, e.off
+			}
+		}
+	}
+	if len(stms) == 0 {
+		return tr
+	}
+	if tr != nil && tr["Encrypt"] != nil && d.cif == nil {
+		// Los object streams van cifrados. Si falta la contraseña ya lo dirá quien abre el documento.
+		d.Trailer = tr
+		if d.prepararCifrado() != nil {
+			return tr
+		}
+		d.mu.Lock()
+		d.cache, d.stms = map[int]any{}, map[int]*objStm{}
+		d.mu.Unlock()
+	}
+	sort.Slice(stms, func(i, j int) bool { return d.xref[stms[i]].off < d.xref[stms[j]].off })
+	esStm := make(map[int]bool, len(stms))
+	for _, n := range stms {
+		esStm[n] = true
+	}
+	for _, n := range stms {
+		st, off := d.objStream(n), d.xref[n].off
+		if st.err != nil {
+			continue
+		}
+		for k, m := range st.nums {
+			m := int(m)
+			if m <= 0 || m > 1<<28 || esStm[m] {
+				continue // un object stream no puede ir dentro de otro
+			}
+			if m >= len(d.xref) {
+				nx := make([]entrada, m*2+16)
+				copy(nx, d.xref)
+				d.xref = nx
+			}
+			if e := d.xref[m]; e.tipo != 1 || e.off < off {
+				d.xref[m] = entrada{off: int64(n), idx: int32(k), tipo: 2}
+			}
+		}
+	}
+	d.mu.Lock()
+	d.cache = map[int]any{} // lo leído hasta ahora podía ser una versión anterior
+	d.mu.Unlock()
+	return tr
 }
 
 // NumObjetos es el tamaño de la tabla xref.

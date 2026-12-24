@@ -53,7 +53,7 @@ func (d *Doc) recuperarPaginas() Dict {
 	}
 	kids := Array{}
 	for n := range d.xref {
-		if d.xref[n].tipo != 1 {
+		if d.xref[n].tipo == 0 {
 			continue
 		}
 		if p, ok := d.Obj(n).(Dict); ok && p["Type"] == Name("Page") {

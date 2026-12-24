@@ -231,6 +231,9 @@ func (c *cmapsTT) runa(r rune) int {
 		return g
 	}
 	if c.mac != nil && r != 0 {
+		if r == '¤' {
+			return buscarCmap(c.mac, 0xDB)
+		}
 		for code, u := range macRoman {
 			if rune(u) == r {
 				return buscarCmap(c.mac, uint32(code))

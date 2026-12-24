@@ -44,12 +44,90 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	}
 	b, _ := pdf.Decodificar(s, d)
 	c.leer(b)
-	// Estable: en rangos repetidos manda el último.
-	sort.SliceStable(c.rangos, func(i, j int) bool {
-		a, b := &c.rangos[i], &c.rangos[j]
-		return a.n < b.n || a.n == b.n && a.lo < b.lo
-	})
+	c.rangos = sinSolapes(c.rangos)
 	return c
+}
+
+// sinSolapes ordena los rangos por (n, lo) y corta los que se pisan: en cada código manda el último que se definió.
+func sinSolapes(r []rangoCID) []rangoCID {
+	type orden struct {
+		rangoCID
+		k int // puesto en que se definió
+	}
+	v := make([]orden, 0, len(r))
+	for k, e := range r {
+		if e.lo <= e.hi {
+			v = append(v, orden{e, k})
+		}
+	}
+	sort.Slice(v, func(i, j int) bool {
+		a, b := &v[i], &v[j]
+		if a.n != b.n {
+			return a.n < b.n
+		}
+		return a.lo < b.lo || a.lo == b.lo && a.k < b.k
+	})
+	sal := make([]rangoCID, 0, len(v))
+	// Barrido de menor a mayor. vivos es un montículo con los rangos empezados, el definido más tarde arriba; los que ya
+	// han acabado se quitan al llegar arriba.
+	var vivos []orden
+	meter := func(e orden) {
+		vivos = append(vivos, e)
+		for i := len(vivos) - 1; i > 0 && vivos[(i-1)/2].k < vivos[i].k; i = (i - 1) / 2 {
+			vivos[i], vivos[(i-1)/2] = vivos[(i-1)/2], vivos[i]
+		}
+	}
+	quitar := func() {
+		u := len(vivos) - 1
+		vivos[0] = vivos[u]
+		vivos = vivos[:u]
+		for i := 0; ; {
+			m := i
+			for h := 2*i + 1; h <= 2*i+2 && h < u; h++ {
+				if vivos[h].k > vivos[m].k {
+					m = h
+				}
+			}
+			if m == i {
+				return
+			}
+			vivos[i], vivos[m] = vivos[m], vivos[i]
+			i = m
+		}
+	}
+	for i := 0; i < len(v); {
+		n, pos := v[i].n, uint64(v[i].lo)
+		vivos = vivos[:0]
+		for {
+			for ; i < len(v) && v[i].n == n && uint64(v[i].lo) <= pos; i++ {
+				meter(v[i])
+			}
+			for len(vivos) > 0 && uint64(vivos[0].hi) < pos {
+				quitar()
+			}
+			hayMas := i < len(v) && v[i].n == n
+			if len(vivos) == 0 {
+				if !hayMas {
+					break
+				}
+				pos = uint64(v[i].lo)
+				continue
+			}
+			e := vivos[0]
+			fin := uint64(e.hi)
+			if hayMas {
+				fin = min(fin, uint64(v[i].lo)-1)
+			}
+			cid := e.cid + int(pos-uint64(e.lo))
+			if u := len(sal) - 1; u >= 0 && sal[u].n == n && uint64(sal[u].hi)+1 == pos && sal[u].cid+int(pos-uint64(sal[u].lo)) == cid {
+				sal[u].hi = uint32(fin)
+			} else {
+				sal = append(sal, rangoCID{n, uint32(pos), uint32(fin), cid})
+			}
+			pos = fin + 1
+		}
+	}
+	return sal
 }
 
 func numeroHex(s string) uint32 {
