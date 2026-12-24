@@ -13,10 +13,17 @@ import (
 )
 
 func TestCMYKTintas(t *testing.T) {
+	// Color (sRGB) de cada combinación de tintas al 100% en offset sobre papel estucado; el índice es C M Y K en binario.
+	tintasLlenas := [16][3]float32{
+		{255, 255, 255}, {35, 31, 32}, {255, 242, 0}, {28, 26, 0},
+		{236, 0, 140}, {36, 0, 0}, {237, 28, 36}, {34, 0, 0},
+		{0, 174, 239}, {0, 15, 36}, {0, 166, 80}, {0, 19, 0},
+		{46, 49, 146}, {0, 0, 2}, {54, 54, 57}, {0, 0, 0},
+	}
 	for i, q := range tintasLlenas {
 		c := []float64{float64(i >> 3 & 1), float64(i >> 2 & 1), float64(i >> 1 & 1), float64(i & 1)}
 		r, g, b := esCMYK{}.RGB(c)
-		if math.Abs(float64(r*255-q[0]))+math.Abs(float64(g*255-q[1]))+math.Abs(float64(b*255-q[2])) > 0.01 {
+		if math.Abs(float64(r*255-q[0]))+math.Abs(float64(g*255-q[1]))+math.Abs(float64(b*255-q[2])) > 9 {
 			t.Errorf("%v: %v %v %v, y es %v", c, r*255, g*255, b*255, q)
 		}
 	}

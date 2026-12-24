@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"io"
 	"math"
@@ -369,6 +370,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	jpegRGB := false
 	var jp *imagenJPX
 	var bitsJB []byte
+	var enMemoria []byte // los píxeles, si están ya enteros
 	if filtro == "DCTDecode" || filtro == "DCT" {
 		r, err = d.Lector(s)
 		if err != nil {
@@ -407,6 +409,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			}
 		}
 		_ = jpegRGB
+		enMemoria = px
 	} else if filtro == "CCITTFaxDecode" || filtro == "CCF" {
 		if s == nil {
 			return nil
@@ -434,6 +437,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		w, h, bpc, esp, g = jp.w, jp.h, 8, jp.esp, jp.g
 		r = bytes.NewReader(jp.px)
+		enMemoria = jp.px
 	} else if filtro == "JBIG2Decode" && s != nil {
 		if bitsJB = leerJBIG2(d, s, w, h); bitsJB == nil {
 			return nil
@@ -529,6 +533,13 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if !esMascara && claves == nil && s != nil && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
 		pesos = leerPesos(d, dic)
 	}
+	if n == 4 && bpc == 8 && claves == nil && w > 0 {
+		if conv := convertirTintas(esp, dmin, dmax); conv != nil {
+			br = bufio.NewReader(nuevoLectorTintas(br, w, conv))
+			n, esp, icc, rapido = 3, esRGB{}, nil, true
+			fila = fila[:3*w]
+		}
+	}
 	var filaI, accI, accI2 []uint64
 	if rapido {
 		filaI, accI, accI2 = make([]uint64, n*ow), make([]uint64, n*ow), make([]uint64, n*ow)
@@ -573,6 +584,10 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			bitsJB = leerBits(br, bytesFila*h)
 		}
 		reducirBits(img, bitsJB, bytesFila, w, h, val)
+		hecha = true
+	}
+	if rapido && !hecha && n < 4 && pesos == nil && bytesFila == n*w && len(enMemoria) >= h*bytesFila {
+		reducirBytes(img, enMemoria, w, h, n)
 		hecha = true
 	}
 	oy, leidas := 0, 0
@@ -939,14 +954,24 @@ func pixelesJPEG(im image.Image) ([]byte, int, int, int) {
 		return out, 4, w, h
 	}
 	out := make([]byte, 3*w*h)
-	i := 0
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			r, g, bb, _ := im.At(x, y).RGBA()
-			out[i], out[i+1], out[i+2] = byte(r>>8), byte(g>>8), byte(bb>>8)
-			i += 3
+	yc, _ := im.(*image.YCbCr)
+	paralelo(0, h, 8*w*h, func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			fila := out[3*w*y : 3*w*(y+1)]
+			if yc != nil {
+				lum := yc.Y[yc.YOffset(b.Min.X, b.Min.Y+y):][:w]
+				for x, l := range lum {
+					c := yc.COffset(b.Min.X+x, b.Min.Y+y)
+					fila[3*x], fila[3*x+1], fila[3*x+2] = color.YCbCrToRGB(l, yc.Cb[c], yc.Cr[c])
+				}
+				continue
+			}
+			for x := range w {
+				r, g, bb, _ := im.At(b.Min.X+x, b.Min.Y+y).RGBA()
+				fila[3*x], fila[3*x+1], fila[3*x+2] = byte(r>>8), byte(g>>8), byte(bb>>8)
+			}
 		}
-	}
+	})
 	return out, 3, w, h
 }
 

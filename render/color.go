@@ -32,48 +32,78 @@ func (esRGB) Inicial() []float64 { return []float64{0, 0, 0} }
 
 func (esCMYK) N() int { return 4 }
 func (esCMYK) RGB(c []float64) (float32, float32, float32) {
-	// Ecuaciones de Neugebauer: la media de los colores de las 16 combinaciones de tintas llenas, cada una con el peso
-	// de la parte del papel que cubre.
-	cc, m, y, k := float32(recortar(c[0], 0, 1)), float32(recortar(c[1], 0, 1)), float32(recortar(c[2], 0, 1)), float32(recortar(c[3], 0, 1))
-	var r, g, b float32
-	for i := range tintasLlenas {
-		p := float32(1)
-		if i&8 != 0 {
-			p = cc
-		} else {
-			p = 1 - cc
-		}
-		if i&4 != 0 {
-			p *= m
-		} else {
-			p *= 1 - m
-		}
-		if i&2 != 0 {
-			p *= y
-		} else {
-			p *= 1 - y
-		}
-		if i&1 != 0 {
-			p *= k
-		} else {
-			p *= 1 - k
-		}
-		t := &tintasLlenas[i]
-		r += p * t[0]
-		g += p * t[1]
-		b += p * t[2]
-	}
-	return min(r/255, 1), min(g/255, 1), min(b/255, 1)
+	c0, c1, c2, c3 := cubierto(0, c[0]), cubierto(1, c[1]), cubierto(2, c[2]), cubierto(3, c[3])
+	return fundirTintas(&c0, &c1, &c2, &c3)
 }
 
-// tintasLlenas: color (sRGB) de cada combinación de tintas al 100% en offset sobre papel estucado (SWOP); el índice es
-// C M Y K en binario.
-var tintasLlenas = [16][3]float32{
-	{255, 255, 255}, {35, 31, 32}, {255, 242, 0}, {28, 26, 0},
-	{236, 0, 140}, {36, 0, 0}, {237, 28, 36}, {34, 0, 0},
-	{0, 174, 239}, {0, 15, 36}, {0, 166, 80}, {0, 19, 0},
-	{46, 49, 146}, {0, 0, 2}, {54, 54, 57}, {0, 0, 0},
+// cubierto: qué parte del papel cubre la tinta j cuando se pide v, por canal. El punto impreso ocupa más que el pedido
+// (ganancia de punto).
+func cubierto(j int, v float64) (a [3]float32) {
+	t := float32(recortar(v, 0, 1))
+	for q := range a {
+		g := &gananciaPunto[q][j]
+		a[q] = t + t*(1-t)*(g[0]+g[1]*(1-2*t))
+	}
+	return
 }
+
+// fundirTintas: ecuaciones de Neugebauer, la media, en luz lineal, de los colores de las 16 combinaciones de tintas
+// llenas, cada una con el peso de la parte del papel que cubre.
+func fundirTintas(c, m, y, k *[3]float32) (float32, float32, float32) {
+	var rgb [3]float32
+	for q := range rgb {
+		t := &mezclaTintas[q] // C M Y K en binario: se funde de la última a la primera
+		var s [4]float32
+		for i := range s {
+			a := t[4*i] + (t[4*i+1]-t[4*i])*k[q]
+			b := t[4*i+2] + (t[4*i+3]-t[4*i+2])*k[q]
+			s[i] = a + (b-a)*y[q]
+		}
+		a, b := s[0]+(s[1]-s[0])*m[q], s[2]+(s[3]-s[2])*m[q]
+		rgb[q] = luzASRGB(a + (b-a)*c[q])
+	}
+	return rgb[0], rgb[1], rgb[2]
+}
+
+// mezclaTintas: por canal, la luz lineal que devuelve cada combinación de tintas al 100% en offset sobre papel estucado
+// (SWOP); el índice es C M Y K en binario. Las negativas son colores que sRGB no alcanza: el cian agota el rojo antes de
+// llegar al 100%. gananciaPunto: por canal y tinta, cuánto más cubre un tono que su valor. Ajustadas por mínimos
+// cuadrados a cómo se ven los tonos de imprenta en los lectores que usan un perfil.
+var mezclaTintas = [3][16]float32{
+	{1, 0.0163, 1.0134, 0.0109, 0.8439, 0.0122, 0.8672, 0.0109, -0.1925, -0.0155, -0.0911, -0.0160, 0.0291, -0.0034, 0.0397, -0.0057},
+	{1, 0.0135, 0.8704, 0.0095, 0.0002, -0.0130, 0.0114, -0.0071, 0.4232, 0.0032, 0.3994, 0.0040, 0.0290, -0.0091, 0.0372, -0.0065},
+	{1, 0.0136, 0.0001, -0.0070, 0.2601, -0.0045, 0.0199, -0.0077, 0.8575, 0.0152, 0.0841, -0.0042, 0.2916, 0, 0.0432, -0.0073},
+}
+
+var gananciaPunto = [3][4][2]float32{
+	{{0.7327, 0.1939}, {0.5078, 0.1062}, {0.3701, 0.7212}, {0.7979, 0.1801}},
+	{{0.5559, 0.2329}, {0.6465, 0.1462}, {0.7020, -0.1692}, {0.7479, 0.1417}},
+	{{0.5163, -0.1211}, {0.5048, 0.1311}, {0.6715, 0.0362}, {0.7174, 0.1132}},
+}
+
+// luzASRGB es gammaSRGB con una tabla. Va por la raíz cuadrada: la curva es muy empinada cerca de cero.
+func luzASRGB(v float32) float32 {
+	if !(v > 0) {
+		return 0
+	}
+	if v >= 1 {
+		return 1
+	}
+	x := float32(math.Sqrt(float64(v))) * pasosSRGB
+	i := int(x)
+	f := x - float32(i)
+	return tablaSRGB[i] + (tablaSRGB[i+1]-tablaSRGB[i])*f
+}
+
+const pasosSRGB = 1024
+
+var tablaSRGB = func() (t [pasosSRGB + 2]float32) {
+	for i := range t {
+		x := float64(i) / pasosSRGB
+		t[i] = gammaSRGB(x * x)
+	}
+	return
+}()
 
 // claveCal: los parámetros de un espacio calibrado, para no volver a hacer sus tablas.
 type claveCal struct {
