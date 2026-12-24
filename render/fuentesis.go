@@ -1,6 +1,8 @@
 package render
 
 import (
+	"encoding/binary"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,7 +13,7 @@ import (
 )
 
 // Fuentes que el PDF no trae incrustadas. Se usan las del sistema con las mismas métricas que las 14 estándar
-// (Times New Roman, Arial, Courier New o las Liberation, Symbol y ZapfDingbats) o la que se llame como la pedida;
+// (en macOS, las propias Times, Helvetica y Courier; si no, Times New Roman, Arial, Courier New o las Liberation, Symbol y ZapfDingbats) o la que se llame como la pedida;
 // si no las hay, las Go.
 
 // fuenteSis es una fuente del sistema.
@@ -52,8 +54,11 @@ func abrirSis(llano string) *fuenteSis {
 	s := &fuentesSis
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.leidas == nil {
+		s.leidas = map[string]*fuenteSis{}
+	}
 	if s.ficheros == nil {
-		s.ficheros, s.leidas = map[string]string{}, map[string]*fuenteSis{}
+		s.ficheros = map[string]string{}
 		for _, c := range carpetasFuentes() {
 			es, _ := os.ReadDir(c)
 			for _, e := range es {
@@ -82,6 +87,127 @@ func abrirSis(llano string) *fuenteSis {
 	}
 	s.leidas[ruta] = f
 	return f
+}
+
+// abrirEstandar da la Times, la Helvetica o la Courier del sistema (macOS las trae en colecciones .ttc) si es una de
+// ellas la que se pide, y no otra que se les parece. k: 1 negrita, 2 cursiva.
+func abrirEstandar(llano string, k int) *fuenteSis {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	for _, c := range colecciones {
+		resto, es := strings.CutPrefix(llano, strings.ToLower(c.nombre))
+		if !es {
+			continue
+		}
+		switch resto {
+		case "", "roman", "regular", "bold", "italic", "oblique", "bolditalic", "boldoblique":
+		default:
+			return nil
+		}
+		s := &fuentesSis
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.leidas == nil {
+			s.leidas = map[string]*fuenteSis{}
+		}
+		cara := c.nombre + c.caras[k]
+		f, ya := s.leidas[cara]
+		if !ya {
+			if sf, cm := abrirTrueType(leerCara("/System/Library/Fonts/"+c.nombre+".ttc", cara)); sf != nil {
+				f = &fuenteSis{sf, cm}
+			}
+			s.leidas[cara] = f
+		}
+		return f
+	}
+	return nil
+}
+
+var colecciones = []struct {
+	nombre string
+	caras  [4]string // por negrita y cursiva
+}{
+	{"Times", [4]string{"-Roman", "-Bold", "-Italic", "-BoldItalic"}},
+	{"Helvetica", [4]string{"", "-Bold", "-Oblique", "-BoldOblique"}},
+	{"Courier", [4]string{"", "-Bold", "-Oblique", "-BoldOblique"}},
+}
+
+// leerCara saca de una colección TrueType la fuente con ese nombre PostScript, como fichero suelto; nil si no está.
+// Solo lee del disco las tablas de esa fuente.
+func leerCara(ruta, nombre string) []byte {
+	a, err := os.Open(ruta)
+	if err != nil {
+		return nil
+	}
+	defer a.Close()
+	be := binary.BigEndian
+	leer := func(p, n uint32) []byte {
+		if n > 1<<26 {
+			return nil
+		}
+		b := make([]byte, n)
+		if _, err := io.ReadFull(io.NewSectionReader(a, int64(p), int64(n)), b); err != nil {
+			return nil
+		}
+		return b
+	}
+	cab := leer(0, 12)
+	if cab == nil || string(cab[:4]) != "ttcf" {
+		return nil
+	}
+	pos := leer(12, 4*min(be.Uint32(cab[8:]), 256))
+	for ; len(pos) >= 4; pos = pos[4:] {
+		o := be.Uint32(pos)
+		c := leer(o, 12)
+		if c == nil {
+			continue
+		}
+		dir := leer(o+12, 16*uint32(be.Uint16(c[4:])))
+		es := false
+		for t := dir; len(t) >= 16; t = t[16:] {
+			if string(t[:4]) == "name" {
+				es = nombrePS(leer(be.Uint32(t[8:]), be.Uint32(t[12:]))) == nombre
+			}
+		}
+		if !es {
+			continue
+		}
+		r := append(c, dir...)
+		for i := 12; i < 12+len(dir); i += 16 {
+			t := leer(be.Uint32(r[i+8:]), be.Uint32(r[i+12:]))
+			if t == nil {
+				return nil
+			}
+			be.PutUint32(r[i+8:], uint32(len(r)))
+			r = append(r, t...)
+			r = append(r, make([]byte, -len(t)&3)...)
+		}
+		return r
+	}
+	return nil
+}
+
+// nombrePS da el nombre PostScript que hay en una tabla name.
+func nombrePS(b []byte) string {
+	be := binary.BigEndian
+	if len(b) < 6 {
+		return ""
+	}
+	for i := range int(be.Uint16(b[2:])) {
+		p := 6 + 12*i
+		if len(b) < p+12 {
+			break
+		}
+		if be.Uint16(b[p+6:]) != 6 {
+			continue
+		}
+		q := int(be.Uint16(b[4:])) + int(be.Uint16(b[p+10:]))
+		if n := int(be.Uint16(b[p+8:])); q+n <= len(b) {
+			return strings.ReplaceAll(string(b[q:q+n]), "\x00", "")
+		}
+	}
+	return ""
 }
 
 // estiloFuente: lo que se sabe de una fuente por su nombre y por /Flags de su descriptor.
@@ -130,6 +256,9 @@ func fuenteSustituta(base string, e estiloFuente) *fuenteSis {
 	}
 	if e.cursiva {
 		k |= 2
+	}
+	if f := abrirEstandar(nombreLlano(base), k); f != nil {
+		return f
 	}
 	var nombres [3][4]string // macOS, Liberation y Windows; por negrita y cursiva
 	switch e.familia {
