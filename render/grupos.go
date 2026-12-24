@@ -97,12 +97,39 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 // usaFusion dice si un contenido con esos recursos puede pintar en un modo de fusión que no sea Normal (mira
 // también los formularios y patrones que usa).
 func usaFusion(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) bool {
+	return usaModo(d, recursos, vistos, func(n pdf.Name) bool { return n != "Normal" && n != "Compatible" })
+}
+
+// paginaAislada dice si hay que dibujar la página como lo que es, un grupo aislado que al final se pone sobre el papel
+// (11.4.7): donde aún no hay nada, un objeto deja su color tal cual, sea cual sea su modo de fusión. Con Normal y con
+// Multiply sale lo mismo pintando directamente sobre blanco, que es más rápido.
+func paginaAislada(d *pdf.Doc, recursos pdf.Dict) bool {
+	return usaModo(d, recursos, map[*pdf.Stream]bool{}, func(n pdf.Name) bool {
+		return n != "Normal" && n != "Compatible" && n != "Multiply" && nombresFusion[string(n)] != FNormal
+	})
+}
+
+// ponerPapel deja el lienzo de una página aislada ya sobre el blanco: las anotaciones se dibujan encima de eso.
+func (c *Lienzo) ponerPapel() {
+	c.vaciarCola()
+	paralelo(0, len(c.P)/4, len(c.P)/4, func(a, b int) {
+		p := c.P[4*a : 4*b]
+		for i := 0; i+3 < len(p); i += 4 {
+			if f := 1 - p[i+3]; f != 0 {
+				p[i], p[i+1], p[i+2], p[i+3] = p[i]+f, p[i+1]+f, p[i+2]+f, 1
+			}
+		}
+	})
+}
+
+// usaModo busca un modo de fusión que cumpla vale en los recursos y en los de sus formularios y patrones.
+func usaModo(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, vale func(pdf.Name) bool) bool {
 	for _, v := range d.Dic(recursos["ExtGState"]) {
 		bm := d.Resolver(d.Dic(v)["BM"])
 		if a, ok := bm.(pdf.Array); ok && len(a) > 0 {
 			bm = d.Resolver(a[0])
 		}
-		if n, ok := bm.(pdf.Name); ok && n != "Normal" && n != "Compatible" {
+		if n, ok := bm.(pdf.Name); ok && vale(n) {
 			return true
 		}
 	}
@@ -113,7 +140,7 @@ func usaFusion(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) bool 
 				continue
 			}
 			vistos[s] = true
-			if r := d.Dic(s.Dict["Resources"]); r != nil && len(vistos) < 1000 && usaFusion(d, r, vistos) {
+			if r := d.Dic(s.Dict["Resources"]); r != nil && len(vistos) < 1000 && usaModo(d, r, vistos, vale) {
 				return true
 			}
 		}

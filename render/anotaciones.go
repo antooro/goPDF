@@ -3,8 +3,8 @@ package render
 import "gopdf/pdf"
 
 // Anotaciones (ISO 32000-1, 12.5): apuntes a mano, sellos, subrayados, campos de formulario... Se dibujan con
-// su apariencia normal (/AP /N), encima del contenido y en el orden de /Annots. Las que no traen apariencia no
-// se dibujan.
+// su apariencia normal (/AP /N), encima del contenido y en el orden de /Annots. A las de marcado que no traen
+// apariencia se les hace una (ver aparienciaPropia); las demás no se dibujan.
 
 // Bits de /F que las quitan de la pantalla (tabla 165).
 const (
@@ -34,6 +34,12 @@ func (it *Interprete) anotacion(a pdf.Dict) {
 	}
 	s := apariencia(d, a)
 	if s == nil {
+		// Con /AP que no dice nada para su estado, no hay nada que dibujar.
+		if a["AP"] == nil {
+			if s = aparienciaPropia(d, a); s != nil {
+				it.formulario(s, nil)
+			}
+		}
 		return
 	}
 	if oc := s.Dict["OC"]; oc != nil && !it.visibleOC(oc) {

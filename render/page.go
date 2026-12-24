@@ -129,8 +129,9 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	}
 	tl := time.Now()
 	// El blanco se aplaza (ver Interprete.fondo): sus píxeles se escriben antes de cualquier lectura.
-	l := &Lienzo{R: r, P: tomarPix(4*r.W()*r.H(), false)}
-	if sinFondoAplazado {
+	aislada := paginaAislada(d, recursos) // el papel se pone al convertir
+	l := &Lienzo{R: r, P: tomarPix(4*r.W()*r.H(), aislada)}
+	if sinFondoAplazado && !aislada {
 		l.Llenar(1, 1, 1)
 	}
 	if tiempos {
@@ -147,7 +148,7 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	it.borde = borde
 	base := m
 	it.baseFija = &base
-	if !sinFondoAplazado {
+	if !sinFondoAplazado && !aislada {
 		it.fondo = l
 	}
 	it.colaParaQuienLlama = true
@@ -164,6 +165,9 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	}
 	it.pintarFondo() // página sin nada pintado: se encola y se pinta al convertir
 	if p.Dict["Annots"] != nil {
+		if aislada {
+			l.ponerPapel()
+		}
 		ia := nuevoInterprete(d, l, m, nil, recursos, c, r)
 		ia.borde = borde
 		ia.baseFija = &base
@@ -250,6 +254,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		return nil
 	}
 	r := IRect{0, 0, wpx, hpx}
+	aislada := paginaAislada(d, recursos)
 	out := make([]byte, 3*wpx*hpx)
 	var sig atomic.Int64
 	var wg sync.WaitGroup
@@ -271,11 +276,18 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		it.borde = borde
 		base := m
 		it.baseFija = &base
-		it.fondo = l
+		if aislada {
+			clear(l.P)
+		} else {
+			it.fondo = l
+		}
 		it.enBandas = &cachesOrden
 		it.Ejecutar(contenido)
 		it.pintarFondo()
 		if p.Dict["Annots"] != nil {
+			if aislada {
+				l.ponerPapel()
+			}
 			ia := nuevoInterprete(d, l, m, nil, recursos, c, r)
 			ia.borde = borde
 			ia.baseFija = &base
