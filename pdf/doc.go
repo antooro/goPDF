@@ -7,7 +7,9 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -33,13 +35,15 @@ type Doc struct {
 	Trailer Dict
 	xref    []entrada
 
-	mu      sync.Mutex
-	cache   map[int]any
-	stms    map[int]*objStm
-	mapeo   bool
-	enCurso sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
-	cif     *cifrado       // nil si no está cifrado
-	paginas *arbol
+	mu       sync.Mutex
+	cache    map[int]any
+	stms     map[int]*objStm
+	mapeo    bool
+	enCurso  sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
+	cif      *cifrado       // nil si no está cifrado
+	buscados atomic.Int32   // ver buscarObj
+	paginas  *arbol
+	Aparte   sync.Map // lo que quiera guardar por objeto quien dibuja
 	// Tras PrecargarObjStms: object streams por número de objeto.
 	precarga sync.Once
 	stmDir   []*objStm
@@ -513,26 +517,59 @@ func (d *Doc) Obj(n int) any {
 	return o
 }
 
+// cabeceraObj lee "n g obj" en i: la generación y dónde empieza el objeto.
+func (d *Doc) cabeceraObj(i int) (gen any, j int, ok bool) {
+	b := d.Datos
+	if i < 0 || i >= len(b) {
+		return nil, 0, false
+	}
+	if _, j, ok = LeerNumero(b, SaltarBlancos(b, i)); !ok {
+		return nil, 0, false
+	}
+	if gen, j, ok = LeerNumero(b, SaltarBlancos(b, j)); !ok {
+		return nil, 0, false
+	}
+	j = SaltarBlancos(b, j)
+	return gen, j, bytes.HasPrefix(b[j:], []byte("obj"))
+}
+
+// maxBuscados: objetos que se buscan por el fichero como mucho; cada búsqueda lo recorre entero.
+const maxBuscados = 64
+
+// buscarObj busca el objeto n por el fichero (el último, que es el vigente) cuando la xref señala mal. -1 si no está.
+func (d *Doc) buscarObj(n int) int {
+	if d.buscados.Add(1) > maxBuscados {
+		return -1
+	}
+	b := d.Datos
+	num := []byte(strconv.Itoa(n))
+	for fin := len(b); fin > 0; {
+		i := bytes.LastIndex(b[:fin], num)
+		if i < 0 {
+			return -1
+		}
+		fin = i
+		k := i + len(num)
+		if i > 0 && EsRegular(b[i-1]) || k >= len(b) || !esBlanco[b[k]] {
+			continue
+		}
+		if _, _, ok := d.cabeceraObj(i); ok {
+			return i
+		}
+	}
+	return -1
+}
+
 func (d *Doc) leerObj(n int) any {
 	e := d.xref[n]
 	switch e.tipo {
 	case 1:
 		b := d.Datos
-		i := int(e.off)
-		if i < 0 || i >= len(b) {
-			return nil
-		}
-		_, j, ok := LeerNumero(b, SaltarBlancos(b, i))
+		gen, j, ok := d.cabeceraObj(int(e.off))
 		if !ok {
-			return nil
-		}
-		gen, j, ok := LeerNumero(b, SaltarBlancos(b, j))
-		if !ok {
-			return nil
-		}
-		j = SaltarBlancos(b, j)
-		if !bytes.HasPrefix(b[j:], []byte("obj")) {
-			return nil
+			if gen, j, ok = d.cabeceraObj(d.buscarObj(n)); !ok {
+				return nil
+			}
 		}
 		p := &parser{b: b, i: j + 3, doc: d}
 		o, err := p.objeto(0)
