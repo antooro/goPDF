@@ -228,6 +228,69 @@ func invertir(c uint32, l uint) uint32 {
 	return r
 }
 
+// Tabla de tramos: cada entrada da de una vez lo que haya en los próximos bitsTramo bits: hasta tres literales y, si
+// cabe entera, la longitud de la copia que los sigue. En el texto de un plano lo que hay entre copia y copia son cero,
+// una o dos cifras, casi al azar: con un salto por cada caso el procesador falla la predicción en casi todas.
+//
+// Bits 0-47: los literales, de 16 en 16. 48-51: cuántos bits ocupa todo. 52-53: cuántos literales. 54-62: la longitud
+// (0: sin copia). 63: nada de esto vale (subtabla, fin de bloque, longitud que no cabe...).
+const (
+	bitsTramo  = 11
+	tramoLento = 1 << 63
+)
+
+// sinCopia: la entrada de distancia de un tramo sin copia. No ocupa ningún bit (los bits 0-4 son 0), pero vale.
+const sinCopia = 16<<12 | 0x80
+
+// minTramos: con menos datos por leer que esto no se calcula la tabla, que cuesta como descomprimir unos 12 KB.
+const minTramos = 6 << 10
+
+// maxLentos: se deja la tabla cuando, tras estos primeros, hay más de un paso lento por cada tantos octetos leídos; y
+// los bloquesDescanso siguientes, que suelen ser del mismo estilo, ni la calculan.
+const (
+	maxLentos       = 32
+	bloquesDescanso = 64
+)
+
+// minCopias: con menos copias (ver inflador.copias) tampoco: en datos que casi no se repiten cada tramo daría un solo
+// literal, y leyendo literales seguidos se va más deprisa.
+const minCopias = 1 << 15 / 8
+
+type tablaTramos [1 << bitsTramo]uint64
+
+// construir la calcula a partir de la tabla primaria de literales, ya pareada.
+func (r *tablaTramos) construir(prim *[1 << bitsLit]uint32) {
+	for i := range r {
+		e := prim[i&(1<<bitsLit-1)]
+		ln := e & 0xFF
+		switch {
+		case int32(e) < 0:
+			// Uno o dos literales y lo que diga la entrada de los bits que siguen (un índice menor, ya calculado), si
+			// no usa bits que aquí no se ven.
+			n := e >> 24 & 3
+			v := uint64(e>>8&0xFF) | uint64(e>>16&0xFF)<<16 | uint64(ln)<<48 | uint64(n)<<52
+			if i > 0 {
+				s := r[i>>ln]
+				if int64(s) >= 0 && uint32(s>>48&15)+ln <= bitsTramo && uint32(s>>52&3)+n <= 3 {
+					v += s&(1<<48-1)<<(16*n) + s>>48<<48
+				}
+			}
+			r[i] = v
+		case ln != 0 && e>>8 >= 512:
+			sym := e>>8 - 512
+			x := sym & 15
+			if ln+x > bitsTramo {
+				r[i] = tramoLento
+				continue
+			}
+			n := sym>>4 + uint32(i)>>ln&(1<<x-1)
+			r[i] = uint64(ln+x)<<48 | uint64(n)<<54
+		default:
+			r[i] = tramoLento
+		}
+	}
+}
+
 // decodificar lee un símbolo.
 func (l *lectorBits) simbolo(t *tablaH) (int, bool) {
 	if l.nbit < 15 {
@@ -290,6 +353,9 @@ type inflador struct {
 	cl       tablaH
 	longs    [320]uint8
 	fijas    bool
+	copias   int // de cada 1<<15 símbolos, cuántos se espera que sean copias, por el largo de sus códigos
+	descanso int // cuántos bloques más van sin tabla de tramos, porque en uno no servía
+	tramos   tablaTramos
 }
 
 // cabecera lee la cabecera de un bloque. Devuelve el tipo (0 almacenado, 1 fijo, 2 dinámico) y final.
@@ -314,6 +380,7 @@ func (f *inflador) cabecera() (tipo int, final bool, err error) {
 			}
 			f.lit.construir(ls[:], bitsLit, valLit[:])
 			f.lit.parear()
+			f.copias = cuantasCopias(ls[:])
 			var ds [30]uint8
 			for i := range ds {
 				ds[i] = 5
@@ -396,10 +463,22 @@ func (f *inflador) dinamica() error {
 		return err
 	}
 	f.lit.parear()
+	f.copias = cuantasCopias(ls[:hlit])
 	if err := f.dis.construir(ls[hlit:], bitsDist, valDist[:len(ls)-hlit]); err != nil {
 		return err
 	}
 	return nil
+}
+
+// cuantasCopias: ver inflador.copias. long son los largos de los códigos de literales y longitudes.
+func cuantasCopias(long []uint8) int {
+	n := 0
+	for _, l := range long[257:] {
+		if l > 0 {
+			n += 1 << (15 - l)
+		}
+	}
+	return n
 }
 
 // completo: el código de longitudes no tiene huecos (o tiene un solo símbolo).
@@ -435,7 +514,169 @@ func bloque[T uint16 | byte](f *inflador, tipo int, out []T, inicio int, sinVent
 		}
 		return out, nil
 	}
+	if f.descanso > 0 {
+		f.descanso--
+	} else if f.copias >= minCopias && len(l.b)-l.pos > minTramos {
+		return porTramos(f, out, sinVentana)
+	}
 	return huffman(f, out, sinVentana)
+}
+
+// porTramos hace lo que huffman con la tabla de tramos. Va aparte: en la misma función, el compilador reparte peor los
+// registros y pierden los dos bucles.
+func porTramos[T uint16 | byte](f *inflador, out []T, sinVentana bool) ([]T, error) {
+	l := &f.l
+	lp := (*[1 << bitsLit]uint32)(f.lit.prim)
+	dp := (*[1 << bitsDist]uint32)(f.dis.prim)
+	f.tramos.construir(lp)
+	b := l.b
+	o := len(out)
+	out = out[:cap(out)]
+	lentos, ini := 0, l.pos
+	for {
+		if l.pos+16 <= len(b) {
+			buf, nbit, pos := l.buf, l.nbit, l.pos
+			// El camino corriente, tramo a tramo (ver tablaTramos) y con una sola recarga: de los 56 bits que deja, un
+			// tramo usa 11 como mucho y una distancia con sus bits extra, 28. Con los 17 que quedan ya se busca el tramo
+			// siguiente, sin esperar a la otra recarga. Lo que no encaje sale sin gastar nada, y lo hace la vuelta de abajo.
+			buf |= binary.LittleEndian.Uint64(b[pos:]) << (nbit & 63)
+			pos += int((63 - nbit) >> 3)
+			nbit |= 56
+			e := f.tramos[buf&(1<<bitsTramo-1)]
+			base := unsafe.Pointer(unsafe.SliceData(out))
+			for pos+8 <= len(b) && o+300 <= len(out) {
+				buf |= binary.LittleEndian.Uint64(b[pos:]) << (nbit & 63)
+				pos += int((63 - nbit) >> 3)
+				nbit |= 56
+				if int64(e) < 0 {
+					break
+				}
+				le := uint(e >> 48 & 15)
+				n := int(e >> 54)
+				buf2 := buf >> le
+				d := dp[buf2&(1<<bitsDist-1)]
+				if n == 0 {
+					d = sinCopia // sin salto: una copia de nada
+				}
+				ld := uint(d & 31)
+				x := uint(d >> 8 & 15)
+				ol := o + int(e>>52&3)
+				desde := ol - int(d>>12) - int(buf2>>ld&(1<<x-1))
+				if d&0xFF == 0 || desde < 0 || d < 16<<12 {
+					break
+				}
+				buf = buf2 >> (ld + x)
+				nbit -= le + ld + x
+				// Siempre se escriben cuatro literales y dieciséis de la copia: lo que sobre se sobrescribe después.
+				if unsafe.Sizeof(T(0)) == 2 {
+					*(*uint64)(unsafe.Add(base, 2*o)) = e
+					e = f.tramos[buf&(1<<bitsTramo-1)]
+					a := *(*[4]uint64)(unsafe.Add(base, 2*desde))
+					*(*[4]uint64)(unsafe.Add(base, 2*ol)) = a
+					for k := 16; k < n; k += 16 {
+						a := *(*[4]uint64)(unsafe.Add(base, 2*(desde+k)))
+						*(*[4]uint64)(unsafe.Add(base, 2*(ol+k))) = a
+					}
+				} else {
+					*(*uint32)(unsafe.Add(base, o)) = uint32(e)&0xFF | uint32(e>>8)&0xFF00 | uint32(e>>16)&0xFF0000
+					e = f.tramos[buf&(1<<bitsTramo-1)]
+					a := *(*[2]uint64)(unsafe.Add(base, desde))
+					*(*[2]uint64)(unsafe.Add(base, ol)) = a
+					for k := 16; k < n; k += 16 {
+						a := *(*[2]uint64)(unsafe.Add(base, desde+k))
+						*(*[2]uint64)(unsafe.Add(base, ol+k)) = a
+					}
+				}
+				o = ol + n
+			}
+			l.buf, l.nbit, l.pos = buf, nbit, pos
+		}
+		if o+300 > len(out) {
+			out = crecer(out[:o], 300)
+			out = out[:cap(out)]
+		}
+		if lentos++; lentos > maxLentos+(l.pos-ini)/maxLentos {
+			// Casi nada encaja (una imagen que se repite a pocos octetos, por ejemplo): lo que queda, como siempre.
+			f.descanso = bloquesDescanso
+			return huffman(f, out[:o], sinVentana)
+		}
+		var fin bool
+		var err error
+		if o, fin, err = unSimbolo(f, out, o, sinVentana); fin || err != nil {
+			return out[:o], err
+		}
+	}
+}
+
+// unSimbolo lee una entrada de literales, o una copia, o el fin del bloque: lo que a porTramos no le encaja, sin prisa.
+// En out caben al menos 300 más desde o.
+func unSimbolo[T uint16 | byte](f *inflador, out []T, o int, sinVentana bool) (int, bool, error) {
+	l := &f.l
+	l.cargar()
+	e, ok := l.entrada(&f.lit)
+	if !ok {
+		return o, false, errDeflate
+	}
+	if int32(e) < 0 {
+		out[o], out[o+1] = T(uint8(e>>8)), T(uint8(e>>16))
+		return o + int(e>>24&3), false, l.falta()
+	}
+	s := int(e >> 8)
+	switch {
+	case s < 256:
+		out[o] = T(s)
+		return o + 1, false, l.falta()
+	case s == 256:
+		return o, true, l.falta()
+	case s < 512:
+		return o, false, errDeflate
+	}
+	s -= 512
+	n := s>>4 + int(l.bits(uint(s&15)))
+	l.cargar()
+	e, ok = l.entrada(&f.dis)
+	d := int(e >> 8)
+	if !ok || d == 0 {
+		return o, false, errDeflate
+	}
+	desde := o - d>>4 - int(l.bits(uint(d&15)))
+	if desde < 0 && (sinVentana || desde < -ventana) {
+		return o, false, errDeflate
+	}
+	for k := range n {
+		if p := desde + k; p < 0 {
+			out[o+k] = T(256 + ventana + p)
+		} else {
+			out[o+k] = out[p]
+		}
+	}
+	return o + n, false, l.falta()
+}
+
+// falta da error si se han leído más bits de los que hay.
+func (l *lectorBits) falta() error {
+	if l.agotado() {
+		return errDeflate
+	}
+	return nil
+}
+
+// entrada consume el código que sigue (con los bits ya cargados) y da su entrada de la tabla, primaria o de subtabla.
+func (l *lectorBits) entrada(t *tablaH) (uint32, bool) {
+	e := t.prim[l.buf&(1<<t.bitsP-1)]
+	if e&0xFF == 0 {
+		if e == 0 {
+			return 0, false
+		}
+		i := int(e>>12) + int(l.buf>>t.bitsP&(1<<(e>>8&15)-1))
+		if i >= len(t.sub) || t.sub[i]&0xFF == 0 {
+			return 0, false
+		}
+		e = t.sub[i]
+	}
+	l.buf >>= e & 0xFF
+	l.nbit -= uint(e & 0xFF)
+	return e, true
 }
 
 // huffman descomprime un bloque con códigos de Huffman. Todo el estado del lector va en variables locales
