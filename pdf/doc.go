@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -560,30 +561,37 @@ func (d *Doc) buscarObj(n int) int {
 	return -1
 }
 
+// leerDirecto lee el objeto n, que está tal cual en el fichero (tipo 1). Con sinStms no carga ningún object
+// stream (ver parser.sinStms).
+func (d *Doc) leerDirecto(n int, sinStms bool) any {
+	e := d.xref[n]
+	b := d.Datos
+	gen, j, ok := d.cabeceraObj(int(e.off))
+	if !ok {
+		if gen, j, ok = d.cabeceraObj(d.buscarObj(n)); !ok {
+			return nil
+		}
+	}
+	p := &parser{b: b, i: j + 3, doc: d, sinStms: sinStms}
+	o, err := p.objeto(0)
+	if err != nil {
+		return nil
+	}
+	if s, ok := o.(*Stream); ok {
+		s.Ref = Ref{n, 0}
+	}
+	if d.cif != nil && n != d.cif.num {
+		g, _ := Int(gen)
+		o = d.cif.objeto(o, n, g)
+	}
+	return o
+}
+
 func (d *Doc) leerObj(n int) any {
 	e := d.xref[n]
 	switch e.tipo {
 	case 1:
-		b := d.Datos
-		gen, j, ok := d.cabeceraObj(int(e.off))
-		if !ok {
-			if gen, j, ok = d.cabeceraObj(d.buscarObj(n)); !ok {
-				return nil
-			}
-		}
-		p := &parser{b: b, i: j + 3, doc: d}
-		o, err := p.objeto(0)
-		if err != nil {
-			return nil
-		}
-		if s, ok := o.(*Stream); ok {
-			s.Ref = Ref{n, 0}
-		}
-		if d.cif != nil && n != d.cif.num {
-			g, _ := Int(gen)
-			o = d.cif.objeto(o, n, g)
-		}
-		return o
+		return d.leerDirecto(n, false)
 	case 4:
 		p := &parser{b: d.stmDir[e.off].datos, i: int(e.idx), doc: d}
 		o, err := p.objeto(0)
@@ -592,32 +600,35 @@ func (d *Doc) leerObj(n int) any {
 		}
 		return o
 	case 2:
-		st := d.objStream(int(e.off))
-		if st == nil || st.err != nil {
-			return nil
-		}
-		k := int(e.idx)
-		if k < 0 || k >= len(st.offs) || int(st.nums[k]) != n {
-			// El índice no cuadra: búsqueda lineal.
-			k = -1
-			for t, m := range st.nums {
-				if int(m) == n {
-					k = t
-					break
-				}
-			}
-			if k < 0 {
-				return nil
-			}
-		}
-		p := &parser{b: st.datos, i: int(st.offs[k]), doc: d}
-		o, err := p.objeto(0)
-		if err != nil {
-			return nil
-		}
-		return o
+		return d.objStream(int(e.off)).objeto(d, n, int(e.idx))
 	}
 	return nil
+}
+
+// objeto lee del object stream el objeto n, que según la tabla es el k-ésimo.
+func (st *objStm) objeto(d *Doc, n, k int) any {
+	if st.err != nil {
+		return nil
+	}
+	if k < 0 || k >= len(st.offs) || int(st.nums[k]) != n {
+		// El índice no cuadra: búsqueda lineal.
+		k = -1
+		for t, m := range st.nums {
+			if int(m) == n {
+				k = t
+				break
+			}
+		}
+		if k < 0 {
+			return nil
+		}
+	}
+	p := &parser{b: st.datos, i: int(st.offs[k]), doc: d}
+	o, err := p.objeto(0)
+	if err != nil {
+		return nil
+	}
+	return o
 }
 
 func (d *Doc) objStream(n int) *objStm {
@@ -628,23 +639,96 @@ func (d *Doc) objStream(n int) *objStm {
 		d.stms[n] = st
 	}
 	d.mu.Unlock()
-	st.once.Do(func() { st.cargar(d, n) })
+	st.once.Do(func() {
+		quedan := maxRefsStm
+		st.cargar(d, n, nil, &quedan)
+	})
 	return st
 }
 
-func (st *objStm) cargar(d *Doc, n int) {
-	s, ok := d.Obj(n).(*Stream)
-	if !ok {
+// maxStmsAnidados: object streams que hay que leer para poder leer otro, como mucho.
+const maxStmsAnidados = 4
+
+// maxRefsStm: referencias que se siguen para leer uno (con las de los que necesita), como mucho.
+const maxRefsStm = 256
+
+// valorStm resuelve lo que hay en el diccionario de un object stream que se está cargando. No puede pasar por
+// Resolver: si el valor está dentro del propio stream (o de otro que necesita este), se esperaría a sí mismo. Los
+// streams que hagan falta se cargan aparte, y lo que lleva a uno de los que ya se están cargando (vistos) es nil.
+func (d *Doc) valorStm(o any, vistos []int, prof int, quedan *int) any {
+	if prof > 8 {
+		return nil
+	}
+	switch v := o.(type) {
+	case Ref:
+		if *quedan--; *quedan < 0 || v.N <= 0 || v.N >= len(d.xref) {
+			return nil
+		}
+		switch e := d.xref[v.N]; e.tipo {
+		case 1:
+			o = d.leerDirecto(v.N, true)
+		case 2:
+			m := int(e.off)
+			if len(vistos) >= maxStmsAnidados || slices.Contains(vistos, m) {
+				return nil
+			}
+			st := &objStm{}
+			st.cargar(d, m, vistos, quedan)
+			o = st.objeto(d, v.N, int(e.idx))
+		default:
+			o = d.leerObj(v.N)
+		}
+		return d.valorStm(o, vistos, prof+1, quedan)
+	case Array:
+		r := make(Array, len(v))
+		for i, x := range v {
+			r[i] = d.valorStm(x, vistos, prof+1, quedan)
+		}
+		return r
+	case Dict:
+		r := make(Dict, len(v))
+		for k, x := range v {
+			r[k] = d.valorStm(x, vistos, prof+1, quedan)
+		}
+		return r
+	}
+	return o
+}
+
+// cargar lee el object stream n; vistos son los que se están cargando y lo necesitan.
+func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
+	// Un object stream no puede ir dentro de otro: siempre está tal cual en el fichero.
+	var s *Stream
+	if n > 0 && n < len(d.xref) && d.xref[n].tipo == 1 {
+		s, _ = d.leerDirecto(n, true).(*Stream)
+	}
+	if s == nil {
 		st.err = errors.New("object stream ausente")
 		return
 	}
+	vistos = append(vistos[:len(vistos):len(vistos)], n)
+	dic := make(Dict, len(s.Dict))
+	for k, v := range s.Dict {
+		switch k {
+		case "N", "First", "Filter", "F", "DecodeParms", "DP":
+			v = d.valorStm(v, vistos, 0, quedan)
+		}
+		dic[k] = v
+	}
+	copia := *s
+	s = &copia
+	s.Dict = dic
 	datos, err := Decodificar(s, d)
 	if err != nil {
 		st.err = err
 		return
 	}
-	cuantos, _ := Int(d.Resolver(s.Dict["N"]))
-	first, _ := Int(d.Resolver(s.Dict["First"]))
+	first, _ := Int(dic["First"])
+	cuantos, hayN := Int(dic["N"])
+	if !hayN {
+		// Sin saber cuántos hay: los que quepan antes del primer objeto (cada uno, al menos "n p ").
+		cuantos = max(first, 0)/4 + 1
+	}
 	if cuantos < 0 || cuantos > 1<<24 || first < 0 || first > len(datos) {
 		st.err = errors.New("object stream inválido")
 		return
@@ -654,6 +738,9 @@ func (st *objStm) cargar(d *Doc, n int) {
 	st.nums = make([]int32, 0, cuantos)
 	i := 0
 	for k := 0; k < cuantos; k++ {
+		if !hayN && SaltarBlancos(datos, i) >= first {
+			break
+		}
 		na, j, ok := leerEntero(datos, SaltarBlancos(datos, i))
 		if !ok {
 			a, j1, ok := LeerNumero(datos, SaltarBlancos(datos, i))
@@ -758,7 +845,8 @@ func (d *Doc) precargar() {
 // longitud resuelve el /Length de un stream. Si es una referencia, el objeto se lee sin resolver a su vez
 // el /Length de lo que encuentre: un /Length que apunta a su propio stream (o a otro que apunta al primero)
 // no lleva a una recursión sin fin.
-func (d *Doc) longitud(o any) any {
+// Con sinStms, uno que esté dentro de un object stream se da por desconocido (ver parser.sinStms).
+func (d *Doc) longitud(o any, sinStms bool) any {
 	r, ok := o.(Ref)
 	if !ok {
 		return o
@@ -785,6 +873,9 @@ func (d *Doc) longitud(o any) any {
 	case 4:
 		b, i = d.stmDir[e.off].datos, int(e.idx)
 	default:
+		if sinStms {
+			return nil
+		}
 		return d.Resolver(o)
 	}
 	p := &parser{b: b, i: i}

@@ -261,6 +261,9 @@ type parser struct {
 	b   []byte
 	i   int
 	doc *Doc
+	// sinStms: se está leyendo un object stream; un /Length que esté dentro de otro (o de él mismo) se da por
+	// desconocido, y el final se busca. Cargarlo podría acabar esperando a este.
+	sinStms bool
 }
 
 // palabra devuelve la palabra clave (o el número) que empieza en p.i sin consumirla.
@@ -404,7 +407,7 @@ func (p *parser) dic(prof int) (any, error) {
 		}
 		n := -1
 		if p.doc != nil {
-			if l, ok := Int(p.doc.longitud(d["Length"])); ok {
+			if l, ok := Int(p.doc.longitud(d["Length"], p.sinStms)); ok {
 				n = l
 			}
 		} else if l, ok := d["Length"].(int); ok {
