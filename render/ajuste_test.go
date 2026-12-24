@@ -1,8 +1,10 @@
 package render
 
 import (
+	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	"gopdf/pdf"
 )
@@ -77,5 +79,70 @@ func TestInterioresParche(t *testing.T) {
 	p[12].x += 4000
 	if n := trozosParche(&p); n != 64 {
 		t.Errorf("un parche muy curvo va en 64 trozos, no en %d", n)
+	}
+}
+
+// Los tonos de imprenta: el papel es blanco del todo, las tintas llenas son las de siempre y el cian agota el rojo antes
+// del 100%.
+func TestTonosCMYK(t *testing.T) {
+	for _, c := range []struct{ c, q [4]float64 }{
+		{[4]float64{0, 0, 0, 0}, [4]float64{255, 255, 255, 0}},
+		{[4]float64{1, 0, 0, 0}, [4]float64{0, 174, 239, 3}},
+		{[4]float64{0, 1, 0, 0}, [4]float64{236, 0, 140, 3}},
+		{[4]float64{0, 0, 1, 0}, [4]float64{255, 242, 0, 5}},
+		{[4]float64{0, 0, 0, 1}, [4]float64{35, 31, 32, 4}},
+		{[4]float64{1, 1, 1, 1}, [4]float64{0, 0, 0, 1}},
+		{[4]float64{0.75, 0, 0, 0}, [4]float64{0, 188, 242, 9}},
+		{[4]float64{0, 0, 0, 0.5}, [4]float64{147, 149, 151, 5}},
+	} {
+		r, g, b := esCMYK{}.RGB(c.c[:])
+		for k, v := range [3]float32{r, g, b} {
+			if math.Abs(float64(v)*255-c.q[k]) > c.q[3] {
+				t.Errorf("%v: sale %.0f %.0f %.0f y debe ser %v", c.c, r*255, g*255, b*255, c.q[:3])
+				break
+			}
+		}
+	}
+	for v := 0.0; v <= 1; v += 1.0 / 5003 {
+		if absF(luzASRGB(float32(v))-gammaSRGB(v)) > 2e-4 {
+			t.Fatalf("luzASRGB(%v) = %v y debe ser %v", v, luzASRGB(float32(v)), gammaSRGB(v))
+		}
+	}
+}
+
+func BenchmarkCMYK(b *testing.B) {
+	c := []float64{0.3, 0.2, 0.6, 0.1}
+	for b.Loop() {
+		esCMYK{}.RGB(c)
+	}
+}
+
+// Una malla en retícula cuya fila no cabe en sus datos no pinta nada ni reserva lo que pida el fichero; una de verdad, sí.
+func TestReticulaFilaEnorme(t *testing.T) {
+	malla := func(fila string) string {
+		datos := ""
+		for _, v := range [][2]byte{{0, 0}, {255, 0}, {0, 255}, {255, 255}} {
+			datos += string([]byte{v[0], v[1], 255, 0, 0})
+		}
+		return fmt.Sprintf("<< /ShadingType 5 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /VerticesPerRow %s /Decode [0 10 0 10 0 1 0 1 0 1] /Length %d >>\nstream\n%s\nendstream", fila, len(datos), datos)
+	}
+	for _, c := range []struct {
+		fila string
+		c    [3]byte
+	}{{"2", [3]byte{255, 0, 0}}, {"3", [3]byte{255, 255, 255}}, {"2147483647", [3]byte{255, 255, 255}}, {"-1", [3]byte{255, 255, 255}}} {
+		d := pdfAnotaciones(t, "5 0 R", "<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /AP << /N 6 0 R >> >>",
+			form("/BBox [0 0 10 10] /Resources << /Shading << /S 7 0 R >> >>", "/S sh"), malla(c.fila))
+		ini := time.Now()
+		p, err := d.Pagina(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img := DibujarPagina(d, p, 100, 100, NuevasCaches())
+		if q := [3]byte(img[3*(50*100+50):]); q != c.c {
+			t.Errorf("fila %s: sale %v y debe ser %v", c.fila, q, c.c)
+		}
+		if tarda := time.Since(ini); tarda > 5*time.Second {
+			t.Errorf("fila %s: tarda %v", c.fila, tarda)
+		}
 	}
 }

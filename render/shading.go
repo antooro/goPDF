@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -171,16 +172,7 @@ func (it *Interprete) fuenteSombreado(sh *Sombreado, ctm Matriz) Fuente {
 			}
 			copy(f.c[:], coords)
 		}
-		// Tabla de colores.
-		var in [1]float64
-		out := make([]float64, max(8, sh.Esp.N(), sh.F.NumSalidas()))
-		n := sh.Esp.N()
-		for k := 0; k < len(f.lut)/3; k++ {
-			in[0] = f.t0 + (f.t1-f.t0)*float64(k)/float64(len(f.lut)/3-1)
-			sh.F.Eval(in[:], out[:max(n, sh.F.NumSalidas())])
-			r, g, b := sh.Esp.RGB(out[:n])
-			f.lut[3*k], f.lut[3*k+1], f.lut[3*k+2] = r, g, b
-		}
+		f.lut = it.c.degradado(sh.F, sh.Esp, f.t0, f.t1)
 		return f
 	}
 	return nil
@@ -231,7 +223,52 @@ type fuenteGradiente struct {
 	c      [6]float64
 	t0, t1 float64
 	ext    [2]bool
-	lut    [3 * 1024]float32
+	lut    *tablaDegradado
+}
+
+// tablaDegradado: los colores de un degradado, de un extremo al otro.
+type tablaDegradado [3 * 1024]float32
+
+type claveDegradado struct {
+	f      Funcion
+	esp    EspacioColor
+	t0, t1 float64
+}
+
+// maxDegradados: cuántas tablas de degradado se guardan (12 KB cada una).
+const maxDegradados = 1024
+
+// degradado da la tabla de colores de f en esp entre t0 y t1. Se guarda: un dibujo puede usar el mismo degradado en miles
+// de sitios.
+func (c *Caches) degradado(f Funcion, esp EspacioColor, t0, t1 float64) *tablaDegradado {
+	k := claveDegradado{f, esp, t0, t1}
+	guardar := reflect.TypeOf(f).Comparable() && reflect.TypeOf(esp).Comparable() && t0 == t0 && t1 == t1
+	if guardar {
+		c.mu.Lock()
+		t := c.degradados[k]
+		c.mu.Unlock()
+		if t != nil {
+			return t
+		}
+	}
+	t := new(tablaDegradado)
+	var in [1]float64
+	n, pasos := esp.N(), len(t)/3
+	out := make([]float64, max(8, n, f.NumSalidas()))
+	for k := range pasos {
+		in[0] = t0 + (t1-t0)*float64(k)/float64(pasos-1)
+		f.Eval(in[:], out[:max(n, f.NumSalidas())])
+		t[3*k], t[3*k+1], t[3*k+2] = esp.RGB(out[:n])
+	}
+	if guardar {
+		c.mu.Lock()
+		if len(c.degradados) >= maxDegradados {
+			clear(c.degradados)
+		}
+		c.degradados[k] = t
+		c.mu.Unlock()
+	}
+	return t
 }
 
 func (g *fuenteGradiente) Fila(y, x0, x1 int, out []float32) {
@@ -487,7 +524,9 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 		}
 	case 5:
 		vpr, _ := pdf.Int(d.Resolver(dic["VerticesPerRow"]))
-		if vpr < 2 {
+		// Hacen falta dos filas enteras: con menos datos no hay ningún triángulo, y el número de vértices por fila es
+		// lo que diga el fichero.
+		if vpr < 2 || vpr > len(datos)*8/(2*max(1, 2*bpc+ncomp*bpcomp)) {
 			return nil
 		}
 		if vpr >= 64 && len(datos) > 1<<20 {

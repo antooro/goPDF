@@ -20,6 +20,7 @@ type Caches struct {
 	grupos     map[grupoClave]*Lienzo
 	gruposRem  map[grupoRemClave]*Lienzo
 	mallas     map[mallaClave]*Lienzo
+	degradados map[claveDegradado]*tablaDegradado
 
 	estadoCapas *estadoCapas
 
@@ -122,6 +123,7 @@ func NuevasCaches() *Caches {
 		grupos:     map[grupoClave]*Lienzo{},
 		gruposRem:  map[grupoRemClave]*Lienzo{},
 		mallas:     map[mallaClave]*Lienzo{},
+		degradados: map[claveDegradado]*tablaDegradado{},
 	}
 }
 

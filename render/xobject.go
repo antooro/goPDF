@@ -159,7 +159,9 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 		return nil
 	}
 	lum := d.Nombre(sm["S"]) != "Alpha"
-	lim := it.dest.R
+	// Basta con lo que deja ver el recorte: mientras valga esta máscara solo puede encoger, y Q devuelve los dos a la vez.
+	todo := it.limite()
+	lim := todo
 	m := Identidad
 	if v := d.Nums(g.Dict["Matrix"]); len(v) == 6 {
 		m = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
@@ -180,7 +182,7 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 			bc = [3]float32{1, 1, 1} // sin /BC, las componentes a cero: en CMYK, el papel
 		}
 	}
-	tr := LeerFuncion(d, sm["TR"])
+	tr := it.c.funcion(d, sm["TR"])
 	if d.Nombre(sm["TR"]) == "Identity" || tr != nil && tr.NumSalidas() != 1 {
 		tr = nil
 	}
@@ -192,7 +194,7 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 		fuera = float32(recortar(o[0], 0, 1))
 	}
 	if fuera > 0 {
-		lim = it.dest.R
+		lim = todo
 	}
 	if lim.Vacio() {
 		return &Cobertura{R: IRect{}}
@@ -205,6 +207,7 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 	h.formulario(g, nil)
 	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
 	cov := &Cobertura{R: lim, A: make([]float32, lim.W()*lim.H())}
+	ant, antTr := float32(-1), float32(0) // el último valor y lo que da en /TR: suele haber muchos seguidos iguales
 	for i := range cov.A {
 		p := l.P[4*i : 4*i+4]
 		var v float32
@@ -219,9 +222,12 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 			v = p[3]
 		}
 		if tr != nil {
-			var o [1]float64
-			tr.Eval([]float64{float64(v)}, o[:])
-			v = float32(o[0])
+			if v != ant {
+				var o [1]float64
+				tr.Eval([]float64{float64(v)}, o[:])
+				ant, antTr = v, float32(o[0])
+			}
+			v = antTr
 		}
 		cov.A[i] = v
 	}
