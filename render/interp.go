@@ -127,7 +127,8 @@ type Interprete struct {
 	directas map[*pdf.Stream]float64
 	// formaPunto: la del último trazo de longitud cero (ver trazoPunto).
 	formaPunto *formaPunto
-	numsOp     [6]float64 // operandos numéricos del operador en curso (ver operador)
+	numsColor  [32]float64 // componentes de sc, scn... (ver operadorColor)
+	numsOp     [6]float64  // operandos numéricos del operador en curso (ver operador)
 	// Último espacio de color con nombre (cs/CS) y última fuente (Tf): en el contenido se repiten
 	// seguidos y así no se buscan otra vez en los recursos ni en las cachés compartidas.
 	ultCs struct {
@@ -540,8 +541,9 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			}
 			return
 		}
-		var buf [32]float64
-		v := buf[:0]
+		// Búfer del intérprete, no de la pila: por la interfaz del espacio se escaparía, y serían 256 bytes
+		// por cada cambio de color.
+		v := it.numsColor[:0]
 		for _, o := range ops {
 			if o.t == tNum {
 				v = append(v, o.n)

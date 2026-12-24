@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/gofont/gobold"
@@ -934,7 +935,7 @@ func (it *Interprete) operadorTexto(op string, ops []operando) {
 			for _, x := range arr {
 				switch v := x.(type) {
 				case pdf.String:
-					it.mostrar([]byte(v))
+					it.mostrar(unsafe.Slice(unsafe.StringData(string(v)), len(v))) // sin copiar: mostrar solo lee
 				case int, float64:
 					f, _ := pdf.Num(v)
 					if ts.Fuente != nil && ts.Fuente.cm != nil && ts.Fuente.cm.vertical {

@@ -65,6 +65,9 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		if total > 0 {
 			if total*esc < 1.0/16 {
 				tinta = on / total
+				if e.Cap != 0 {
+					tinta = tintaConRemates(e.Guiones, total, ancho, e.Cap)
+				}
 			} else {
 				conGuiones, totalG = true, total
 			}
@@ -139,6 +142,33 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		trazarPoli(p, hw, e, ctm, l, finoDisp, esc)
 	}
 	return tinta
+}
+
+// tintaConRemates da qué parte de la línea tapan unos guiones finísimos contando sus remates: cada uno se mete
+// medio ancho en los huecos de al lado, y si el hueco es menor que el ancho puede no quedar nada de él.
+func tintaConRemates(g []float64, total, ancho float64, remate int) float64 {
+	vacio := 0.0
+	n := len(g)
+	if n%2 == 1 {
+		n *= 2 // con una lista impar, a la segunda vuelta los guiones son huecos
+	}
+	for k := 1; k < n; k += 2 {
+		h := g[k%len(g)]
+		if h <= 0 {
+			continue
+		}
+		tapado := min(h, ancho)
+		if remate == 1 {
+			// Dos semicírculos enfrentados: la media, a lo ancho, de lo que tapan del hueco.
+			if u := h / ancho; u < 1 {
+				tapado = ancho * (math.Asin(u) + u*math.Sqrt(1-u*u)) / 2
+			} else {
+				tapado = ancho * math.Pi / 4
+			}
+		}
+		vacio += h - tapado
+	}
+	return max(0, min(1, 1-vacio/total))
 }
 
 // sinTramos: GOPDF_SINTRAMOS=1 traza los trazados enormes aplanándolos enteros primero (para comparar).
