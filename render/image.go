@@ -957,7 +957,16 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			desde = ini + k + 2 // en un JPEG, después de su marca de fin
 		}
 	}
-	for k := desde; k+1 < len(b); k++ {
+	if filtro == nil {
+		// Sin filtro se sabe cuánto ocupan, y dentro puede haber cualquier cosa, también un «EI».
+		if k := ini + it.largoEnLinea(dic); k >= ini && k <= len(b) {
+			if e := pdf.SaltarBlancos(b, k); e+1 < len(b) && b[e] == 'E' && b[e+1] == 'I' && (e+2 == len(b) || !pdf.EsRegular(b[e+2])) {
+				desde = e
+				fin = e
+			}
+		}
+	}
+	for k := desde; fin < 0 && k+1 < len(b); k++ {
 		if b[k] == 'E' && b[k+1] == 'I' && (k == desde || pdf.EsBlanco(b[k-1])) && (k+2 >= len(b) || pdf.EsBlanco(b[k+2])) && esContenido(b[k+2:]) {
 			fin = k
 			break
@@ -989,6 +998,31 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 }
 
 // esContenido: lo que sigue a un EI parece contenido y no los datos de la imagen, donde EI puede salir por azar.
+// largoEnLinea son los octetos que ocupan los datos de una imagen en línea sin filtro; negativo si no se sabe.
+func (it *Interprete) largoEnLinea(dic pdf.Dict) int {
+	get := func(corto, largo pdf.Name) any {
+		if v, ok := dic[corto]; ok {
+			return v
+		}
+		return dic[largo]
+	}
+	w, _ := pdf.Int(get("W", "Width"))
+	h, _ := pdf.Int(get("H", "Height"))
+	bpc, n := 1, 1
+	if m, _ := get("IM", "ImageMask").(bool); !m {
+		bpc, _ = pdf.Int(get("BPC", "BitsPerComponent"))
+		cs := get("CS", "ColorSpace")
+		if cs == nil {
+			return -1
+		}
+		n = it.c.espacio(it.doc, abreviaturaEspacio(cs), it.recursos).N()
+	}
+	if w <= 0 || h <= 0 || bpc <= 0 || bpc > 16 || w > 1<<20 || h > 1<<20 {
+		return -1
+	}
+	return (w*n*bpc + 7) / 8 * h
+}
+
 func esContenido(b []byte) bool {
 	for _, c := range b[:min(len(b), 12)] {
 		if c >= 0x7F || c < ' ' && !pdf.EsBlanco(c) {

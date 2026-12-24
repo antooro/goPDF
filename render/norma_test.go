@@ -39,6 +39,8 @@ func TestNorma(t *testing.T) {
 			[]string{flujo("/ColorSpace /DeviceGray"+cuadros, "\x00\xff")}, []punto{{10, 50, ne}, {48, 50, ne}, {51, 50, bl}, {90, 50, bl}}},
 		{"imagen ampliada con /Interpolate", "/XObject << /I 7 0 R >>", blanco + "q 100 0 0 100 0 0 cm /I Do Q",
 			[]string{flujo("/ColorSpace /DeviceGray /Interpolate true"+cuadros, "\x00\xff")}, []punto{{10, 50, ne}, {50, 50, [3]byte{130, 130, 130}}, {90, 50, bl}}},
+		{"imagen en línea con «EI» entre sus datos", "", blanco + "q 100 0 0 100 0 0 cm BI /W 8 /H 1 /BPC 8 /CS /G ID \x00 EI Q \xff EI Q 1 0 0 rg 0 0 100 20 re f",
+			nil, []punto{{5, 50, ne}, {95, 50, bl}, {50, 90, ro}}},
 		{"/Matte", "/XObject << /I 7 0 R >>", blanco + "q 100 0 0 100 0 0 cm /I Do Q",
 			[]string{flujo("/ColorSpace /DeviceRGB /SMask 8 0 R"+cuadros, "\x80\x00\x00\xff\x00\x00"),
 				flujo("/ColorSpace /DeviceGray /Matte [0 0 0]"+cuadros, "\x80\xff")}, []punto{{25, 50, [3]byte{255, 127, 127}}, {75, 50, ro}}},

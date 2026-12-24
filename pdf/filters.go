@@ -6,6 +6,7 @@ import (
 	"compress/flate"
 	"compress/lzw"
 	"compress/zlib"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -241,16 +242,37 @@ type tiffPred struct {
 	pend         []byte
 }
 
+// sumar deshace el predictor 2 de TIFF en la fila: a cada muestra se le suma la del mismo color del píxel de la izquierda.
+func (p *tiffPred) sumar() {
+	f, n := p.fila, p.colores
+	switch p.bpc {
+	case 8:
+		for i := n; i < len(f); i++ {
+			f[i] += f[i-n]
+		}
+	case 16:
+		for i := 2 * n; i+1 < len(f); i += 2 {
+			v := binary.BigEndian.Uint16(f[i:]) + binary.BigEndian.Uint16(f[i-2*n:])
+			binary.BigEndian.PutUint16(f[i:], v)
+		}
+	case 1, 2, 4:
+		masc := byte(1)<<p.bpc - 1
+		por := 8 / p.bpc
+		for i := n; i < por*len(f); i++ {
+			izq := f[(i-n)/por] >> (8 - p.bpc*((i-n)%por+1))
+			d := 8 - p.bpc*(i%por+1)
+			v := (f[i/por]>>d + izq) & masc
+			f[i/por] = f[i/por]&^(masc<<d) | v<<d
+		}
+	}
+}
+
 func (p *tiffPred) Read(out []byte) (int, error) {
 	if len(p.pend) == 0 {
 		if _, err := io.ReadFull(p.r, p.fila); err != nil {
 			return 0, io.EOF
 		}
-		if p.bpc == 8 {
-			for i := p.colores; i < len(p.fila); i++ {
-				p.fila[i] += p.fila[i-p.colores]
-			}
-		}
+		p.sumar()
 		p.pend = p.fila
 	}
 	n := copy(out, p.pend)
