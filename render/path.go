@@ -3,6 +3,7 @@ package render
 import (
 	"math"
 	"runtime"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -349,6 +350,11 @@ func LineasRelleno(ps []Polilinea, l *Lineas) {
 		return
 	}
 	invertir := orientarDisjuntos(ps)
+	total := 0
+	for _, p := range ps {
+		total += len(p.P)
+	}
+	l.S = slices.Grow(l.S, 2*total)
 	for i, p := range ps {
 		n := len(p.P) / 2
 		if n < 2 {

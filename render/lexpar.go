@@ -105,9 +105,9 @@ type otroOp struct {
 
 const tRaro = 255
 
-// otro añade a t un operando no numérico: el trozo [a, z) de b (desde t.ini) o, si raro no es nil, raro.
-func (t *fichas) otro(tipo uint8, a, z int, raro *operando) {
-	t.otrosN = append(t.otrosN, int32(len(t.nums)))
+// otro añade a t un operando no numérico, con nums números antes: el trozo [a, z) de b (desde t.ini) o, si raro no es nil, raro.
+func (t *fichas) otro(nums int, tipo uint8, a, z int, raro *operando) {
+	t.otrosN = append(t.otrosN, int32(nums))
 	if raro != nil {
 		t.otros = append(t.otros, otroOp{t: tRaro, a: uint32(len(t.raros))})
 		t.raros = append(t.raros, *raro)
@@ -141,10 +141,29 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 	finN, finX := 0, 0 // números y otros que había en el operador anterior
 	t.otros, t.otrosN, t.raros = t.otros[:0], t.otrosN[:0], t.raros[:0]
 	i := ini
+	// Las listas que más crecen, en variables: con ellas en t, cada ficha espera a la escritura de la anterior.
+	nums, ops := t.nums, t.ops
+	defer func() { t.nums, t.ops = nums, ops }()
 	for i < len(b) {
 		c := b[i]
 		if pdf.EsBlanco(c) {
 			i++
+			continue
+		}
+		if c-'0' <= 9 && i < para {
+			// Lo más frecuente, primero.
+			v, j := leerNumeroRapido(b, i)
+			i = j
+			nums = append(nums, v)
+			continue
+		}
+		if c < 128 && codOp1[c] != 0 && c != 'W' && i+1 < len(b) && pdf.EsBlanco(b[i+1]) && i < para && i-ini < 1<<24 {
+			// Operador de una letra.
+			nn, nx := min(len(nums)-finN, 65535), min(len(t.otros)-finX, 255)
+			ops = append(ops, fichaOp{cod: uint32(codOp1[c]) | uint32(nx)<<8 | uint32(nn)<<16,
+				pos: uint32(i-ini)<<8 | 1, n: int32(len(nums)), x: int32(len(t.otros))})
+			finN, finX = len(nums), len(t.otros)
+			i += 2
 			continue
 		}
 		if c == '%' {
@@ -161,35 +180,35 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 			a, z, copia, j := nombreCrudo(b, i)
 			i = j
 			if copia != nil {
-				t.otro(0, 0, 0, &operando{t: tNombre, s: copia})
+				t.otro(len(nums), 0, 0, 0, &operando{t: tNombre, s: copia})
 			} else {
-				t.otro(tNombre, a, z, nil)
+				t.otro(len(nums), tNombre, a, z, nil)
 			}
 			continue
 		case c == '(':
 			a, z, copia, j := literalCruda(b, i)
 			i = j
 			if copia != nil {
-				t.otro(0, 0, 0, &operando{t: tCadena, s: copia})
+				t.otro(len(nums), 0, 0, 0, &operando{t: tCadena, s: copia})
 			} else {
-				t.otro(tCadena, a, z, nil)
+				t.otro(len(nums), tCadena, a, z, nil)
 			}
 			continue
 		case c == '<':
 			if i+1 < len(b) && b[i+1] == '<' {
 				o, j := leerObjetoContenido(b, i)
 				i = j
-				t.otro(0, 0, 0, &operando{t: tObj, o: o})
+				t.otro(len(nums), 0, 0, 0, &operando{t: tObj, o: o})
 				continue
 			}
 			s, j := pdf.LeerHex(b, i)
 			i = j
-			t.otro(0, 0, 0, &operando{t: tCadena, s: []byte(s)})
+			t.otro(len(nums), 0, 0, 0, &operando{t: tCadena, s: []byte(s)})
 			continue
 		case c == '[':
 			o, j := leerObjetoContenido(b, i)
 			i = j
-			t.otro(0, 0, 0, &operando{t: tObj, o: o})
+			t.otro(len(nums), 0, 0, 0, &operando{t: tObj, o: o})
 			continue
 		case c == ']' || c == '>' || c == ')' || c == '{' || c == '}':
 			i++
@@ -197,7 +216,7 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 		case c == '+' || c == '-' || c == '.' || (c >= '0' && c <= '9'):
 			v, j := leerNumeroRapido(b, i)
 			i = j
-			t.nums = append(t.nums, v)
+			nums = append(nums, v)
 			continue
 		}
 		j := i
@@ -217,7 +236,7 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 		}
 		switch string(op) {
 		case "true", "false", "null":
-			t.otro(0, 0, 0, &operando{t: tOtro, n: b2f(string(op) == "true")})
+			t.otro(len(nums), 0, 0, 0, &operando{t: tOtro, n: b2f(string(op) == "true")})
 			i = j
 			continue
 		}
@@ -230,13 +249,14 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 		if op[0] == 'W' && (len(op) == 1 || (len(op) == 2 && op[1] == '*')) {
 			t.w = true
 		}
-		nn, nx := min(len(t.nums)-finN, 65535), min(len(t.otros)-finX, 255)
-		t.ops = append(t.ops, fichaOp{cod: uint32(codigoOp(op)) | uint32(nx)<<8 | uint32(nn)<<16,
-			pos: uint32(i-ini)<<8 | uint32(j-i), n: int32(len(t.nums)), x: int32(len(t.otros))})
-		finN, finX = len(t.nums), len(t.otros)
+		nn, nx := min(len(nums)-finN, 65535), min(len(t.otros)-finX, 255)
+		ops = append(ops, fichaOp{cod: uint32(codigoOp(op)) | uint32(nx)<<8 | uint32(nn)<<16,
+			pos: uint32(i-ini)<<8 | uint32(j-i), n: int32(len(nums)), x: int32(len(t.otros))})
+		finN, finX = len(nums), len(t.otros)
 		i = j
 	}
 	t.fin = i
+	t.nums, t.ops = nums, ops
 	t.buscarVivas()
 }
 

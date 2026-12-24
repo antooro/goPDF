@@ -41,6 +41,7 @@ const (
 	elemLleno         // r entero de col, opaco (el fondo de la página, ver encolarLleno)
 	elemFuturo        // un trazo que se hace en otro hilo
 	elemPunto         // una forma repetida (ver pintarPunto)
+	elemPixel         // un solo píxel, con la cobertura ya en alfa
 )
 
 // cajaCola es un IRect en 16 bytes.
@@ -244,6 +245,23 @@ func (c *Lienzo) encolarCeldas(r IRect, cel []float32, col Solida, alfa float32)
 	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(s0), s1: int32(len(q.cel)), tipo: elemCeldas, col: col, alfa: alfa, grupo: -1})
 	q.coste += 8 + len(cel)
 	if q.coste > maxCosteCola || len(q.cel) > 1<<24 {
+		c.vaciarColaAsinc()
+	}
+	return true
+}
+
+// encolarPixel guarda el píxel (x, y) con opacidad a (cobertura incluida).
+func (c *Lienzo) encolarPixel(x, y int, col Solida, a float32) bool {
+	if sinCola || c.ko {
+		return false
+	}
+	if a <= 0 {
+		return true
+	}
+	q := c.cola()
+	q.elems = append(conSitio(q.elems, 1), elemCola{r: cajaCola{int32(x), int32(y), int32(x + 1), int32(y + 1)}, tipo: elemPixel, col: col, alfa: a, grupo: -1})
+	q.coste += 24
+	if q.coste > maxCosteCola {
 		c.vaciarColaAsinc()
 	}
 	return true
@@ -799,6 +817,18 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 		e := &q.elems[i]
 		y0, y1 := max(ya, int(e.r.y0)), min(yb, int(e.r.y1))
 		if y0 >= y1 {
+			continue
+		}
+		if e.tipo == elemPixel {
+			d := c.P[4*((y0-c.R.Y0)*W+(int(e.r.x0)-c.R.X0)):]
+			d = d[:4:4]
+			a := e.alfa
+			if a >= 1 {
+				d[0], d[1], d[2], d[3] = e.col.R, e.col.G, e.col.B, 1
+				continue
+			}
+			k := 1 - a
+			d[0], d[1], d[2], d[3] = d[0]*k+e.col.R*a, d[1]*k+e.col.G*a, d[2]*k+e.col.B*a, d[3]*k+a
 			continue
 		}
 		r := e.r.rect()

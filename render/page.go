@@ -145,6 +145,7 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 		fmt.Fprintln(os.Stderr, "contenido:", len(contenido)>>20, "MB en", time.Since(t0))
 	}
 	it := nuevoInterprete(d, l, m, nil, recursos, c, r)
+	it.tomarMemoria()
 	it.borde = borde
 	base := m
 	it.baseFija = &base
@@ -179,6 +180,7 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	}
 	out := make([]byte, 3*wpx*hpx)
 	l.vaciarYConvertir(out)
+	it.devolverMemoria()
 	// Los píxeles vuelven al almacén: la página siguiente (pasar páginas) los reutiliza ya tocados, sin un
 	// fallo de página cada 16 KB.
 	l.Liberar()
@@ -273,6 +275,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		y0, y1 := k*alto, min((k+1)*alto, hpx)
 		l := &Lienzo{R: IRect{0, y0, wpx, y1}, P: buf[:4*wpx*(y1-y0)], serie: true}
 		it := nuevoInterprete(d, l, m, nil, recursos, c, r)
+		it.tomarMemoria()
 		it.borde = borde
 		base := m
 		it.baseFija = &base
@@ -295,6 +298,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 			ia.anotaciones(p)
 		}
 		l.vaciarCola()
+		it.devolverMemoria()
 		convertirRGB(l.P, out[3*wpx*y0:3*wpx*y1])
 		return true
 	}

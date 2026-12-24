@@ -72,6 +72,13 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	if alfa <= 0 {
 		return true
 	}
+	if x1 == x0+1 && y1 == y0+1 {
+		// Entero en un píxel: su cobertura es su área, y no hace falta guardar el polígono.
+		a := float32(math.Abs(areaDoble(p)) / 2)
+		if it.dest.encolarPixel(x0, y0, Solida{col.r, col.g, col.b}, alfa*min(a, 1)) {
+			return true
+		}
+	}
 	// Con la cola, la cobertura se calcula al vaciarla, en el núcleo de cada franja.
 	if it.dest.encolarPoligono(IRect{x0, y0, x1, y1}, p, Solida{col.r, col.g, col.b}, alfa) {
 		return true

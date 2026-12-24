@@ -174,6 +174,42 @@ func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recur
 	return it
 }
 
+// memoriaInterprete: las listas de trabajo de un intérprete (el trazado, su aplanado y sus segmentos), que
+// crecen con el dibujo. Pasan de un intérprete a otro: al dibujar por bandas, o varias páginas, si cada uno
+// empezara con ellas vacías volvería a pedir y copiar lo mismo una y otra vez.
+type memoriaInterprete struct {
+	ops    []uint8
+	p      []float64
+	bufP   []float64
+	bufOut []Polilinea
+	segs   []float64
+}
+
+var poolMemoria = sync.Pool{New: func() any { return new(memoriaInterprete) }}
+
+// tomarMemoria da a it las listas de otro que acabó, si las hay.
+func (it *Interprete) tomarMemoria() {
+	m := poolMemoria.Get().(*memoriaInterprete)
+	it.tr.Ops, it.tr.P, it.tr.bufP, it.tr.bufOut, it.lineas.S = m.ops, m.p, m.bufP, m.bufOut, m.segs
+	*m = memoriaInterprete{}
+	poolMemoria.Put(m)
+}
+
+// maxMemoria: elementos de una lista a partir de los que no se guarda (dibujos enormes).
+const maxMemoria = 4 << 20
+
+// devolverMemoria guarda las listas de it, que ya no se puede usar.
+func (it *Interprete) devolverMemoria() {
+	m := poolMemoria.Get().(*memoriaInterprete)
+	*m = memoriaInterprete{}
+	if max(cap(it.tr.Ops), cap(it.tr.P), cap(it.tr.bufP), cap(it.tr.bufOut), cap(it.lineas.S)) <= maxMemoria {
+		clear(it.tr.bufOut[:cap(it.tr.bufOut)])
+		*m = memoriaInterprete{it.tr.Ops[:0], it.tr.P[:0], it.tr.bufP[:0], it.tr.bufOut[:0], it.lineas.S[:0]}
+	}
+	it.tr, it.lineas = Trazado{}, Lineas{}
+	poolMemoria.Put(m)
+}
+
 func estadoInicial(ctm Matriz, rec *Recorte) Estado {
 	return Estado{
 		CTM:     ctm,
