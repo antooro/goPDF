@@ -23,8 +23,8 @@ type imagenJPX struct {
 const margenJPX = 2
 
 // leerJPX decodifica raw a la resolución que hace falta para g. esp es el espacio de color del PDF, o nil si no lo da
-// y vale el del fichero. opacidad es la clave /SMaskInData.
-func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int) *imagenJPX {
+// y vale el del fichero. opacidad es la clave /SMaskInData, y mate, el color con que ya va mezclada la imagen si vale 2.
+func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int, mate ...float64) *imagenJPX {
 	im, err := jpx.Abrir(raw)
 	if err != nil {
 		return nil
@@ -126,7 +126,11 @@ func leerJPX(raw []byte, esp EspacioColor, g rejilla, opacidad int) *imagenJPX {
 				if premult || opacidad == 2 {
 					for i := range f {
 						if q := a[i/o.n]; q > 0 {
-							f[i] = octeto(float32(f[i]) * 255 / float32(q))
+							m := float32(0)
+							if len(mate) == o.n {
+								m = float32(mate[i%o.n]) * 255
+							}
+							f[i] = octeto(m + (float32(f[i])-m)*255/float32(q))
 						}
 					}
 				}

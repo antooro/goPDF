@@ -315,6 +315,9 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 			if len(v) > 1 {
 				if s := d.Str(v[1]); s != nil {
 					n, _ := pdf.Int(d.Resolver(s.Dict["N"]))
+					if e := espacioICC(d, s, n); e != nil {
+						return e
+					}
 					if alt := s.Dict["Alternate"]; alt != nil && !(prof > 0 && d.Nombre(alt) == "") {
 						// Si no cuadra con /N (o se refiere a sí mismo), manda /N.
 						if e := leerEspacio(d, alt, recursos, prof+1); e.N() == n || n != 1 && n != 3 && n != 4 {

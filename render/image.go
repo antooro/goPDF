@@ -390,7 +390,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			return nil
 		}
 		raw, _ := io.ReadAll(r)
-		if jp = leerJPX(raw, espacioJPX(cso, esp), g, opacidadJPX(d, dic)); jp == nil {
+		if jp = leerJPX(raw, espacioJPX(cso, esp), g, opacidadJPX(d, dic), d.Nums(dic["Matte"])...); jp == nil {
 			return nil
 		}
 		w, h, bpc, esp, g = jp.w, jp.h, 8, jp.esp, jp.g
@@ -469,10 +469,12 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	comp := make([]float64, n)
 	// Atajo: 8 bits RGB o gris sin Decode raro y sin reducir de más: se acumulan bytes enteros.
 	rapido := bpc == 8 && !indexado && (n == 3 || n == 1) && esDecodeNormal(dmin, dmax)
-	if _, ok := esp.(esRGB); n == 3 && !ok {
+	// Con un perfil ICC también: se reduce tal cual y se convierten los píxeles que salen.
+	icc, _ := esp.(*esICC)
+	if _, ok := esp.(esRGB); n == 3 && !ok && icc == nil {
 		rapido = false
 	}
-	if _, ok := esp.(esGray); n == 1 && !ok {
+	if _, ok := esp.(esGray); n == 1 && !ok && icc == nil {
 		rapido = false
 	}
 	// Máscara por clave de color (8.9.6.4): no se pintan las muestras con todos los componentes, sin
@@ -483,6 +485,10 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			claves = append(claves, uint32(max(v, 0)))
 		}
 		rapido = false
+	}
+	var pesos *pesosMascara
+	if !esMascara && claves == nil && s != nil && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
+		pesos = leerPesos(d, dic)
 	}
 	var filaI, accI, accI2 []uint64
 	if rapido {
@@ -498,7 +504,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	hecha := false // ya reducida, por otro camino
-	if rapido && s != nil && len(s.Raw) > minReducirParalelo && flateSimple(d, s, w, n) {
+	if rapido && pesos == nil && s != nil && len(s.Raw) > minReducirParalelo && flateSimple(d, s, w, n) {
 		if reducirParalelo(s.Raw, img, w, h, n, conPredictor(d, s)) {
 			hecha = true
 		} else {
@@ -506,7 +512,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			clear(img.px)
 		}
 	}
-	unBit := bpc == 1 && n == 1 && bytesFila*h <= maxOctetosBits
+	unBit := bpc == 1 && n == 1 && pesos == nil && bytesFila*h <= maxOctetosBits
 	if unBit {
 		var val [2]muestraBit
 		for v := range val {
@@ -572,7 +578,14 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if py == 0 && py2 == 0 {
 			continue
 		}
+		var opacidad []byte
+		if pesos != nil {
+			opacidad = pesos.fila(y, w, h)
+		}
 		if rapido {
+			if opacidad != nil {
+				pesarFila(fila, opacidad, n)
+			}
 			clear(filaI)
 			cx.sumarFila(fila, 0, n, filaI)
 			for i, v := range filaI {
@@ -620,6 +633,10 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 					ca = 0
 				}
 			}
+			if opacidad != nil {
+				q := float32(opacidad[x]) / 255
+				cr, cg, cb = cr*q, cg*q, cb*q
+			}
 			v := [5]float64{float64(cr * ca), float64(cg * ca), float64(cb * ca), float64(ca), 1}
 			sumar := func(o int, f float64) {
 				for k, q := range v {
@@ -646,6 +663,12 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if oy++; filasOy > 0 {
 			volcar()
 		}
+	}
+	if pesos != nil {
+		pesos.dividir(img, w, h)
+	}
+	if icc != nil && rapido {
+		icc.convertir(img.px)
 	}
 	// Los datos truncados dejan partes transparentes.
 	img.opaca = !esMascara && claves == nil && (leidas == h || hecha && (!unBit || len(bitsJB) >= bytesFila*h))
@@ -764,7 +787,9 @@ func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
 	if esStencil {
 		canal = 3 // ya invertido: 1 donde se pinta
 	}
-	if img.exacta && !m.exacta {
+	reducida := img.cx.n() != len(img.cx.de) || img.cy.n() != len(img.cy.de)
+	if !m.exacta && (img.exacta || reducida && (m.w != img.w || m.h != img.h)) {
+		// Cada píxel lleva la opacidad media de su trozo de máscara, no la de un punto.
 		for y := 0; y < img.h; y++ {
 			v0, v1 := img.cy.fraccion(y, m.h)
 			for x := 0; x < img.w; x++ {

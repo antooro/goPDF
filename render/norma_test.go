@@ -44,6 +44,9 @@ func TestNorma(t *testing.T) {
 		{"/Matte", "/XObject << /I 7 0 R >>", blanco + "q 100 0 0 100 0 0 cm /I Do Q",
 			[]string{flujo("/ColorSpace /DeviceRGB /SMask 8 0 R"+cuadros, "\x80\x00\x00\xff\x00\x00"),
 				flujo("/ColorSpace /DeviceGray /Matte [0 0 0]"+cuadros, "\x80\xff")}, []punto{{25, 50, [3]byte{255, 127, 127}}, {75, 50, ro}}},
+		{"imagen reducida: lo transparente no tiñe", "/XObject << /I 7 0 R >>", blanco + "q 1 0 0 100 50 0 cm /I Do Q",
+			[]string{flujo("/ColorSpace /DeviceRGB /SMask 8 0 R"+cuadros, "\xff\x00\x00\x00\x00\x00"),
+				flujo("/ColorSpace /DeviceGray"+cuadros, "\xff\x00")}, []punto{{50, 50, [3]byte{255, 127, 127}}}},
 	} {
 		d := pdfAnotaciones(t, "5 0 R", append([]string{
 			"<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /AP << /N 6 0 R >> >>",
