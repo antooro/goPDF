@@ -264,6 +264,7 @@ type parser struct {
 	// sinStms: se está leyendo un object stream; un /Length que esté dentro de otro (o de él mismo) se da por
 	// desconocido, y el final se busca. Cargarlo podría acabar esperando a este.
 	sinStms bool
+	saltado int // octetos de stream que se han pasado de largo por su /Length, sin mirarlos
 }
 
 // palabra devuelve la palabra clave (o el número) que empieza en p.i sin consumirla.
@@ -278,6 +279,7 @@ func (p *parser) palabra() []byte {
 // objeto lee un objeto directo. Las referencias "n g R" se reconocen mirando hacia delante.
 func (p *parser) objeto(prof int) (any, error) {
 	if prof > 500 {
+		p.i++ // siempre se avanza: un diccionario sigue leyendo tras un error, y no acabaría
 		return nil, errSintaxis
 	}
 	p.i = SaltarBlancos(p.b, p.i)
@@ -420,6 +422,7 @@ func (p *parser) dic(prof int) (any, error) {
 			if e+9 <= len(p.b) && bytes.Equal(p.b[e:e+9], []byte("endstream")) {
 				fin = k + n
 				p.i = e + 9
+				p.saltado += n
 			}
 		}
 		if fin < 0 {

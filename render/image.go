@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
+	"maps"
 	"math"
 	"sync"
 
@@ -562,7 +563,8 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			clear(img.px)
 		}
 	}
-	unBit := bpc == 1 && n == 1 && pesos == nil && bytesFila*h <= maxOctetosBits
+	unBit := bpc == 1 && n == 1 && pesos == nil
+	leidasBits := 0
 	if unBit {
 		var val [2]muestraBit
 		for v := range val {
@@ -580,10 +582,15 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 				m.a = 0
 			}
 		}
-		if bitsJB == nil {
-			bitsJB = leerBits(br, bytesFila*h)
+		if bitsJB == nil && bytesFila*h > maxOctetosBits {
+			leidasBits = reducirBitsSeguido(img, br, bytesFila, w, h, val)
+		} else {
+			if bitsJB == nil {
+				bitsJB = leerBits(br, bytesFila*h)
+			}
+			reducirBits(img, bitsJB, bytesFila, w, h, val)
+			leidasBits = len(bitsJB) / bytesFila
 		}
-		reducirBits(img, bitsJB, bytesFila, w, h, val)
 		hecha = true
 	}
 	if rapido && !hecha && n < 4 && pesos == nil && bytesFila == n*w && len(enMemoria) >= h*bytesFila {
@@ -725,13 +732,13 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		icc.convertir(img.px)
 	}
 	// Los datos truncados dejan partes transparentes.
-	img.opaca = !esMascara && claves == nil && (leidas == h || hecha && (!unBit || len(bitsJB) >= bytesFila*h))
+	img.opaca = !esMascara && claves == nil && (leidas == h || hecha && (!unBit || leidasBits >= h))
 	// Máscara suave o máscara explícita.
 	if jp != nil && jp.alfa != nil {
 		aplicarMascaraImagen(img, jp.mascara(), false)
 	} else if !esMascara && s != nil {
 		if sm := d.Str(dic["SMask"]); sm != nil {
-			m := it.decodificar(sm, sm.Dict, it.rejillaMascara(g, sm), recursos)
+			m := it.decodificar(sm, sinMascaras(d, sm.Dict), it.rejillaMascara(g, sm), recursos)
 			if m != nil {
 				aplicarMascaraImagen(img, m, false)
 				if mate := d.Nums(sm.Dict["Matte"]); len(mate) == n {
@@ -740,13 +747,25 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 				}
 			}
 		} else if mk := d.Str(dic["Mask"]); mk != nil {
-			m := it.decodificar(mk, mk.Dict, it.rejillaMascara(g, mk), recursos)
+			m := it.decodificar(mk, sinMascaras(d, mk.Dict), it.rejillaMascara(g, mk), recursos)
 			if m != nil {
 				aplicarMascaraImagen(img, m, true)
 			}
 		}
 	}
 	return img
+}
+
+// sinMascaras devuelve dic sin las máscaras que tenga: la imagen que hace de máscara no puede tener otra, que podría
+// ser ella misma.
+func sinMascaras(d *pdf.Doc, dic pdf.Dict) pdf.Dict {
+	if d.Str(dic["SMask"]) == nil && d.Str(dic["Mask"]) == nil {
+		return dic
+	}
+	dic = maps.Clone(dic)
+	delete(dic, "SMask")
+	delete(dic, "Mask")
+	return dic
 }
 
 // volcarSumas pasa a colores una fila de sumas de bytes (n canales). filas es el peso de las filas sumadas.

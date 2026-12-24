@@ -300,6 +300,7 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, 
 }
 
 func leerAnchosCID(d *pdf.Doc, w pdf.Array, out map[int]float64) {
+	quedan := maxAnchosCID
 	for i := 0; i < len(w); {
 		c0, ok := pdf.Int(d.Resolver(w[i]))
 		if !ok || i+1 >= len(w) {
@@ -321,6 +322,9 @@ func leerAnchosCID(d *pdf.Doc, w pdf.Array, out map[int]float64) {
 		if c1-c0 > 65536 {
 			c1 = c0 + 65536
 		}
+		if quedan -= max(0, c1-c0); quedan < 0 {
+			return
+		}
 		for c := c0; c <= c1; c++ {
 			out[c] = v
 		}
@@ -328,8 +332,12 @@ func leerAnchosCID(d *pdf.Doc, w pdf.Array, out map[int]float64) {
 	}
 }
 
+// maxAnchosCID: caracteres que se rellenan por rangos como mucho, sumándolos todos. Hay 65536 CID.
+const maxAnchosCID = 1 << 21
+
 // leerVerticalesCID lee /W2: avance vertical y vector de posición por CID (c [w1 vx vy ...] o c1 c2 w1 vx vy).
 func leerVerticalesCID(d *pdf.Doc, w pdf.Array) map[int][3]float64 {
+	quedan := maxAnchosCID
 	out := map[int][3]float64{}
 	for i := 0; i+1 < len(w); {
 		c0, ok := pdf.Int(d.Resolver(w[i]))
@@ -349,7 +357,11 @@ func leerVerticalesCID(d *pdf.Doc, w pdf.Array) map[int][3]float64 {
 		}
 		c1, _ := pdf.Int(d.Resolver(w[i+1]))
 		v := d.Nums(w[i+2 : i+5])
-		for c := c0; c <= min(c1, c0+65535); c++ {
+		c1 = min(c1, c0+65535)
+		if quedan -= max(0, c1-c0); quedan < 0 {
+			break
+		}
+		for c := c0; c <= c1; c++ {
 			out[c] = [3]float64{v[0], v[1], v[2]}
 		}
 		i += 5
@@ -1194,9 +1206,10 @@ func transformarTrazado(t *Trazado, m Matriz) *Trazado {
 // glifoT3 ejecuta el procedimiento de un glifo Type 3.
 func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 	s := f.procs[code]
-	if s == nil || it.prof >= profMax {
+	if s == nil || !it.entrar(s) {
 		return
 	}
+	defer it.salir()
 	ts := &it.gs.Texto
 	m := f.matriz.Mul(Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}).Mul(it.txt.tm).Mul(it.gs.CTM)
 	gs := it.gs

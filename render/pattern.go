@@ -204,9 +204,10 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 	if ok {
 		return t
 	}
-	if it.prof >= profMax {
+	if !it.entrar(p.St) {
 		return nil
 	}
+	defer it.salir()
 	f := escalaTesela(D, sx, sy)
 	w := int(math.Ceil(sx * f))
 	h := int(math.Ceil(sy * f))
@@ -562,9 +563,10 @@ func (f *fuenteLienzo) Fila(y, x0, x1 int, out []float32) {
 
 // pintarPatronDirecto dibuja un patrón de celdas enormes celda a celda, dentro de la cobertura.
 func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color, alfa float32) {
-	if p.Tipo != 1 || it.prof >= profMax {
+	if p.Tipo != 1 || !it.entrar(p.St) {
 		return
 	}
+	defer it.salir()
 	d := it.doc
 	D := p.M.Mul(p.Base)
 	inv, ok := D.Inversa()

@@ -43,6 +43,7 @@ type Doc struct {
 	enCurso  sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
 	cif      *cifrado       // nil si no está cifrado
 	buscados atomic.Int32   // ver buscarObj
+	mirados  atomic.Int64   // octetos leídos por leerDirecto (ver topeMirados)
 	paginas  *arbol
 	Aparte   sync.Map // lo que quiera guardar por objeto quien dibuja
 	// Tras PrecargarObjStms: object streams por número de objeto.
@@ -397,18 +398,20 @@ func (d *Doc) reconstruir() error {
 		}
 		d.xref[num] = entrada{off: int64(j + 1), tipo: 1}
 	}
-	for i := 0; ; {
-		k := bytes.Index(b[i:], []byte("trailer"))
+	// Vale el último trailer con catálogo. Cada uno se lee como mucho hasta el siguiente: si no, miles de ellos sin
+	// cerrar se leerían enteros hasta el final del fichero.
+	for fin := len(b); tr == nil; {
+		k := bytes.LastIndex(b[:fin], []byte("trailer"))
 		if k < 0 {
 			break
 		}
-		p := &parser{b: b, i: i + k + 7}
+		p := &parser{b: b[:fin], i: k + 7}
 		if o, err := p.objeto(0); err == nil {
 			if t, ok := o.(Dict); ok && t["Root"] != nil {
 				tr = t
 			}
 		}
-		i += k + 7
+		fin = k
 	}
 	tr = d.recuperarComprimidos(tr)
 	if tr == nil {
@@ -427,6 +430,7 @@ func (d *Doc) reconstruir() error {
 		return errors.New("no se encuentra el catálogo")
 	}
 	d.Trailer = tr
+	d.mirados.Store(0) // lo gastado en rehacer la tabla no cuenta para la página
 	return nil
 }
 
@@ -572,9 +576,15 @@ func (d *Doc) leerDirecto(n int, sinStms bool) any {
 			return nil
 		}
 	}
+	// Un objeto sin cerrar se lee hasta el final del fichero; con miles de ellos no se acabaría nunca.
+	tope := d.mirados.Load() > 3*int64(len(b))+topeMirados
+	if tope {
+		b = b[:min(len(b), j+largoTrasTope)]
+	}
 	p := &parser{b: b, i: j + 3, doc: d, sinStms: sinStms}
 	o, err := p.objeto(0)
-	if err != nil {
+	d.mirados.Add(int64(p.i - j - p.saltado))
+	if err != nil || tope && p.i >= len(b) && len(b) < len(d.Datos) {
 		return nil
 	}
 	if s, ok := o.(*Stream); ok {
@@ -586,6 +596,13 @@ func (d *Doc) leerDirecto(n int, sinStms bool) any {
 	}
 	return o
 }
+
+// topeMirados: lo que se lee en busca de objetos, además de tres veces el fichero, antes de dar por perdidos los
+// que no acaban en largoTrasTope octetos. En un fichero sano cada octeto se mira una o dos veces.
+const (
+	topeMirados   = 4 << 20
+	largoTrasTope = 4096
+)
 
 func (d *Doc) leerObj(n int) any {
 	e := d.xref[n]

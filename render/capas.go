@@ -1,6 +1,9 @@
 package render
 
 import (
+	"sync"
+	"sync/atomic"
+
 	"gopdf/pdf"
 )
 
@@ -12,6 +15,8 @@ import (
 type estadoCapas struct {
 	baseApagada bool
 	distintos   map[pdf.Ref]bool
+	vistos      sync.Map     // pdf.Ref -> bool: visibilidad ya decidida
+	pasos       atomic.Int64 // nodos mirados en total
 }
 
 func leerEstadoCapas(d *pdf.Doc) *estadoCapas {
@@ -55,11 +60,31 @@ func (e *estadoCapas) grupoVisible(r pdf.Ref) bool {
 // visibleOC dice si se ve el contenido con /OC o (una referencia o un diccionario, OCG u OCMD). Lo que no
 // se entiende se ve.
 func (it *Interprete) visibleOC(o any) bool {
-	return it.visibleOCProf(o, 0)
+	r, esRef := o.(pdf.Ref)
+	e := it.c.capas(it.doc)
+	if esRef {
+		if v, ok := e.vistos.Load(r); ok {
+			return v.(bool)
+		}
+	}
+	quedan := maxPasosOC
+	if e.pasos.Load() > 64*maxPasosOC {
+		quedan = 32
+	}
+	v := it.visibleOCProf(o, 0, &quedan) || quedan <= 0
+	e.pasos.Add(int64(maxPasosOC - quedan))
+	if esRef {
+		e.vistos.Store(r, v)
+	}
+	return v
 }
 
-func (it *Interprete) visibleOCProf(o any, prof int) bool {
-	if prof > 32 {
+// maxPasosOC: cuántos nodos se miran para decidir una visibilidad. Una expresión que se contiene a sí misma varias
+// veces crece sin fin aunque la profundidad esté acotada; pasado el tope no se entiende, y se ve.
+const maxPasosOC = 1 << 16
+
+func (it *Interprete) visibleOCProf(o any, prof int, quedan *int) bool {
+	if *quedan--; prof > 32 || *quedan <= 0 {
 		return true
 	}
 	d := it.doc
@@ -76,7 +101,7 @@ func (it *Interprete) visibleOCProf(o any, prof int) bool {
 		return true
 	case "OCMD":
 		if ve := d.Arr(dic["VE"]); len(ve) > 0 {
-			return it.expresionOC(ve, prof+1)
+			return it.expresionOC(ve, prof+1, quedan)
 		}
 		var grupos []any
 		switch g := dic["OCGs"].(type) {
@@ -94,7 +119,7 @@ func (it *Interprete) visibleOCProf(o any, prof int) bool {
 		}
 		algunoOn, algunoOff := false, false
 		for _, g := range grupos {
-			if it.visibleOCProf(g, prof+1) {
+			if it.visibleOCProf(g, prof+1, quedan) {
 				algunoOn = true
 			} else {
 				algunoOff = true
@@ -115,16 +140,16 @@ func (it *Interprete) visibleOCProf(o any, prof int) bool {
 }
 
 // expresionOC evalúa una expresión de visibilidad (/VE): [/And ...], [/Or ...], [/Not x], con OCG como hojas.
-func (it *Interprete) expresionOC(ve pdf.Array, prof int) bool {
-	if prof > 32 || len(ve) == 0 {
+func (it *Interprete) expresionOC(ve pdf.Array, prof int, quedan *int) bool {
+	if *quedan--; prof > 32 || *quedan <= 0 || len(ve) == 0 {
 		return true
 	}
 	d := it.doc
 	val := func(o any) bool {
 		if a, ok := d.Resolver(o).(pdf.Array); ok {
-			return it.expresionOC(a, prof+1)
+			return it.expresionOC(a, prof+1, quedan)
 		}
-		return it.visibleOCProf(o, prof+1)
+		return it.visibleOCProf(o, prof+1, quedan)
 	}
 	args := ve[1:]
 	switch d.Nombre(ve[0]) {

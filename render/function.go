@@ -14,11 +14,23 @@ type Funcion interface {
 
 // LeerFuncion construye la función de un objeto PDF (diccionario, stream o array de funciones).
 func LeerFuncion(d *pdf.Doc, o any) Funcion {
+	quedan := maxFunciones
+	return leerFuncion(d, o, 0, &quedan)
+}
+
+// maxFunciones: funciones que puede juntar una, sumando todos los niveles. Una cosida o una lista puede contenerse a sí
+// misma, o repetir la misma muchas veces en cada nivel.
+const maxFunciones = 1 << 14
+
+func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
+	if *quedan--; prof > 16 || *quedan < 0 {
+		return nil
+	}
 	o = d.Resolver(o)
 	if arr, ok := o.(pdf.Array); ok {
 		fs := make([]Funcion, 0, len(arr))
 		for _, x := range arr {
-			f := LeerFuncion(d, x)
+			f := leerFuncion(d, x, prof+1, quedan)
 			if f == nil {
 				return nil
 			}
@@ -60,7 +72,7 @@ func LeerFuncion(d *pdf.Doc, o any) Funcion {
 	case 3:
 		fs := []Funcion{}
 		for _, x := range d.Arr(dic["Functions"]) {
-			f := LeerFuncion(d, x)
+			f := leerFuncion(d, x, prof+1, quedan)
 			if f == nil {
 				return nil
 			}

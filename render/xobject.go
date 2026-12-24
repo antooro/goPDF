@@ -38,6 +38,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		h.borde = it.borde
 	}
 	h.enGlifo = it.enGlifo
+	h.activos, h.trabajo = it.activos, it.trabajo
 	return h
 }
 
@@ -54,11 +55,48 @@ func (h *Interprete) recortarCaja(caja []float64) {
 	h.tr.Reset()
 }
 
+// activo: un contenido (formulario, patrón, glifo o máscara) que se está ejecutando, y el que lo ha llamado.
+type activo struct {
+	s     *pdf.Stream
+	padre *activo
+}
+
+// entrar anota que se va a ejecutar s. Devuelve false, y no hay que ejecutarlo, si ya se está ejecutando (se contiene
+// a sí mismo, y no acabaría) o si hay demasiados anidados. Después hay que llamar a salir.
+func (it *Interprete) entrar(s *pdf.Stream) bool {
+	if it.prof >= profMax {
+		return false
+	}
+	for a := it.activos; a != nil; a = a.padre {
+		if a.s == s {
+			return false
+		}
+	}
+	if it.prof > 0 && !it.gastar(int64(len(s.Raw))+64) {
+		return false
+	}
+	it.activos = &activo{s, it.activos}
+	return true
+}
+
+// maxTrabajo: octetos de contenidos anidados (más los píxeles de sus grupos) que se ejecutan en una página como mucho.
+// Las normales no llegan a uno de cada cien; si cada nivel llama ocho veces al siguiente no se acabaría nunca, aunque
+// ninguno se contenga a sí mismo.
+const maxTrabajo = 1 << 26
+
+// gastar apunta n de trabajo en contenidos anidados. Devuelve false si ya se ha gastado todo.
+func (it *Interprete) gastar(n int64) bool {
+	return it.trabajo == nil || it.trabajo.Add(n) <= maxTrabajo
+}
+
+func (it *Interprete) salir() { it.activos = it.activos.padre }
+
 // formulario dibuja un Form XObject. extra, si no es nil, se ejecuta antes del contenido (para las máscaras).
 func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
-	if it.prof >= profMax {
+	if !it.entrar(s) {
 		return
 	}
+	defer it.salir()
 	d := it.doc
 	m := Identidad
 	if v := d.Nums(s.Dict["Matrix"]); len(v) == 6 {
@@ -116,6 +154,9 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	}
 	// Grupo de transparencia: se dibuja aparte y se compone con el alfa, el modo y la máscara actuales.
 	if it.gs.AlfaR <= 0 {
+		return
+	}
+	if it.prof > 0 && !it.gastar(int64(min(lim.W()*lim.H(), 1<<20)/16)) {
 		return
 	}
 	if !aislado && extra == nil && !it.dest.ko && it.gs.Modo == FNormal && (excluye || usaFusion(d, recursos, map[*pdf.Stream]bool{})) {

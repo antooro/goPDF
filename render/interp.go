@@ -107,7 +107,9 @@ type Interprete struct {
 	tr      Trazado
 	recPend int // 0 nada, 1 no nulo, 2 par-impar
 	prof    int
-	enGlifo bool // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
+	activos *activo       // ver entrar
+	trabajo *atomic.Int64 // ver gastar
+	enGlifo bool          // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
 	c       *Caches
 	txt     textoActivo
 	// Para grupos de transparencia: el lienzo donde está todo el dispositivo.
@@ -167,7 +169,7 @@ func (it *Interprete) base() Matriz {
 const profMax = 64
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, directas: map[*pdf.Stream]float64{}}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	// Como un q antes del contenido: una Q de más vuelve al estado inicial (y las siguientes no hacen nada).
 	it.pila = append(it.pila, it.gs)

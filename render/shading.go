@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -255,9 +256,15 @@ func (c *Caches) degradado(f Funcion, esp EspacioColor, t0, t1 float64) *tablaDe
 	var in [1]float64
 	n, pasos := esp.N(), len(t)/3
 	out := make([]float64, max(8, n, f.NumSalidas()))
+	previos := evalSeguidos(f, t0, t1, pasos)
 	for k := range pasos {
 		in[0] = t0 + (t1-t0)*float64(k)/float64(pasos-1)
-		f.Eval(in[:], out[:max(n, f.NumSalidas())])
+		if previos != nil {
+			clear(out)
+			copy(out, previos[k*f.NumSalidas():][:f.NumSalidas()])
+		} else {
+			f.Eval(in[:], out[:max(n, f.NumSalidas())])
+		}
 		t[3*k], t[3*k+1], t[3*k+2] = esp.RGB(out[:n])
 	}
 	if guardar {
@@ -269,6 +276,52 @@ func (c *Caches) degradado(f Funcion, esp EspacioColor, t0, t1 float64) *tablaDe
 		c.mu.Unlock()
 	}
 	return t
+}
+
+// evalSeguidos evalúa f en pasos puntos de t0 a t1, por lotes y entre varios hilos, si es un programa PostScript de una
+// entrada (los hay de varios megas); si no, nil.
+func evalSeguidos(f Funcion, t0, t1 float64, pasos int) []float64 {
+	ps, ok := f.(*funcionPS)
+	if !ok || ps.nIn != 1 || ps.nOut == 0 {
+		return nil
+	}
+	res := make([]float64, pasos*ps.nOut)
+	eval := func(a, b int) {
+		in := make([]float64, b-a)
+		for i := range in {
+			in[i] = t0 + (t1-t0)*float64(a+i)/float64(pasos-1)
+		}
+		outs := make([][]float64, ps.nOut)
+		for k := range outs {
+			outs[k] = make([]float64, b-a)
+		}
+		ps.EvalLote([][]float64{in}, outs, b-a)
+		for k, o := range outs {
+			for i, v := range o {
+				res[(a+i)*ps.nOut+k] = v
+			}
+		}
+	}
+	const lote = 32
+	ini := time.Now()
+	eval(0, min(lote, pasos))
+	hilos := 1
+	if time.Since(ini) > 100*time.Microsecond {
+		hilos = runtime.GOMAXPROCS(0)
+	}
+	var sig atomic.Int64
+	var wg sync.WaitGroup
+	seguir := func() {
+		for k := int(sig.Add(lote)); k < pasos; k = int(sig.Add(lote)) {
+			eval(k, min(k+lote, pasos))
+		}
+	}
+	for range hilos - 1 {
+		wg.Go(seguir)
+	}
+	seguir()
+	wg.Wait()
+	return res
 }
 
 func (g *fuenteGradiente) Fila(y, x0, x1 int, out []float32) {
