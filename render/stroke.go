@@ -243,12 +243,9 @@ func aplicarGuiones(ps []Polilinea, g []float64, fase, total, esc float64, remat
 			f += total
 		}
 		k := 0
-		for f >= g[k] {
+		for f > g[k] || f == g[k] && f > 0 { // un guion de longitud cero al empezar se queda
 			f -= g[k]
 			k = (k + 1) % n
-			if g[k] == 0 && f == 0 {
-				break
-			}
 		}
 		restante := g[k] - f
 		on := k%2 == 0

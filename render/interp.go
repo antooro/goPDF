@@ -89,6 +89,8 @@ type Interprete struct {
 	// página la pinta y la convierte a RGB en una sola pasada, ver Lienzo.vaciarYConvertir).
 	colaParaQuienLlama bool
 
+	porDefecto [5]EspacioColor // ver dispositivo
+
 	hueco *Cobertura // lo que el relleno en curso no debe pintar, porque lo tapará su trazo (ver rellenarYTrazar)
 
 	lienzoVacio bool    // el destino no tiene nada pintado todavía (ver formulario)
@@ -440,6 +442,17 @@ func (it *Interprete) nums(ops []operando, k int) bool {
 // espiaOperador, si no es nil, ve cada operador con sus operandos antes de ejecutarlo (para las pruebas).
 var espiaOperador func(op []byte, ops []operando)
 
+// dispositivo es el espacio de los operadores g, rg y k (n componentes): el del dispositivo, salvo que los recursos
+// digan otro con /DefaultGray, /DefaultRGB o /DefaultCMYK (8.6.5.6).
+func (it *Interprete) dispositivo(n int) EspacioColor {
+	if e := it.porDefecto[n]; e != nil {
+		return e
+	}
+	e := it.c.espacio(it.doc, [...]pdf.Name{1: "DeviceGray", 3: "DeviceRGB", 4: "DeviceCMYK"}[n], it.recursos)
+	it.porDefecto[n] = e
+	return e
+}
+
 // operadorColor ejecuta un operador de color.
 func (it *Interprete) operadorColor(op string, ops []operando) {
 	gs := &it.gs
@@ -456,27 +469,27 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 	switch op {
 	case "g":
 		if v := a(1); v != nil {
-			gs.Relleno.fijar(esGray{}, v)
+			gs.Relleno.fijar(it.dispositivo(1), v)
 		}
 	case "G":
 		if v := a(1); v != nil {
-			gs.Trazo.fijar(esGray{}, v)
+			gs.Trazo.fijar(it.dispositivo(1), v)
 		}
 	case "rg":
 		if v := a(3); v != nil {
-			gs.Relleno.fijar(esRGB{}, v)
+			gs.Relleno.fijar(it.dispositivo(3), v)
 		}
 	case "RG":
 		if v := a(3); v != nil {
-			gs.Trazo.fijar(esRGB{}, v)
+			gs.Trazo.fijar(it.dispositivo(3), v)
 		}
 	case "k":
 		if v := a(4); v != nil {
-			gs.Relleno.fijar(esCMYK{}, v)
+			gs.Relleno.fijar(it.dispositivo(4), v)
 		}
 	case "K":
 		if v := a(4); v != nil {
-			gs.Trazo.fijar(esCMYK{}, v)
+			gs.Trazo.fijar(it.dispositivo(4), v)
 		}
 	case "cs", "CS":
 		if len(ops) >= 1 {
@@ -754,7 +767,7 @@ func (it *Interprete) lineasRelleno() *Lineas {
 // 11.7.4.4: como en un grupo de exclusión): bajo el trazo se ve el fondo y no el relleno, así que este se pinta sin lo
 // que el trazo va a cubrir.
 func (it *Interprete) rellenarYTrazar(parImpar bool) {
-	if gs := &it.gs; !it.soloEstado && (gs.AlfaT < 1 || gs.Modo != FNormal || gs.Mascara != nil) {
+	if !it.soloEstado && it.trazoTransparente() {
 		it.hueco = it.coberturaTrazo()
 	}
 	it.rellenar(parImpar)
@@ -763,6 +776,12 @@ func (it *Interprete) rellenarYTrazar(parImpar bool) {
 		it.hueco = nil
 	}
 	it.trazar()
+}
+
+// trazoTransparente dice si por debajo de un trazo se ve algo.
+func (it *Interprete) trazoTransparente() bool {
+	gs := &it.gs
+	return gs.AlfaT < 1 || gs.Modo != FNormal || gs.Mascara != nil
 }
 
 // coberturaTrazo es lo que cubriría el trazo del trazado actual, sin recortar; nil si nada.
@@ -1243,8 +1262,8 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 			}
 			return
 		}
-	} else if _, ok := col.Esp.(esPatron); ok {
-		return // patrón sin definir: no se pinta
+	} else if sinColor(col.Esp) {
+		return
 	} else {
 		f = Solida{col.r, col.g, col.b}
 	}
@@ -1496,7 +1515,7 @@ func (it *Interprete) pinturaEncolable(col *Color, caja IRect) (Solida, bool) {
 	if gs.Modo != FNormal || gs.Mascara != nil || !gs.Rec.libre(caja) || col.Patron != nil {
 		return Solida{}, false
 	}
-	if _, ok := col.Esp.(esPatron); ok {
+	if sinColor(col.Esp) {
 		return Solida{}, false
 	}
 	return Solida{col.r, col.g, col.b}, true

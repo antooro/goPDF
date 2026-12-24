@@ -210,6 +210,17 @@ type esSeparacion struct {
 	ninguno bool
 }
 
+// sinColor dice si pintar con el espacio e no deja nada: una separación /None (8.6.6.4), o /Pattern sin patrón.
+func sinColor(e EspacioColor) bool {
+	switch e := e.(type) {
+	case esPatron:
+		return true
+	case *esSeparacion:
+		return e.ninguno
+	}
+	return false
+}
+
 func (e *esSeparacion) N() int { return e.n }
 func (e *esSeparacion) RGB(c []float64) (float32, float32, float32) {
 	if e.ninguno {
@@ -354,7 +365,12 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 			if n == 0 {
 				n = 1
 			}
-			return &esSeparacion{n: n, alt: leerEspacio(d, v[2], recursos, prof+1), f: LeerFuncion(d, v[3])}
+			e := &esSeparacion{n: n, alt: leerEspacio(d, v[2], recursos, prof+1), f: LeerFuncion(d, v[3]), ninguno: true}
+			for _, t := range d.Arr(v[1]) {
+				e.ninguno = e.ninguno && d.Nombre(t) == "None"
+			}
+			e.ninguno = e.ninguno && len(d.Arr(v[1])) > 0
+			return e
 		case "Pattern":
 			if len(v) > 1 {
 				return esPatron{base: leerEspacio(d, v[1], recursos, prof+1)}

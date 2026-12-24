@@ -26,6 +26,7 @@ type imagenDec struct {
 	// Reducción exacta (ver cortes.go): un elemento por píxel, desde (x0, y0), del revés si invX/invY.
 	exacta     bool
 	invX, invY bool
+	suave      bool // pide /Interpolate
 	opaca      bool // toda: el alfa de cada elemento es 1
 	cx, cy     *cortesEje
 }
@@ -118,8 +119,19 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm Matriz, lim, pix IRect) 
 	if cov == nil {
 		return
 	}
-	f := &fuenteImagen{img: img, inv: inv, x0: pix.X0, y0: pix.Y0}
+	f := &fuenteImagen{img: img, inv: inv, x0: pix.X0, y0: pix.Y0, kx: 1, ky: 1}
+	if !img.exacta && !img.suave {
+		if k := math.Hypot(ctm[0], ctm[1]) / float64(img.w); k >= ampliaNitida {
+			f.kx = k
+		}
+		if k := math.Hypot(ctm[2], ctm[3]) / float64(img.h); k >= ampliaNitida {
+			f.ky = k
+		}
+	}
 	if img.mascara {
+		if it.gs.Relleno.Patron == nil && sinColor(it.gs.Relleno.Esp) {
+			return
+		}
 		f.col = [3]float32{it.gs.Relleno.r, it.gs.Relleno.g, it.gs.Relleno.b}
 		if it.gs.Relleno.Patron != nil {
 			// Máscara pintada con un patrón: se usa la máscara como cobertura.
@@ -138,13 +150,23 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm Matriz, lim, pix IRect) 
 	it.dest.Componer(cov, cov.R, Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
 }
 
+// ampliaNitida: una imagen que no pide /Interpolate se suaviza si se amplía menos que esto; si no, cada muestra es un
+// rectángulo (8.9.5.3). Los demás motores cambian entre 2 y 4.
+const ampliaNitida = 3
+
 type fuenteImagen struct {
 	img *imagenDec
 	inv Matriz
 	col [3]float32
 	// Esquina de los píxeles de una imagen exacta.
 	x0, y0 int
+	// Píxeles por muestra en cada eje si se ven nítidas; 1, si se interpola.
+	kx, ky float64
 }
+
+// nitido pasa el peso t de la muestra siguiente, el de interpolar, a la parte del píxel que cae en ella cuando cada
+// muestra ocupa k píxeles.
+func nitido(t, k float64) float64 { return recortar((t-0.5)*k+0.5, 0, 1) }
 
 // filaExacta: cada píxel es un elemento de la imagen.
 func (f *fuenteImagen) filaExacta(y, x0, x1 int, out []float32) {
@@ -178,7 +200,7 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 	var fila0, fila1 []float32
 	var wy0, wy1 float32
 	xa, xb := x1, x1
-	if im.opaca {
+	if im.opaca && f.kx == 1 && f.ky == 1 {
 		// Con los cuatro vecinos dentro, de una vez. En una imagen opaca los pesos suman uno.
 		u, v := f.inv.Aplicar(float64(x0)+0.5, py)
 		u0, v0 := u*W-0.5, (1-v)*H-0.5
@@ -207,13 +229,13 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 			primera = false
 			fy := (1-v)*H - 0.5
 			iy := int(math.Floor(fy))
-			wy1 = float32(fy - float64(iy))
+			wy1 = float32(nitido(fy-float64(iy), f.ky))
 			wy0 = 1 - wy1
 			y0, y1 := min(max(iy, 0), im.h-1), min(max(iy+1, 0), im.h-1)
 			fila0, fila1 = im.px[4*y0*im.w:4*(y0+1)*im.w], im.px[4*y1*im.w:4*(y1+1)*im.w]
 		}
 		ix := int(math.Floor(fx))
-		wx1 := float32(fx - float64(ix))
+		wx1 := float32(nitido(fx-float64(ix), f.kx))
 		wx0 := 1 - wx1
 		i0, i1 := 4*min(max(ix, 0), im.w-1), 4*min(max(ix+1, 0), im.w-1)
 		o := out[4*(x-x0) : 4*(x-x0)+4 : 4*(x-x0)+4]
@@ -323,13 +345,21 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		px, nc, w, h = pixelesJPEG(im)
 		bpc = 8
 		r = bytes.NewReader(px)
+		// El espacio que dice el diccionario vale si cuadra con los componentes que trae.
+		propio := cso != nil && esp.N() == nc
 		if nc == 3 {
-			esp = esRGB{}
+			if !propio {
+				esp = esRGB{}
+			}
 			jpegRGB = true
 		} else if nc == 1 {
-			esp = esGray{}
+			if !propio {
+				esp = esGray{}
+			}
 		} else {
-			esp = esCMYK{}
+			if !propio {
+				esp = esCMYK{}
+			}
 			// Los JPEG CMYK de Adobe van invertidos.
 			if bytes.Contains(raw[:min(len(raw), 4096)], []byte("Adobe")) {
 				for i := range px {
@@ -352,7 +382,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			return nil
 		}
 		bpc = 1
-		if !esMascara {
+		if !esMascara && (cso == nil || esp.N() != 1) {
 			esp = esGray{}
 		}
 	} else if filtro == "JPXDecode" && !esMascara {
@@ -416,6 +446,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	img := &imagenDec{mascara: esMascara}
+	img.suave, _ = get("Interpolate", "I").(bool)
 	if g.nx > 0 && (float64(w)*math.Abs(g.bx) < 1.01 || float64(h)*math.Abs(g.by) < 1.01) {
 		// Los datos (un JPEG, una máscara) tienen menos resolución de la que se esperaba: sin reducir.
 		g = rejilla{rx: 1, ry: 1}
@@ -626,6 +657,10 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			m := it.decodificar(sm, sm.Dict, it.rejillaMascara(g, sm), recursos)
 			if m != nil {
 				aplicarMascaraImagen(img, m, false)
+				if mate := d.Nums(sm.Dict["Matte"]); len(mate) == n {
+					r, g, b := esp.RGB(mate)
+					img.quitarMate([3]float32{r, g, b})
+				}
 			}
 		} else if mk := d.Str(dic["Mask"]); mk != nil {
 			m := it.decodificar(mk, mk.Dict, it.rejillaMascara(g, mk), recursos)
@@ -678,6 +713,17 @@ func (m *imagenDec) ampliar(w, h int) {
 		}
 	}
 	m.w, m.h, m.px = w, h, px
+}
+
+// quitarMate deshace la mezcla previa de los colores con el mate m (11.6.5.3): c = m + (c' - m) / alfa.
+func (m *imagenDec) quitarMate(mate [3]float32) {
+	for i := 0; i+3 < len(m.px); i += 4 {
+		if a := m.px[i+3]; a > 0 && a < 1 {
+			for k, q := range mate {
+				m.px[i+k] = min(max(q+(m.px[i+k]-q)/a, 0), 1)
+			}
+		}
+	}
 }
 
 func esDecodeNormal(dmin, dmax []float64) bool {

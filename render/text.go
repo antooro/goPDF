@@ -1082,29 +1082,34 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	}
 	relleno := (modo == 0 || modo == 2 || modo == 4 || modo == 6) && !it.soloEstado
 	trazo := (modo == 1 || modo == 2 || modo == 5 || modo == 6) && !it.soloEstado
+	// El trazo, primero: con transparencia, el relleno no se ve debajo (ver rellenarYTrazar).
+	var covT *Cobertura
+	if trazo {
+		// El ancho de línea está en espacio de usuario: se traza el glifo pasado a usuario.
+		if inv, ok := it.gs.CTM.Inversa(); ok {
+			l := NuevasLineas()
+			Trazar(transformarTrazado(tr, m.Mul(inv)), it.gs.CTM, it.gs.Estilo, l)
+			covT = Rasterizar(l, lim, false)
+		}
+	}
 	if relleno {
 		l := NuevasLineas()
 		LineasRelleno(tr.AplanarAparte(m, tolGlifo(m)), l)
-		// Como los rellenos: con pintura lisa el glifo va a la cola y no obliga a pintar lo encolado.
-		if col, ok := it.pinturaEncolable(&it.gs.Relleno, cajaLineas(l)); ok && it.dest.encolarLineas(l, lim, modoNoNulo, col, it.gs.AlfaR) {
+		if covT != nil && it.trazoTransparente() {
+			if cov := Rasterizar(l, lim, false); cov != nil {
+				quitar(cov, covT)
+				it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
+			}
+			// Como los rellenos: con pintura lisa el glifo va a la cola y no obliga a pintar lo encolado.
+		} else if col, ok := it.pinturaEncolable(&it.gs.Relleno, cajaLineas(l)); ok && it.dest.encolarLineas(l, lim, modoNoNulo, col, it.gs.AlfaR) {
 			// encolado
 		} else if cov := Rasterizar(l, lim, false); cov != nil {
 			cov = it.conRecorte(cov)
 			it.pintar(cov, &it.gs.Relleno, it.gs.AlfaR)
 		}
 	}
-	if trazo {
-		// El ancho de línea está en espacio de usuario: se traza el glifo pasado a usuario.
-		inv, ok := it.gs.CTM.Inversa()
-		if ok {
-			tu := transformarTrazado(tr, m.Mul(inv))
-			l := NuevasLineas()
-			Trazar(tu, it.gs.CTM, it.gs.Estilo, l)
-			if cov := Rasterizar(l, lim, false); cov != nil {
-				cov = it.conRecorte(cov)
-				it.pintar(cov, &it.gs.Trazo, it.gs.AlfaT)
-			}
-		}
+	if covT != nil {
+		it.pintar(it.conRecorte(covT), &it.gs.Trazo, it.gs.AlfaT)
 	}
 	if modo >= 4 {
 		if ta.recorte == nil {

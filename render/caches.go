@@ -174,17 +174,32 @@ func (c *Caches) funcion(d *pdf.Doc, o any) Funcion {
 	return f
 }
 
+// sustituto da el espacio que los recursos ponen en lugar del de dispositivo e, o el mismo si no ponen ninguno que valga.
+func (c *Caches) sustituto(d *pdf.Doc, nombre pdf.Name, e EspacioColor, recursos pdf.Dict) EspacioColor {
+	if recursos == nil {
+		return e
+	}
+	o, ok := d.Dic(recursos["ColorSpace"])[nombre]
+	if !ok {
+		return e
+	}
+	if s := c.espacio(d, o, nil); s.N() == e.N() {
+		return s
+	}
+	return e
+}
+
 func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 	// Los nombres dependen de los recursos: solo se cachean los de dispositivo y las referencias.
 	switch v := o.(type) {
 	case pdf.Name:
 		switch v {
 		case "DeviceGray", "G":
-			return esGray{}
+			return c.sustituto(d, "DefaultGray", esGray{}, recursos)
 		case "DeviceRGB", "RGB":
-			return esRGB{}
+			return c.sustituto(d, "DefaultRGB", esRGB{}, recursos)
 		case "DeviceCMYK", "CMYK":
-			return esCMYK{}
+			return c.sustituto(d, "DefaultCMYK", esCMYK{}, recursos)
 		case "Pattern":
 			return esPatron{}
 		}

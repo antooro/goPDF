@@ -40,8 +40,7 @@ func (it *Interprete) diminutoPintable(col *Color) bool {
 	if it.dest.ko || gs.Modo != FNormal || gs.Mascara != nil || col.Patron != nil || !gs.Rec.esRect() && gs.Rec.marco == nil {
 		return false
 	}
-	_, esPat := col.Esp.(esPatron)
-	return !esPat
+	return !sinColor(col.Esp)
 }
 
 // pintarDiminuto pinta el polígono p (en píxeles del dispositivo) con el color col y opacidad alfa, si

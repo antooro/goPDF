@@ -544,7 +544,7 @@ func (it *Interprete) rellenoAplazable() bool {
 	if rc == nil || rc.tr == nil && rc.marco == nil || it.dest.ko || gs.AlfaR < 1 || gs.Modo != FNormal || gs.Mascara != nil || gs.Relleno.Patron != nil {
 		return false
 	}
-	if _, ok := gs.Relleno.Esp.(esPatron); ok {
+	if sinColor(gs.Relleno.Esp) {
 		return false
 	}
 	var p []float64
