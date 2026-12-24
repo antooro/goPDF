@@ -38,6 +38,10 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 		return
 	}
 	lim := it.limite()
+	exacta := ctm // la de una imagen grande que se reduce: el contenido no se mueve, solo se completan los bordes
+	if !it.enGlifo {
+		ctm = ajustarPixeles(ctm)
+	}
 	caja := Rect{0, 0, 1, 1}.Transformar(ctm)
 	lim = lim.Interseca(caja.Pixeles())
 	if lim.Vacio() {
@@ -49,28 +53,13 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 	if w <= 0 || h <= 0 {
 		return
 	}
-	// Reducción: la imagen no necesita más resolución que la que ocupa en el dispositivo.
-	fw := math.Hypot(ctm[0], ctm[1])
-	fh := math.Hypot(ctm[2], ctm[3])
-	rx, ry := 1, 1
-	if fw >= 0.5 && float64(w) > 2*fw {
-		rx = int(float64(w) / fw)
-	}
-	if fh >= 0.5 && float64(h) > 2*fh {
-		ry = int(float64(h) / fh)
-	}
-	if fw < 0.5 {
-		rx = w
-	}
-	if fh < 0.5 {
-		ry = h
-	}
-	g := rejilla{rx: rx, ry: ry}
+	fw, fh := math.Hypot(ctm[0], ctm[1]), math.Hypot(ctm[2], ctm[3])
+	g := rejillaBloques(w, h, fw, fh)
 	mk := d.Str(s.Dict["SMask"])
 	if mk == nil {
 		mk = d.Str(s.Dict["Mask"])
 	}
-	if mk != nil && rx == 1 && ry == 1 {
+	if mk != nil && g.rx == 1 && g.ry == 1 {
 		mw, _ := pdf.Int(d.Resolver(mk.Dict["Width"]))
 		mh, _ := pdf.Int(d.Resolver(mk.Dict["Height"]))
 		if mw > w || mh > h {
@@ -79,8 +68,8 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 		}
 	}
 	pix := caja.Pixeles()
-	if inv, ok := ctm.Inversa(); ok {
-		if ge, ok := rejillaExacta(w, h, ctm, inv, pix); ok {
+	if inv, ok := exacta.Inversa(); ok {
+		if ge, ok := rejillaExacta(w, h, exacta, inv, pix, ladoExacta); ok {
 			g = ge
 		}
 	}
@@ -89,6 +78,47 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 		return
 	}
 	it.dibujarImagen(img, ctm, lim, pix)
+}
+
+// ajustarPixeles estira hacia fuera, hasta píxeles enteros, el rectángulo en que cae una imagen que no está torcida. Es
+// lo que hacen todos los lectores: los bordes salen limpios y las imágenes partidas en trozos no dejan rendijas.
+func ajustarPixeles(m Matriz) Matriz {
+	const e = 0.001 // lo que se perdona por el redondeo
+	eje := func(o, l float64) (float64, float64) {
+		a, b := math.Floor(min(o, o+l)+e), math.Ceil(max(o, o+l)-e)
+		if b <= a {
+			b = a + 1
+		}
+		if l < 0 {
+			return b, a - b
+		}
+		return a, b - a
+	}
+	switch {
+	case math.Abs(m[1]) < e && math.Abs(m[2]) < e:
+		m[4], m[0] = eje(m[4], m[0])
+		m[5], m[3] = eje(m[5], m[3])
+		m[1], m[2] = 0, 0
+	case math.Abs(m[0]) < e && math.Abs(m[3]) < e:
+		m[4], m[2] = eje(m[4], m[2])
+		m[5], m[1] = eje(m[5], m[1])
+		m[0], m[3] = 0, 0
+	}
+	return m
+}
+
+// rejillaBloques: una imagen de w x h muestras no necesita más resolución que los fw x fh píxeles que ocupa.
+func rejillaBloques(w, h int, fw, fh float64) rejilla {
+	eje := func(n int, f float64) int {
+		switch {
+		case f < 0.5:
+			return n
+		case float64(n) > 2*f:
+			return int(float64(n) / f)
+		}
+		return 1
+	}
+	return rejilla{rx: eje(w, fw), ry: eje(h, fh)}
 }
 
 // potenciaDeDos: la primera que no es menor que v.
@@ -288,6 +318,15 @@ func (it *Interprete) decodificarImagen(s *pdf.Stream, g rejilla) *imagenDec {
 	it.c.imagenes[k] = img
 	it.c.mu.Unlock()
 	return img
+}
+
+func (it *Interprete) entero(dic pdf.Dict, largo, corto pdf.Name) int {
+	v, ok := dic[largo]
+	if !ok {
+		v = dic[corto]
+	}
+	n, _ := pdf.Int(it.doc.Resolver(v))
+	return n
 }
 
 // minReducirParalelo: octetos comprimidos a partir de los que una imagen se infla y reduce a la vez.
@@ -1010,13 +1049,22 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 	}
 	st := &pdf.Stream{Dict: dic, Raw: datos}
 	ctm := it.gs.CTM
-	lim := it.limite().Interseca(Rect{0, 0, 1, 1}.Transformar(ctm).Pixeles())
-	if !lim.Vacio() {
-		img := it.decodificar(st, dic, rejilla{rx: 1, ry: 1}, it.recursos)
-		if img != nil {
-			if it.oculto == 0 {
-				it.dibujarImagen(img, ctm, lim, IRect{})
+	if !it.enGlifo {
+		ctm = ajustarPixeles(ctm)
+	}
+	pix := Rect{0, 0, 1, 1}.Transformar(ctm).Pixeles()
+	if lim := it.limite().Interseca(pix); !lim.Vacio() && it.oculto == 0 {
+		// Una imagen en línea no se guarda para otra vez: puede reducirse justo para su sitio aunque sea pequeña, que
+		// es lo que necesitan las letras de mapa de bits para leerse.
+		w, h := it.entero(dic, "Width", "W"), it.entero(dic, "Height", "H")
+		g := rejillaBloques(w, h, math.Hypot(ctm[0], ctm[1]), math.Hypot(ctm[2], ctm[3]))
+		if inv, ok := ctm.Inversa(); ok {
+			if ge, ok := rejillaExacta(w, h, ctm, inv, pix, 0); ok {
+				g = ge
 			}
+		}
+		if img := it.decodificar(st, dic, g, it.recursos); img != nil {
+			it.dibujarImagen(img, ctm, lim, pix)
 		}
 	}
 	return fin + 2

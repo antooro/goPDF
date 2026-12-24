@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +40,10 @@ func TestNorma(t *testing.T) {
 			[]string{flujo("/ColorSpace /DeviceGray"+cuadros, "\x00\xff")}, []punto{{10, 50, ne}, {48, 50, ne}, {51, 50, bl}, {90, 50, bl}}},
 		{"imagen ampliada con /Interpolate", "/XObject << /I 7 0 R >>", blanco + "q 100 0 0 100 0 0 cm /I Do Q",
 			[]string{flujo("/ColorSpace /DeviceGray /Interpolate true"+cuadros, "\x00\xff")}, []punto{{10, 50, ne}, {50, 50, [3]byte{130, 130, 130}}, {90, 50, bl}}},
+		{"imagen en línea reducida: se promedia", "", blanco + "q 4 0 0 100 50 0 cm BI /W 16 /H 1 /BPC 8 /CS /G ID " +
+			strings.Repeat("\x00\xff", 8) + " EI Q", nil, []punto{{51, 50, [3]byte{128, 128, 128}}, {53, 50, [3]byte{128, 128, 128}}}},
+		{"los bordes de una imagen van a píxeles enteros", "/XObject << /I 7 0 R >>", blanco + "q 50.5 0 0 50.5 20.3 20.3 cm /I Do Q",
+			[]string{flujo("/ColorSpace /DeviceGray"+cuadros, "\x00\x00")}, []punto{{20, 50, ne}, {70, 50, ne}, {19, 50, bl}, {71, 50, bl}}},
 		{"imagen en línea con «EI» entre sus datos", "", blanco + "q 100 0 0 100 0 0 cm BI /W 8 /H 1 /BPC 8 /CS /G ID \x00 EI Q \xff EI Q 1 0 0 rg 0 0 100 20 re f",
 			nil, []punto{{5, 50, ne}, {95, 50, bl}, {50, 90, ro}}},
 		{"/Matte", "/XObject << /I 7 0 R >>", blanco + "q 100 0 0 100 0 0 cm /I Do Q",

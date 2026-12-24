@@ -107,6 +107,7 @@ type Interprete struct {
 	tr      Trazado
 	recPend int // 0 nada, 1 no nulo, 2 par-impar
 	prof    int
+	enGlifo bool // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
 	c       *Caches
 	txt     textoActivo
 	// Para grupos de transparencia: el lienzo donde está todo el dispositivo.

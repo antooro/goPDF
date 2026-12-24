@@ -30,10 +30,10 @@ type rejilla struct {
 const ladoExacta = 160
 
 // rejillaExacta: la reducción exacta de una imagen de w x h muestras con la matriz inversa inv sobre los píxeles r.
-// Falso si está girada, si es pequeña o si no se reduce en los dos ejes.
-func rejillaExacta(w, h int, ctm, inv Matriz, r IRect) (rejilla, bool) {
+// Falso si está girada, si mide menos de lado píxeles o si no se reduce en los dos ejes.
+func rejillaExacta(w, h int, ctm, inv Matriz, r IRect, lado float64) (rejilla, bool) {
 	fw, fh := math.Abs(ctm[0]), math.Abs(ctm[3])
-	if math.Abs(ctm[1]) > 1e-9*fw || math.Abs(ctm[2]) > 1e-9*fh || fw < ladoExacta || fh < ladoExacta ||
+	if math.Abs(ctm[1]) > 1e-9*fw || math.Abs(ctm[2]) > 1e-9*fh || fw < lado || fh < lado ||
 		float64(w) < 1.05*fw || float64(h) < 1.05*fh {
 		return rejilla{}, false
 	}

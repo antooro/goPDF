@@ -75,56 +75,72 @@ var tintasLlenas = [16][3]float32{
 	{46, 49, 146}, {0, 0, 2}, {54, 54, 57}, {0, 0, 0},
 }
 
-// esCalRGB: RGB calibrado (8.6.5.3). Con la gamma habitual se toma por sRGB, como hacen todos; solo se convierte si es
-// claramente otra cosa (lineal, por ejemplo).
-type esCalRGB struct {
-	gamma  [3]float64
-	matriz [9]float64 // a sRGB lineal
+// claveCal: los parámetros de un espacio calibrado, para no volver a hacer sus tablas.
+type claveCal struct {
+	n     int
+	gamma [3]float64
+	m     [9]float64
+	w     [3]float64
 }
 
-func (esCalRGB) N() int             { return 3 }
-func (esCalRGB) Inicial() []float64 { return []float64{0, 0, 0} }
-func (e *esCalRGB) RGB(c []float64) (float32, float32, float32) {
-	var v [3]float64
-	for i := range v {
-		v[i] = math.Pow(recortar(c[i], 0, 1), e.gamma[i])
+// leerCal: gris y RGB calibrados (8.6.5.2 y 8.6.5.3). Son como un perfil ICC de curvas y matriz, con el blanco llevado
+// al de sRGB; si dan lo mismo que sRGB, se quedan en él.
+func leerCal(d *pdf.Doc, o any, n int) EspacioColor {
+	var plano EspacioColor = esRGB{}
+	if n == 1 {
+		plano = esGray{}
 	}
-	m := &e.matriz
-	return gammaSRGB(m[0]*v[0] + m[1]*v[1] + m[2]*v[2]), gammaSRGB(m[3]*v[0] + m[4]*v[1] + m[5]*v[2]), gammaSRGB(m[6]*v[0] + m[7]*v[1] + m[8]*v[2])
-}
-
-func leerCalRGB(d *pdf.Doc, o any) EspacioColor {
 	p := d.Dic(o)
-	g := d.Nums(p["Gamma"])
-	if len(g) < 3 {
-		if len(p) == 0 {
-			return esRGB{}
+	if len(p) == 0 {
+		return plano
+	}
+	k := claveCal{n: n, gamma: [3]float64{1, 1, 1}, m: [9]float64{1, 0, 0, 0, 1, 0, 0, 0, 1}, w: [3]float64{0.9505, 1, 1.089}}
+	if n == 1 {
+		if g, ok := pdf.Num(d.Resolver(p["Gamma"])); ok {
+			k.gamma[0] = g
 		}
-		g = []float64{1, 1, 1}
+	} else {
+		if g := d.Nums(p["Gamma"]); len(g) >= 3 {
+			copy(k.gamma[:], g)
+		}
+		if a := d.Nums(p["Matrix"]); len(a) >= 9 {
+			copy(k.m[:], a)
+		}
+		if w := d.Nums(p["WhitePoint"]); len(w) >= 3 && min(w[0], w[1], w[2]) > 0 {
+			copy(k.w[:], w)
+		}
 	}
-	if min(g[0], g[1], g[2]) >= 1.6 || min(g[0], g[1], g[2]) <= 0 {
-		return esRGB{}
+	for _, g := range k.gamma {
+		if !(g > 0) {
+			return plano
+		}
 	}
-	e := &esCalRGB{gamma: [3]float64{g[0], g[1], g[2]}}
-	a := d.Nums(p["Matrix"])
-	if len(a) < 9 {
-		a = []float64{1, 0, 0, 0, 1, 0, 0, 0, 1}
+	if v, ok := d.Aparte.Load(k); ok {
+		return v.(EspacioColor)
 	}
-	w := d.Nums(p["WhitePoint"])
-	if len(w) < 3 || w[0] <= 0 || w[1] <= 0 || w[2] <= 0 {
-		w = []float64{0.9505, 1, 1.089}
+	e := &esICC{n: n}
+	for i := range n {
+		c := new(curvaICC)
+		for x := range c {
+			c[x] = float32(math.Pow(float64(x)/pasosICC, k.gamma[i]))
+		}
+		e.curvas[i] = c
 	}
 	// A XYZ, el blanco al de sRGB, y de ahí a sRGB lineal.
 	aSRGB := [9]float64{3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570}
-	esc := [3]float64{0.9505 / w[0], 1 / w[1], 1.089 / w[2]}
+	esc := [3]float64{0.9505 / k.w[0], 1 / k.w[1], 1.089 / k.w[2]}
 	for i := range 3 {
 		for j := range 3 {
-			for k := range 3 {
-				e.matriz[3*i+j] += aSRGB[3*i+k] * esc[k] * a[3*j+k]
+			v := 0.0
+			for q := range 3 {
+				v += aSRGB[3*i+q] * esc[q] * k.m[3*j+q]
 			}
+			e.matriz[3*i+j] = float32(v)
 		}
 	}
-	return e
+	r := e.simple()
+	d.Aparte.Store(k, r)
+	return r
 }
 
 func gammaSRGB(v float64) float32 {
@@ -292,13 +308,18 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 		}
 		nombre := d.Nombre(v[0])
 		switch nombre {
-		case "DeviceGray", "CalGray", "G":
+		case "DeviceGray", "G":
+			return esGray{}
+		case "CalGray":
+			if len(v) > 1 {
+				return leerCal(d, v[1], 1)
+			}
 			return esGray{}
 		case "DeviceRGB", "RGB":
 			return esRGB{}
 		case "CalRGB":
 			if len(v) > 1 {
-				return leerCalRGB(d, v[1])
+				return leerCal(d, v[1], 3)
 			}
 			return esRGB{}
 		case "DeviceCMYK", "CMYK":

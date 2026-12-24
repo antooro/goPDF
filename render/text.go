@@ -59,6 +59,7 @@ type Tipo struct {
 	// Escritura vertical: vector y avance por defecto, y los de cada CID (w1, vx, vy), en milésimas.
 	dw2       [2]float64
 	vert      map[int][3]float64
+	de14      bool                       // es una de las 14 estándar: se dibuja con su forma aunque /Widths diga otra cosa
 	susti     bool                       // no va incrustada: sf es una fuente parecida, y sus glifos se ajustan al ancho pedido
 	aUnic     map[int]rune               // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
 	simbolica bool                       // TrueType simbólica: los códigos van directos a la cmap
@@ -224,6 +225,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 		f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
 		if f.sf == nil && f.prog == nil {
 			f.sustituir(d, fd, base)
+			f.de14 = sub == "Type1" && (anchosEstandar[base] != [256]uint16{} || strings.HasPrefix(base, "Courier"))
 		}
 		f.prepararSimple(d, fd, base)
 	}
@@ -743,7 +745,7 @@ func (f *Tipo) glifoDe(code int) *glifo {
 				s := 1 / (64 * upem)
 				t := g.tr
 				ex := s // escala horizontal
-				if f.susti {
+				if f.susti && !f.de14 {
 					adv, err := sf.GlyphAdvance(&buf, gid, ppem, font.HintingNone)
 					w, dicho := f.anchos[f.cidDe(code)]
 					if f.tipo == 1 && !dicho {
@@ -1204,6 +1206,7 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 	}
 	h := it.subinterprete(it.dest, gs, rec)
 	h.colorFijo = false // cada glifo dice con d0 o d1 si pone colores
+	h.enGlifo = true
 	h.Ejecutar(it.c.contenido(it.doc, s))
 }
 

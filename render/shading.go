@@ -664,13 +664,17 @@ func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz
 		prev = p
 		prevCol = col
 		hay = true
-		// Subdivisión del parche de Coons en una rejilla.
-		const N = 8
-		var g [N + 1][N + 1]vertice
-		for i := 0; i <= N; i++ {
-			for j := 0; j <= N; j++ {
-				u, v := float64(i)/N, float64(j)/N
-				g[i][j] = coons(&p, u, v)
+		if sh.Tipo == 6 {
+			interiores(&p)
+		}
+		// Subdivisión del parche en una rejilla.
+		N := trozosParche(&p)
+		g := make([][]vertice, N+1)
+		for i := range g {
+			g[i] = make([]vertice, N+1)
+			for j := range g[i] {
+				u, v := float64(i)/float64(N), float64(j)/float64(N)
+				g[i][j] = tensorial(&p, u, v)
 				for k := 0; k < ras.ncomp; k++ {
 					// Esquinas: 0 (0,0), 1 (0,1), 2 (1,1), 3 (1,0) según el orden del parche.
 					c00, c01, c11, c10 := col[0][k], col[1][k], col[2][k], col[3][k]
@@ -678,8 +682,9 @@ func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz
 				}
 			}
 		}
-		for i := 0; i < N; i++ {
-			for j := 0; j < N; j++ {
+		// Donde el parche se pliega queda encima lo de mayor v y, a igual v, lo de mayor u (8.7.4.5.7).
+		for j := 0; j < N; j++ {
+			for i := 0; i < N; i++ {
 				ras.tri(&g[i][j], &g[i+1][j], &g[i][j+1])
 				ras.tri(&g[i+1][j], &g[i+1][j+1], &g[i][j+1])
 			}
@@ -718,24 +723,55 @@ func leerSoloColor(lb *lectorBits, c []float64, n int, sh *Sombreado, it *Interp
 	return true
 }
 
-// coons evalúa la superficie de Coons de los 12 puntos de control del borde.
-func coons(p *[16]vertice, u, v float64) vertice {
-	bez := func(a, b, c, d vertice, t float64) (float64, float64) {
-		s := 1 - t
-		return s*s*s*a.x + 3*s*s*t*b.x + 3*s*t*t*c.x + t*t*t*d.x, s*s*s*a.y + 3*s*s*t*b.y + 3*s*t*t*c.y + t*t*t*d.y
+// interiores pone los cuatro puntos de control de dentro de un parche de Coons, que lo hacen tensorial (8.7.4.5.8).
+func interiores(p *[16]vertice) {
+	poner := func(k, a, b, c, d, e, f, g, h int) {
+		q := func(v func(int) float64) float64 {
+			return (-4*v(a) + 6*(v(b)+v(c)) - 2*(v(d)+v(e)) + 3*(v(f)+v(g)) - v(h)) / 9
+		}
+		p[k].x, p[k].y = q(func(i int) float64 { return p[i].x }), q(func(i int) float64 { return p[i].y })
 	}
-	// Bordes: D1 (v=0) p0..p3? Orden de la especificación: p00=p[0], p01=p[3], p11=p[6], p10=p[9].
-	// C1(u) = borde de p[0] a p[9] por p[11], p[10]; C2(u) = de p[3] a p[6] por p[4], p[5].
-	// D1(v) = de p[0] a p[3] por p[1], p[2]; D2(v) = de p[9] a p[6] por p[8], p[7].
-	c1x, c1y := bez(p[0], p[11], p[10], p[9], u)
-	c2x, c2y := bez(p[3], p[4], p[5], p[6], u)
-	d1x, d1y := bez(p[0], p[1], p[2], p[3], v)
-	d2x, d2y := bez(p[9], p[8], p[7], p[6], v)
-	sx := (1-v)*c1x + v*c2x + (1-u)*d1x + u*d2x -
-		((1-u)*(1-v)*p[0].x + (1-u)*v*p[3].x + u*v*p[6].x + u*(1-v)*p[9].x)
-	sy := (1-v)*c1y + v*c2y + (1-u)*d1y + u*d2y -
-		((1-u)*(1-v)*p[0].y + (1-u)*v*p[3].y + u*v*p[6].y + u*(1-v)*p[9].y)
-	return vertice{x: sx, y: sy}
+	poner(12, 0, 1, 11, 3, 9, 8, 4, 6)
+	poner(13, 3, 2, 4, 0, 6, 7, 11, 9)
+	poner(15, 9, 8, 10, 6, 0, 1, 5, 3)
+	poner(14, 6, 7, 5, 9, 3, 2, 10, 0)
+}
+
+// ordenTensorial: dónde está en el flujo el punto de control p[i][j], con i por u y j por v.
+var ordenTensorial = [4][4]int{{0, 1, 2, 3}, {11, 12, 13, 4}, {10, 15, 14, 5}, {9, 8, 7, 6}}
+
+// trozosParche: en cuántos trozos por lado se parte un parche, ya en píxeles, para que cada uno sea casi recto.
+func trozosParche(p *[16]vertice) int {
+	d := 0.0
+	for i := range 4 {
+		for j := range 2 {
+			for _, q := range [2][3]int{{ordenTensorial[i][j], ordenTensorial[i][j+1], ordenTensorial[i][j+2]},
+				{ordenTensorial[j][i], ordenTensorial[j+1][i], ordenTensorial[j+2][i]}} {
+				a, b, c := &p[q[0]], &p[q[1]], &p[q[2]]
+				d = max(d, math.Hypot(a.x-2*b.x+c.x, a.y-2*b.y+c.y))
+			}
+		}
+	}
+	// La cuerda de un trozo de cúbica se aparta 6·d/(8·N²) como mucho: hasta un cuarto de píxel.
+	return int(recortar(math.Ceil(math.Sqrt(3*d)), 8, 64))
+}
+
+// tensorial evalúa el parche en (u, v).
+func tensorial(p *[16]vertice, u, v float64) vertice {
+	bernstein := func(t float64) [4]float64 {
+		s := 1 - t
+		return [4]float64{s * s * s, 3 * s * s * t, 3 * s * t * t, t * t * t}
+	}
+	bu, bv := bernstein(u), bernstein(v)
+	var r vertice
+	for i, fila := range &ordenTensorial {
+		for j, k := range fila {
+			w := bu[i] * bv[j]
+			r.x += w * p[k].x
+			r.y += w * p[k].y
+		}
+	}
+	return r
 }
 
 // FuenteFilas es una fuente que sabe calcular varias filas de una vez (más barato que fila a fila).

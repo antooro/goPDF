@@ -37,6 +37,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	if dest == it.dest {
 		h.borde = it.borde
 	}
+	h.enGlifo = it.enGlifo
 	return h
 }
 
