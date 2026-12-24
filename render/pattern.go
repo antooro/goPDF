@@ -210,7 +210,7 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 		return nil
 	}
 	defer it.salir()
-	f := escalaTesela(D, sx, sy)
+	f := escalaTesela(sx, sy)
 	w := int(math.Ceil(sx * f))
 	h := int(math.Ceil(sy * f))
 	const minimo = 8
@@ -304,16 +304,10 @@ func rejillaEntera(D Matriz, sx, sy float64) bool {
 	return D[1] == 0 && D[2] == 0 && entero(sx) && entero(sy)
 }
 
-// escalaTesela: texeles por píxel con que se dibuja una celda de sx x sy píxeles. Si la rejilla cae justo sobre los
-// píxeles bastan dos (cada píxel es la media exacta de un bloque de 2x2, ver alinear). Si no, la tesela se
-// remuestrea al pintar y con dos queda borrosa: hasta ocho, mientras no pase de texelesTesela.
-func escalaTesela(D Matriz, sx, sy float64) float64 {
-	if rejillaEntera(D, sx, sy) {
-		if sx*sy*4 > 1<<21 {
-			return 1
-		}
-		return 2
-	}
+// escalaTesela: texeles por píxel con que se dibuja una celda de sx x sy píxeles. Hasta ocho, mientras no pase de
+// texelesTesela: con dos queda borrosa si hay que remuestrearla, y aunque la rejilla caiga justo sobre los píxeles (ver
+// alinear) lo que se funde dentro de la celda se funde ya promediado. Las grandes, con dos o con uno.
+func escalaTesela(sx, sy float64) float64 {
 	for _, f := range []float64{8, 4} {
 		if sx*sy*f*f <= texelesTesela {
 			return f

@@ -119,7 +119,7 @@ func TestInflarMuyComprimido(t *testing.T) {
 			for _, est := range []int{1, 5 << 20, len(quiero) + 1} {
 				f := &Flujo{b: make([]byte, est), hechos: map[int]int{}, est: est}
 				f.cond.L = &f.mu
-				n, ok := f.inflarEn(0, raw)
+				n, ok := f.inflarEn(enCero(), raw)
 				if !ok || !bytes.Equal(f.b[:n], quiero) || f.listo != n {
 					t.Fatalf("tope %d, %d MB, est %d: el flujo da %d bytes de %d", tope, mb, est, n, len(quiero))
 				}
@@ -163,5 +163,52 @@ func TestInflarLiteralesCortado(t *testing.T) {
 				t.Fatalf("caso %d cortado en %d: %d bytes que no son el principio", caso, n, len(sal))
 			}
 		}
+	}
+}
+
+func enCero() chan int {
+	c := make(chan int, 1)
+	c <- 0
+	return c
+}
+
+// siguienteDinamico no se salta ningún comienzo que la cabecera daría por bueno en lo que él mira.
+func TestSiguienteDinamico(t *testing.T) {
+	az := rand.New(rand.NewSource(5))
+	hay := 0
+	for range 40 {
+		b := make([]byte, 1+az.Intn(4000))
+		az.Read(b)
+		if az.Intn(2) == 0 { // muchos ceros: longitudes a cero
+			for i := range b {
+				b[i] &= byte(az.Intn(256)) & byte(az.Intn(256))
+			}
+		}
+		fin := int64(len(b)) * 8
+		sig := siguienteDinamico(b, 0, fin)
+		for bit := int64(0); bit < fin; bit++ {
+			var l lectorBits
+			l.b = b
+			l.ponerEn(bit)
+			vale := l.bits(3) == 4
+			hlit, hdist, n := l.bits(5), l.bits(5), int(l.bits(4))+4
+			var lcl [19]uint8
+			for i := range n {
+				lcl[i] = uint8(l.bits(3))
+			}
+			vale = vale && hlit < 30 && hdist < 30 && completo(lcl[:])
+			if vale {
+				hay++
+			}
+			if vale && sig != bit {
+				t.Fatalf("se salta el bit %d de %d (da %d)", bit, fin, sig)
+			}
+			if sig == bit {
+				sig = siguienteDinamico(b, bit+1, fin)
+			}
+		}
+	}
+	if hay < 20 {
+		t.Fatalf("solo %d comienzos: la prueba no prueba nada", hay)
 	}
 }

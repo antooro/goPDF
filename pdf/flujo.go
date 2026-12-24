@@ -152,46 +152,97 @@ func (f *Flujo) producir(d *Doc, partes []*Stream, varias bool) {
 		f.cond.Broadcast()
 		f.mu.Unlock()
 	}()
-	for _, s := range partes {
-		var n int
-		ok := false
-		if d.flateRapido(s) && len(s.Raw) > umbralParalelo {
-			n, ok = f.inflarEn(base, s.Raw)
+	// El primer stream grande empieza ya, aunque aún no se sepa dónde va: espera a saberlo quien entrega lo primero
+	// (ver inflarEn). Los de delante, pequeños, se descomprimen mientras tanto, cada uno en su hilo.
+	sig := 0 // primera parte sin adelantar
+	adelantadas := make(chan *parteFlujo, partesAdelantadas)
+	adelantar := func() {
+		for sig < len(partes) && len(adelantadas) < cap(adelantadas) {
+			p := &parteFlujo{s: partes[sig], hecho: make(chan struct{})}
+			sig++
+			adelantadas <- p
+			if p.grande = d.flateRapido(p.s) && len(p.s.Raw) > umbralParalelo; p.grande {
+				p.base = make(chan int, 1)
+				go func() {
+					defer close(p.hecho)
+					p.n, p.ok = f.inflarEn(p.base, p.s.Raw)
+				}()
+				return // de uno en uno: ya usa todos los núcleos
+			}
+			go func() {
+				defer close(p.hecho)
+				p.b, p.err = Decodificar(p.s, d)
+			}()
 		}
+	}
+	for adelantar(); len(adelantadas) > 0; {
+		p := <-adelantadas
+		if p.grande {
+			p.base <- base
+		}
+		<-p.hecho
+		n, ok := p.n, p.ok
 		if !ok {
 			// Como Decodificar: lo que no sea Flate grande, o si el inflador rápido falla (entonces el
 			// camino lento da los mismos bytes al principio y solo se copia lo que falte).
-			b, err := Decodificar(s, d)
-			if err != nil {
-				continue
+			if p.grande {
+				p.b, p.err = Decodificar(p.s, d)
 			}
-			f.mu.Lock()
-			hay := max(0, f.listo-base)
-			clear(f.hechos)
-			f.mu.Unlock()
-			if hay < len(b) {
-				f.poner(base+hay, b[hay:])
+			if p.err == nil {
+				f.mu.Lock()
+				hay := max(0, f.listo-base)
+				clear(f.hechos)
+				f.mu.Unlock()
+				if hay < len(p.b) {
+					f.poner(base+hay, p.b[hay:])
+				}
 			}
-			n = len(b)
+			n = len(p.b)
+			ok = p.err == nil
 		}
-		base += n
-		if varias {
-			f.poner(base, []byte{'\n'})
-			base++
+		if ok {
+			base += n
+			if varias {
+				f.poner(base, []byte{'\n'})
+				base++
+			}
+		}
+		if p.grande || len(adelantadas) == 0 {
+			adelantar()
 		}
 	}
 }
 
-// inflarEn descomprime raw en paralelo dejándolo en el búfer desde base. Devuelve el largo y si fue bien.
-func (f *Flujo) inflarEn(base int, raw []byte) (int, bool) {
-	b := f.b // no cambia mientras dura: solo crece entre partes
+// partesAdelantadas: cuántas partes se descomprimen a la vez como mucho.
+const partesAdelantadas = 8
+
+// parteFlujo: una parte del contenido que se descomprime por adelantado.
+type parteFlujo struct {
+	s      *Stream
+	grande bool
+	base   chan int // para las grandes: dónde va, cuando se sabe
+	n      int
+	ok     bool
+	b      []byte
+	err    error
+	hecho  chan struct{}
+}
+
+// inflarEn descomprime raw en paralelo dejándolo en el búfer desde la posición que llegue por donde (cuando estén
+// hechas las partes de delante). Devuelve el largo y si fue bien.
+func (f *Flujo) inflarEn(donde chan int, raw []byte) (int, bool) {
+	var base int
+	var b []byte // el búfer: no cambia desde que se sabe la base, solo crece entre partes
+	situar := sync.OnceFunc(func() { base = <-donde; b = f.b })
 	var fuera sobrante
 	total, err := inflarParalelo(raw, func(off int64, n int) []byte {
+		situar()
 		if o := base + int(off); o+n <= len(b) {
 			return b[o : o+n]
 		}
 		return nil
 	}, func(off int64, p []byte) {
+		situar()
 		o := base + int(off)
 		if o+len(p) <= len(b) {
 			if len(p) > 0 && &b[o] != &p[0] {
@@ -204,6 +255,7 @@ func (f *Flujo) inflarEn(base int, raw []byte) (int, bool) {
 		}
 		fuera.guardar(off, p)
 	})
+	situar()
 	if err != nil {
 		return 0, false
 	}

@@ -3,6 +3,7 @@ package pdf
 import (
 	"encoding/binary"
 	"errors"
+	"math/bits"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -701,6 +702,60 @@ func crecer[T uint16 | byte](out []T, n int) []T {
 
 // ---------------------------------------------------------------- búsqueda de bloques
 
+// krafts: para cuatro longitudes seguidas de 3 bits, la suma de 2^(7-longitud) de las que no son cero y, desde el bit
+// 10, cuántas son.
+var krafts = func() (t [1 << 12]uint16) {
+	for i := range t {
+		for v := i; v > 0; v >>= 3 {
+			if v&7 != 0 {
+				t[i] += 128>>(v&7) + 1<<10
+			}
+		}
+	}
+	return t
+}()
+
+// bits64 da los 64 bits que empiezan en bit (ceros, después del final).
+func bits64(datos []byte, bit int64) uint64 {
+	p := int(bit >> 3)
+	if p+9 <= len(datos) {
+		return binary.LittleEndian.Uint64(datos[p:])>>(bit&7) | uint64(datos[p+8])<<(63-bit&7)<<1
+	}
+	var b [9]byte
+	if p < len(datos) {
+		copy(b[:], datos[p:])
+	}
+	return bits64(b[:], bit&7)
+}
+
+// siguienteDinamico da el primer bit desde uno dado, y antes de hasta, donde puede empezar un bloque dinámico que no es
+// el último: su tipo, el número de códigos de cada clase y las longitudes del código de longitudes son válidos (dinamica
+// rechazaría los que se salta). Si no hay, hasta o más.
+func siguienteDinamico(datos []byte, bit, hasta int64) int64 {
+	for ; bit < hasta; bit += 48 {
+		w := bits64(datos, bit)
+		// Un bit por cada una de las 48 posiciones: BFINAL 0 y BTYPE 2 (0, 0, 1), y ni HLIT ni HDIST de 30 o 31.
+		m := ^w & ^(w >> 1) & (w >> 2) & (1<<48 - 1)
+		alto := w & (w >> 1)
+		alto &= alto >> 2 // cuatro unos seguidos
+		m &^= alto>>4 | alto>>9
+		for ; m != 0; m &= m - 1 {
+			b := bit + int64(bits.TrailingZeros64(m))
+			if b >= hasta {
+				return hasta
+			}
+			v := bits64(datos, b+13)
+			n := 3 * (uint(v&15) + 4)
+			v = v >> 4 & (1<<n - 1)
+			k := krafts[v&0xFFF] + krafts[v>>12&0xFFF] + krafts[v>>24&0xFFF] + krafts[v>>36&0xFFF] + krafts[v>>48&0xFFF]
+			if k&1023 == 128 || k>>10 == 1 {
+				return b
+			}
+		}
+	}
+	return hasta
+}
+
 // buscarBloque busca, desde el bit desde y antes del bit hasta, el comienzo de un bloque dinámico que
 // se pueda descomprimir entero (con ventana desconocida). Devuelve -1 si no hay.
 func buscarBloque(datos []byte, desde, hasta int64) int64 {
@@ -711,15 +766,9 @@ func buscarBloque(datos []byte, desde, hasta int64) int64 {
 	f.fijas = false
 	prueba := e.prueba[:0]
 	defer func() { e.prueba = prueba }()
-	for bit := desde; bit < hasta; bit++ {
-		// Filtro rápido: BTYPE = 10 (bits 1-2 tras BFINAL = 0).
-		b := datos[bit>>3]
-		v := uint32(b) >> (bit & 7)
-		if bit&7 > 5 && int(bit>>3)+1 < len(datos) {
-			v |= uint32(datos[bit>>3+1]) << (8 - bit&7)
-		}
-		if v&7 != 4 { // BFINAL=0, BTYPE=2 → bits 0,1,0 + ... : 0b100
-			continue
+	for bit := desde - 1; ; {
+		if bit = siguienteDinamico(datos, bit+1, hasta); bit >= hasta {
+			break
 		}
 		f.l.ponerEn(bit)
 		tipo, final, err := f.cabecera()

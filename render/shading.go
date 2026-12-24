@@ -86,7 +86,14 @@ func (it *Interprete) sombreado(nombre pdf.Name) {
 func (it *Interprete) pintarSombreado(sh *Sombreado, ctm Matriz, lim IRect, cov *Cobertura, alfa float32, conFondo bool) {
 	switch sh.Tipo {
 	case 1, 2, 3:
-		f := it.fuenteSombreado(sh, ctm)
+		zona := lim.Interseca(it.dest.R)
+		if cov != nil {
+			zona = zona.Interseca(cov.R)
+		}
+		if zona.Vacio() {
+			return
+		}
+		f := it.fuenteSombreadoEn(sh, ctm, muestrasFuncion(zona.W()*zona.H()))
 		if f == nil {
 			return
 		}
@@ -124,6 +131,11 @@ func aplicarCoberturaLienzo(l *Lienzo, cov *Cobertura) {
 
 // fuenteSombreado da una fuente de color para los sombreados 1, 2 y 3.
 func (it *Interprete) fuenteSombreado(sh *Sombreado, ctm Matriz) Fuente {
+	return it.fuenteSombreadoEn(sh, ctm, 1)
+}
+
+// fuenteSombreadoEn: con n > 1, un sombreado de función da en cada píxel la media de n x n muestras.
+func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente {
 	d := it.doc
 	switch sh.Tipo {
 	case 1:
@@ -142,7 +154,11 @@ func (it *Interprete) fuenteSombreado(sh *Sombreado, ctm Matriz) Fuente {
 		if !ok {
 			return nil
 		}
-		return &fuenteFuncion{inv: inv, dom: [4]float64{dom[0], dom[1], dom[2], dom[3]}, f: sh.F, esp: sh.Esp}
+		if n > 1 {
+			f := 1 / float64(n)
+			inv = Matriz{f, 0, 0, f, 0, 0}.Mul(inv)
+		}
+		return &fuenteFuncion{n: n, inv: inv, dom: [4]float64{dom[0], dom[1], dom[2], dom[3]}, f: sh.F, esp: sh.Esp}
 	case 2, 3:
 		if sh.F == nil {
 			return nil
@@ -179,7 +195,17 @@ func (it *Interprete) fuenteSombreado(sh *Sombreado, ctm Matriz) Fuente {
 	return nil
 }
 
+// muestrasFuncion: muestras por eje y píxel de un sombreado de función que ocupa esos píxeles. Una función puede oscilar
+// más deprisa que los píxeles, y con una muestra por píxel sale un color cualquiera de los que hay en él; en una zona
+// pequeña (que suele ser una copia reducida que se repite mucho, y con ella su error) cuesta poco hacer la media.
+func muestrasFuncion(pixeles int) int {
+	return max(1, min(4, int(math.Sqrt(maxMuestrasFuncion/float64(max(1, pixeles))))))
+}
+
+const maxMuestrasFuncion = 16 << 10
+
 type fuenteFuncion struct {
+	n   int // muestras por eje y píxel (0: 1); inv va de muestras al espacio del sombreado
 	inv Matriz
 	dom [4]float64
 	f   Funcion
@@ -191,7 +217,36 @@ type FuncionLote interface {
 	EvalLote(ins, outs [][]float64, n int)
 }
 
+// filasMedia: Filas con s.n x s.n muestras por píxel.
+func (s *fuenteFuncion) filasMedia(ya, yb, x0, x1 int, out []float32) {
+	n, w := s.n, x1-x0
+	una := *s
+	una.n = 1
+	fino := make([]float32, 4*n*n*w*(yb-ya))
+	una.Filas(ya*n, yb*n, x0*n, x1*n, fino)
+	for i := 0; i < w*(yb-ya); i++ {
+		var r, g, b, a float32
+		for sy := range n {
+			f := fino[4*n*((i/w*n+sy)*w+i%w):][:4*n]
+			for ; len(f) >= 4; f = f[4:] {
+				if f[3] != 0 {
+					r, g, b, a = r+f[0], g+f[1], b+f[2], a+1
+				}
+			}
+		}
+		o := out[4*i : 4*i+4]
+		o[3] = a / float32(n*n)
+		if a > 0 {
+			o[0], o[1], o[2] = r/a, g/a, b/a
+		}
+	}
+}
+
 func (s *fuenteFuncion) Fila(y, x0, x1 int, out []float32) {
+	if s.n > 1 {
+		s.filasMedia(y, y+1, x0, x1, out)
+		return
+	}
 	if fl, ok := s.f.(FuncionLote); ok {
 		s.filaLote(fl, y, x0, x1, out)
 		return
@@ -874,6 +929,10 @@ type FuenteFilas interface {
 // Filas evalúa las filas [ya, yb) como un solo lote: con funciones caras de duración muy desigual por
 // píxel, un lote grande reparte mejor el coste fijo de cada paso entre los píxeles lentos.
 func (s *fuenteFuncion) Filas(ya, yb, x0, x1 int, out []float32) {
+	if s.n > 1 {
+		s.filasMedia(ya, yb, x0, x1, out)
+		return
+	}
 	fl, ok := s.f.(FuncionLote)
 	if !ok {
 		w := x1 - x0

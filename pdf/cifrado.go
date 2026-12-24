@@ -10,6 +10,7 @@ import (
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
+	"slices"
 )
 
 // Cifrado estándar de PDF (ISO 32000-2, 7.6) con la contraseña de usuario vacía: el documento se abre sin
@@ -107,16 +108,23 @@ func (d *Doc) leerCifrado() (*cifrado, error) {
 		if len(U) < 48 {
 			return nil, errors.New("diccionario /Encrypt inválido")
 		}
-		UE := texto("UE")
-		if len(UE) < 32 || !bytes.Equal(resumen256(nil, U[32:40], R), U[:32]) {
-			return c, errContrasena
+		// La contraseña vacía puede ser la del usuario o la del propietario, que se resume junto con /U.
+		cl, sal, de := texto("UE"), U, []byte(nil)
+		if !bytes.Equal(resumen256(nil, U[32:40], nil, R), U[:32]) {
+			cl, sal, de = texto("OE"), O, U[:48]
+			if len(O) < 48 || !bytes.Equal(resumen256(nil, O[32:40], de, R), O[:32]) {
+				return c, errContrasena
+			}
 		}
-		b, err := aes.NewCipher(resumen256(nil, U[40:48], R))
+		if len(cl) < 32 {
+			return nil, errors.New("diccionario /Encrypt inválido")
+		}
+		b, err := aes.NewCipher(resumen256(nil, sal[40:48], de, R))
 		if err != nil {
 			return nil, err
 		}
 		c.clave = make([]byte, 32)
-		cipher.NewCBCDecrypter(b, make([]byte, 16)).CryptBlocks(c.clave, UE[:32])
+		cipher.NewCBCDecrypter(b, make([]byte, 16)).CryptBlocks(c.clave, cl[:32])
 		return c, nil
 	}
 	if len(O) < 32 {
@@ -132,28 +140,50 @@ func (d *Doc) leerCifrado() (*cifrado, error) {
 		s, _ := d.Resolver(a[0]).(String)
 		id = []byte(s)
 	}
-	h := md5.New()
-	h.Write(rellenoClave)
-	h.Write(O[:32])
-	var p4 [4]byte
-	binary.LittleEndian.PutUint32(p4[:], uint32(int64(P)))
-	h.Write(p4[:])
-	h.Write(id)
-	if R >= 4 && !meta {
-		h.Write([]byte{0xFF, 0xFF, 0xFF, 0xFF})
-	}
-	k := h.Sum(nil)
-	if R >= 3 {
-		for range 50 {
-			s := md5.Sum(k[:n])
-			copy(k, s[:])
+	// La contraseña vacía puede ser la del usuario o la del propietario, con la que se saca de /O la del usuario.
+	for _, usuario := range [][]byte{rellenoClave, usuarioDeO(O[:32], n, R)} {
+		h := md5.New()
+		h.Write(usuario)
+		h.Write(O[:32])
+		var p4 [4]byte
+		binary.LittleEndian.PutUint32(p4[:], uint32(int64(P)))
+		h.Write(p4[:])
+		h.Write(id)
+		if R >= 4 && !meta {
+			h.Write([]byte{0xFF, 0xFF, 0xFF, 0xFF})
+		}
+		k := h.Sum(nil)
+		if R >= 3 {
+			for range 50 {
+				s := md5.Sum(k[:n])
+				copy(k, s[:])
+			}
+		}
+		c.clave = k[:n]
+		if c.claveBuena(U, id, R) {
+			return c, nil
 		}
 	}
-	c.clave = k[:n]
-	if !c.claveBuena(U, id, R) {
-		return c, errContrasena
+	return c, errContrasena
+}
+
+// usuarioDeO saca de /O la contraseña del usuario, ya rellena, con la del propietario vacía (algoritmo 7).
+func usuarioDeO(O []byte, n, R int) []byte {
+	s := md5.Sum(rellenoClave)
+	if R < 3 {
+		return rc4De(s[:n], O)
 	}
-	return c, nil
+	for range 50 {
+		s = md5.Sum(s[:n])
+	}
+	for i := 19; i >= 0; i-- {
+		k := make([]byte, n)
+		for j := range k {
+			k[j] = s[j] ^ byte(i)
+		}
+		O = rc4De(k, O)
+	}
+	return O
 }
 
 // claveBuena comprueba la clave contra /U (algoritmos 4 y 5).
@@ -184,15 +214,16 @@ func rc4De(k, b []byte) []byte {
 	return out
 }
 
-// resumen256: SHA-256 de la contraseña y la sal (R 5) o el algoritmo 2.B (R 6).
-func resumen256(clave, sal []byte, R int) []byte {
-	s := sha256.Sum256(append(append([]byte{}, clave...), sal...))
+// resumen256: SHA-256 de la contraseña y la sal (R 5) o el algoritmo 2.B (R 6). de es el /U con que se resume la
+// contraseña del propietario; con la del usuario no hay.
+func resumen256(clave, sal, de []byte, R int) []byte {
+	s := sha256.Sum256(slices.Concat(clave, sal, de))
 	k := s[:]
 	if R < 6 {
 		return k
 	}
 	for i := 0; ; i++ {
-		k1 := bytes.Repeat(append(append([]byte{}, clave...), k...), 64)
+		k1 := bytes.Repeat(slices.Concat(clave, k, de), 64)
 		b, err := aes.NewCipher(k[:16])
 		if err != nil {
 			return k
