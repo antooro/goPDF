@@ -89,6 +89,8 @@ type Interprete struct {
 	// página la pinta y la convierte a RGB en una sola pasada, ver Lienzo.vaciarYConvertir).
 	colaParaQuienLlama bool
 
+	hueco *Cobertura // lo que el relleno en curso no debe pintar, porque lo tapará su trazo (ver rellenarYTrazar)
+
 	lienzoVacio bool    // el destino no tiene nada pintado todavía (ver formulario)
 	lineas      Lineas  // búfer de segmentos que se reutiliza entre trazados
 	trTemp      *tramos // intervalos de un trazado de recorte, antes de intersecarlos
@@ -606,22 +608,18 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		it.trazar()
 		it.finTrazado()
 	case "B":
-		it.rellenar(false)
-		it.trazar()
+		it.rellenarYTrazar(false)
 		it.finTrazado()
 	case "B*":
-		it.rellenar(true)
-		it.trazar()
+		it.rellenarYTrazar(true)
 		it.finTrazado()
 	case "b":
 		it.tr.Cerrar()
-		it.rellenar(false)
-		it.trazar()
+		it.rellenarYTrazar(false)
 		it.finTrazado()
 	case "b*":
 		it.tr.Cerrar()
-		it.rellenar(true)
-		it.trazar()
+		it.rellenarYTrazar(true)
 		it.finTrazado()
 	case "n":
 		it.finTrazado()
@@ -752,6 +750,51 @@ func (it *Interprete) lineasRelleno() *Lineas {
 	return l
 }
 
+// rellenarYTrazar hace B, B*, b y b*. Con transparencia, el relleno y el trazo son un solo objeto (ISO 32000-1,
+// 11.7.4.4: como en un grupo de exclusión): bajo el trazo se ve el fondo y no el relleno, así que este se pinta sin lo
+// que el trazo va a cubrir.
+func (it *Interprete) rellenarYTrazar(parImpar bool) {
+	if gs := &it.gs; !it.soloEstado && (gs.AlfaT < 1 || gs.Modo != FNormal || gs.Mascara != nil) {
+		it.hueco = it.coberturaTrazo()
+	}
+	it.rellenar(parImpar)
+	if it.hueco != nil {
+		it.hueco.Soltar()
+		it.hueco = nil
+	}
+	it.trazar()
+}
+
+// coberturaTrazo es lo que cubriría el trazo del trazado actual, sin recortar; nil si nada.
+func (it *Interprete) coberturaTrazo() *Cobertura {
+	it.materializar()
+	lim := it.limite()
+	if it.tr.Vacio() || lim.Vacio() {
+		return nil
+	}
+	l := it.lineas.Reiniciar()
+	tinta := float32(Trazar(&it.tr, it.gs.CTM, it.gs.Estilo, l))
+	cov := Rasterizar(l, lim, false)
+	if cov != nil && tinta < 1 {
+		for i := range cov.A {
+			cov.A[i] *= tinta
+		}
+	}
+	return cov
+}
+
+// quitar resta de a lo que cubre b: a·(1-b).
+func quitar(a, b *Cobertura) {
+	r := a.R.Interseca(b.R)
+	for y := r.Y0; y < r.Y1; y++ {
+		fa := a.A[(y-a.R.Y0)*a.R.W()+(r.X0-a.R.X0):][:r.W()]
+		fb := b.A[(y-b.R.Y0)*b.R.W()+(r.X0-b.R.X0):]
+		for x := range fa {
+			fa[x] *= 1 - min(fb[x], 1)
+		}
+	}
+}
+
 func (it *Interprete) rellenar(parImpar bool) {
 	if it.soloEstado {
 		return
@@ -761,18 +804,18 @@ func (it *Interprete) rellenar(parImpar bool) {
 		return
 	}
 	if it.fondo != nil {
-		if it.rellenoDeFondo() {
+		if it.hueco == nil && it.rellenoDeFondo() {
 			return
 		}
 		it.pintarFondo()
 	}
-	if it.rellenoAplazable() {
+	if it.hueco == nil && it.rellenoAplazable() {
 		it.aplazarRelleno()
 		return
 	}
 
 	it.vaciarPend()
-	if !parImpar && it.rellenoDiminuto() {
+	if !parImpar && it.hueco == nil && it.rellenoDiminuto() {
 		return
 	}
 	lim := it.limite()
@@ -818,7 +861,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if tiempos {
 		t2 = time.Now()
 	}
-	if col, ok := it.pinturaEncolable(&it.gs.Relleno, cajaLineas(l)); ok && mapa == nil {
+	if col, ok := it.pinturaEncolable(&it.gs.Relleno, cajaLineas(l)); ok && mapa == nil && it.hueco == nil {
 		if it.dest.encolarLineas(l, lim, modo, col, it.gs.AlfaR) {
 			return
 		}
@@ -831,6 +874,9 @@ func (it *Interprete) rellenar(parImpar bool) {
 	}
 	if mapa != nil {
 		mapa.aplicar(cov)
+	}
+	if it.hueco != nil {
+		quitar(cov, it.hueco)
 	}
 	if tiempos {
 		t3 = time.Now()
