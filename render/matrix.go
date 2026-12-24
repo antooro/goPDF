@@ -81,6 +81,8 @@ func (r Rect) Une(s Rect) Rect {
 	return Rect{min(r.X0, s.X0), min(r.Y0, s.Y0), max(r.X1, s.X1), max(r.Y1, s.Y1)}
 }
 
+func (r Rect) mover(x, y float64) Rect { return Rect{r.X0 + x, r.Y0 + y, r.X1 + x, r.Y1 + y} }
+
 // Transformar devuelve la caja de r transformado por m.
 func (r Rect) Transformar(m Matriz) Rect {
 	xs := [4]float64{}

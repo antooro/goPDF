@@ -1,7 +1,9 @@
 package render
 
 import (
+	"cmp"
 	"math"
+	"slices"
 	"sync"
 
 	"gopdf/pdf"
@@ -561,6 +563,107 @@ func (f *fuenteLienzo) Fila(y, x0, x1 int, out []float32) {
 	}
 }
 
+// caja añade el contorno de r transformado por m.
+func (l *Lineas) caja(r Rect, m Matriz) {
+	x := [5]float64{r.X0, r.X1, r.X1, r.X0, r.X0}
+	y := [5]float64{r.Y0, r.Y0, r.Y1, r.Y1, r.Y0}
+	for k := range 4 {
+		ax, ay := m.Aplicar(x[k], y[k])
+		bx, by := m.Aplicar(x[k+1], y[k+1])
+		l.Add(ax, ay, bx, by)
+	}
+}
+
+// junta es la parte c de un píxel de l que toca a una celda, y dentro el píxel más cercano de la celda sin borde.
+type junta struct {
+	pix, dentro int32
+	c           float32
+}
+
+// juntasCelda añade los píxeles de zona que cruza el borde de la celda caja (en el espacio de m).
+func juntasCelda(js []junta, l *Lienzo, zona IRect, caja Rect, m, inv Matriz) []junta {
+	r := caja.Transformar(m).Pixeles().Interseca(zona)
+	if r.Vacio() {
+		return js
+	}
+	px, py := math.Hypot(m[0], m[1]), math.Hypot(m[2], m[3])
+	d := Rect{caja.X0 + 1.5/px, caja.Y0 + 1.5/py, caja.X1 - 1.5/px, caja.Y1 - 1.5/py}
+	if d.Vacio() {
+		return js
+	}
+	var q [8]float64
+	q[0], q[1] = m.Aplicar(caja.X0, caja.Y0)
+	q[2], q[3] = m.Aplicar(caja.X1, caja.Y0)
+	q[4], q[5] = m.Aplicar(caja.X1, caja.Y1)
+	q[6], q[7] = m.Aplicar(caja.X0, caja.Y1)
+	// Los píxeles que cruza cada lado; en las esquinas se repiten.
+	var pix [][2]int32
+	for k := 0; k < 8; k += 2 {
+		ax, ay, bx, by := q[k], q[k+1], q[(k+2)&7], q[(k+3)&7]
+		if ay > by {
+			ax, ay, bx, by = bx, by, ax, ay
+		}
+		for y := max(int(math.Floor(ay)), r.Y0); y < r.Y1 && float64(y) <= by; y++ {
+			u, v := ax, bx
+			if by > ay {
+				u = ax + (bx-ax)*(max(float64(y), ay)-ay)/(by-ay)
+				v = ax + (bx-ax)*(min(float64(y+1), by)-ay)/(by-ay)
+			}
+			for x := max(int(math.Floor(min(u, v))), r.X0); x < r.X1 && float64(x) <= max(u, v); x++ {
+				pix = append(pix, [2]int32{int32(y), int32(x)})
+			}
+		}
+	}
+	slices.SortFunc(pix, func(a, b [2]int32) int { return cmp.Or(int(a[0]-b[0]), int(a[1]-b[1])) })
+	w := l.R.W()
+	entera := caja.Transformar(m).Pixeles()
+	var t1, t2 [32]float64
+	for _, e := range slices.Compact(pix) {
+		y, x := int(e[0]), int(e[1])
+		c, _ := areaEnCelda(q[:], entera, x, y, t1[:], t2[:])
+		if c <= 0 || c >= 1 {
+			continue
+		}
+		u, v := inv.Aplicar(float64(x)+0.5, float64(y)+0.5)
+		u, v = m.Aplicar(max(d.X0, min(u, d.X1)), max(d.Y0, min(v, d.Y1)))
+		i, j := int(math.Floor(u)), int(math.Floor(v))
+		if i >= zona.X0 && i < zona.X1 && j >= zona.Y0 && j < zona.Y1 {
+			js = append(js, junta{int32((y-l.R.Y0)*w + x - l.R.X0), int32((j-l.R.Y0)*w + i - l.R.X0), c})
+		}
+	}
+	return js
+}
+
+// unirJuntas arregla los píxeles que se reparten dos celdas pegadas. Como cada una se recorta y se suaviza por su
+// cuenta, y lo suyo suele acabar en el mismo borde, entre las dos asoma lo de detrás: ahí van los colores de dentro de
+// cada celda, según lo que ocupa. fondo es lo que había en cada junta; donde no se ha pintado nada, no se toca.
+func (l *Lienzo) unirJuntas(js []junta, fondo [][4]float32) {
+	l.vaciarCola()
+	nuevos := make([][4]float32, len(js))
+	for i := 0; i < len(js); {
+		k, total := i, float32(0)
+		var o [4]float32
+		for ; k < len(js) && js[k].pix == js[i].pix; k++ {
+			c := js[k].c
+			for q, v := range l.P[4*int(js[k].dentro):][:4] {
+				o[q] += c * v
+			}
+			total += c
+		}
+		if actual := [4]float32(l.P[4*int(js[i].pix):]); total > 0.99 && total < 1.01 && actual != fondo[i] {
+			nuevos[i] = o
+		} else {
+			nuevos[i] = actual
+		}
+		i = k
+	}
+	for i := range js {
+		if i == 0 || js[i].pix != js[i-1].pix {
+			copy(l.P[4*int(js[i].pix):], nuevos[i][:])
+		}
+	}
+}
+
 // pintarPatronDirecto dibuja un patrón de celdas enormes celda a celda, dentro de la cobertura.
 func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color, alfa float32) {
 	if p.Tipo != 1 || !it.entrar(p.St) {
@@ -595,13 +698,30 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	// Si la zona es un rectángulo cubierto del todo (lo normal: "re f") y se pinta opaco y en modo normal,
 	// las celdas van directas al destino con un recorte rectangular: sin lienzo intermedio. Pintar encima
 	// en orden es lo mismo que componer el lienzo intermedio, que es opaco donde se pintó.
-	directo := alfa >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && coberturaLlena(cov)
+	px, py := math.Hypot(D[0], D[1]), math.Hypot(D[2], D[3]) // píxeles por unidad
+	contiguas := math.Abs(cb.X1-cb.X0-xs)*px < 0.01 && math.Abs(cb.Y1-cb.Y0-ys)*py < 0.01
+	directo := (!contiguas || it.dest.grab == nil) && alfa >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && coberturaLlena(cov)
 	dest := it.dest
 	var rec *Recorte
 	if directo {
 		rec = &Recorte{R: cov.R}
 	} else {
 		dest = NuevoLienzo(cov.R)
+	}
+	var js []junta
+	var fondo [][4]float32
+	if contiguas {
+		dest.vaciarCola()
+		for i := i0; i <= i1; i++ {
+			for j := j0; j <= j1; j++ {
+				js = juntasCelda(js, dest, cov.R, cb.mover(float64(i)*xs, float64(j)*ys), D, inv)
+			}
+		}
+		slices.SortStableFunc(js, func(a, b junta) int { return int(a.pix) - int(b.pix) })
+		fondo = make([][4]float32, len(js))
+		for i, e := range js {
+			fondo[i] = [4]float32(dest.P[4*int(e.pix):])
+		}
 	}
 	for i := i0; i <= i1; i++ {
 		for j := j0; j <= j1; j++ {
@@ -620,6 +740,9 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 			}
 			h.Ejecutar(contenido)
 		}
+	}
+	if contiguas {
+		dest.unirJuntas(js, fondo)
 	}
 	if directo {
 		return
