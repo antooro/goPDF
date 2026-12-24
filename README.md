@@ -113,7 +113,7 @@ Estas son las decisiones que conviene conocer:
 - **Rellenos de piezas mucho más finas que un píxel.** Cuando un relleno está hecho de piezas de grosor medio
   muy por debajo de un píxel y que además se solapan entre sí, la cobertura de cada píxel es una estimación, no la
   exacta: se mide por zonas cuánto se pisan las piezas y se elige un punto entre sumar sus áreas y el solape al azar
-  (`1 − e^(−área)`). En el ovillo se queda a 1 o 1,3 niveles de 255 de la respuesta exacta de la arena.
+  (`1 − e^(−área)`). Las piezas grandes que vayan mezcladas se dibujan aparte, exactas. En el ovillo se queda a 0,8 niveles de 255 de la respuesta exacta de la arena.
 - **Guiones más finos que un píxel.** Si el patrón de guiones es mucho más fino que un píxel, la línea se pinta
   continua con la tinta proporcional a la parte visible del patrón, que es lo que daría el antialias exacto.
 - **Bucles que se repiten.** Al evaluar una función PostScript, un píxel deja de iterar antes de tiempo solo si

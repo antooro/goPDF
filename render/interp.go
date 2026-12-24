@@ -897,9 +897,14 @@ func (it *Interprete) rellenar(parImpar bool) {
 	modo := modoNoNulo
 	var solape chan *mapaSolape // nil: no hay solapes
 	var mapa *mapaSolape
+	var gruesas []Polilinea
 	if parImpar {
 		modo = modoParImpar
-	} else if geometriaFina(ps) {
+	} else if areas, fina := medirFinura(ps); fina {
+		if ps, gruesas = separarGruesas(ps); gruesas != nil {
+			areas, _ = medirFinura(ps)
+		}
+		orientarPiezas(ps, areas)
 		ps = simplificarAristas(ps)
 		// El solape se mide mientras se preparan las líneas (las dos cosas solo leen ps).
 		solape = make(chan *mapaSolape, 1)
@@ -916,6 +921,9 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if solape != nil {
 		if mapa = <-solape; mapa != nil {
 			modo = modoDensidad
+		} else if gruesas != nil { // sin solapes, todo junto es exacto
+			LineasRelleno(gruesas, l)
+			gruesas = nil
 		}
 	}
 	if tiempos {
@@ -929,11 +937,16 @@ func (it *Interprete) rellenar(parImpar bool) {
 		it.dest.vaciarCola()
 	}
 	cov := RasterizarModo(l, lim, modo)
+	if mapa != nil && cov != nil {
+		mapa.aplicar(cov)
+	}
+	if gruesas != nil {
+		l = it.lineas.Reiniciar()
+		LineasRelleno(gruesas, l)
+		cov = unirAlAzar(cov, RasterizarModo(l, lim, modoNoNulo))
+	}
 	if cov == nil {
 		return
-	}
-	if mapa != nil {
-		mapa.aplicar(cov)
 	}
 	if it.hueco != nil {
 		quitar(cov, it.hueco)
@@ -954,9 +967,17 @@ func (it *Interprete) rellenar(parImpar bool) {
 
 // geometriaFina dice si un relleno no nulo está hecho de piezas mucho más finas que un píxel: grosor medio
 // (2·área / perímetro) por debajo de un cuarto de píxel, con bastante perímetro para que importe. Las
-// piezas se orientan todas igual: con esa finura, dos de sentido contrario casi nunca se pisan de verdad,
-// pero en la suma de áreas de un píxel se anularían.
+// piezas se orientan todas igual (ver orientarPiezas).
 func geometriaFina(ps []Polilinea) bool {
+	areas, fina := medirFinura(ps)
+	if fina {
+		orientarPiezas(ps, areas)
+	}
+	return fina
+}
+
+// medirFinura da el área con signo de cada pieza y si el conjunto es de geometría fina.
+func medirFinura(ps []Polilinea) ([]float64, bool) {
 	area, perim := 0.0, 0.0
 	areas := make([]float64, len(ps))
 	for i, p := range ps {
@@ -973,9 +994,12 @@ func geometriaFina(ps []Polilinea) bool {
 		areas[i] = a / 2
 		area += math.Abs(a / 2)
 	}
-	if perim < 1e5 || 2*area/perim > 0.25 {
-		return false
-	}
+	return areas, perim >= 1e5 && 2*area/perim <= maxGrosorFino
+}
+
+// orientarPiezas da la vuelta a las piezas de área negativa: con esa finura, dos de sentido contrario casi nunca se
+// pisan de verdad, pero en la suma de áreas de un píxel se anularían.
+func orientarPiezas(ps []Polilinea, areas []float64) {
 	for i, p := range ps {
 		if areas[i] < 0 {
 			n := len(p.P) / 2
@@ -985,7 +1009,6 @@ func geometriaFina(ps []Polilinea) bool {
 			}
 		}
 	}
-	return true
 }
 
 // solapeFino mide cuánto se solapan las piezas de un relleno no nulo: en unas cuantas líneas horizontales,
