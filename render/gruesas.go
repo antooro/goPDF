@@ -9,7 +9,7 @@ import (
 )
 
 // En un relleno de piezas finísimas puede haber también piezas grandes, y a esas no les va la estimación de las finas
-// (ver mapaSolape), que además se orientan todas igual: el agujero de un anillo dejaría de restar. Se apartan, se
+// (ver corregirSolapes), que además se orientan todas igual: el agujero de un anillo dejaría de restar. Se apartan, se
 // dibujan exactas y se juntan con lo demás. Pueden ir enganchadas a las finas en un mismo subtrayecto, por un puente
 // de ida y vuelta, así que no basta con mirar los subtrayectos enteros.
 

@@ -79,7 +79,23 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 	if img == nil {
 		return
 	}
-	it.dibujarImagen(img, ctm, lim, pix)
+	borde := ctm
+	if img.exacta && it.unicaImagen() {
+		borde = exacta
+	}
+	it.dibujarImagen(img, ctm, borde, lim, pix)
+}
+
+// unicaImagen: los recursos del contenido no tienen más que una. Entonces no hay trozos pegados entre los que pueda
+// quedar una rendija, y su borde se suaviza como el de cualquier figura (ver ajustarPixeles).
+func (it *Interprete) unicaImagen() bool {
+	n := 0
+	for _, o := range it.doc.Dic(it.recursos["XObject"]) {
+		if s := it.doc.Str(o); s != nil && it.doc.Nombre(s.Dict["Subtype"]) == "Image" {
+			n++
+		}
+	}
+	return n == 1
 }
 
 // ajustarPixeles estira hacia fuera, hasta píxeles enteros, el rectángulo en que cae una imagen que no está torcida. Es
@@ -132,8 +148,8 @@ func potenciaDeDos(v float64) int {
 	return p
 }
 
-// dibujarImagen pinta img. pix son los píxeles de la imagen entera (solo hacen falta si es exacta).
-func (it *Interprete) dibujarImagen(img *imagenDec, ctm Matriz, lim, pix IRect) {
+// dibujarImagen pinta img dentro de borde. pix son los píxeles de la imagen entera (solo hacen falta si es exacta).
+func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix IRect) {
 	inv, ok := ctm.Inversa()
 	if !ok {
 		return
@@ -142,7 +158,7 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm Matriz, lim, pix IRect) 
 	tr := &Trazado{}
 	tr.Rect(0, 0, 1, 1)
 	l := NuevasLineas()
-	LineasRelleno(tr.Aplanar(ctm, tolAplanado), l)
+	LineasRelleno(tr.Aplanar(borde, tolAplanado), l)
 	cov := Rasterizar(l, lim, false)
 	if cov == nil {
 		return
@@ -1108,7 +1124,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			}
 		}
 		if img := it.decodificar(st, dic, g, it.recursos); img != nil {
-			it.dibujarImagen(img, ctm, lim, pix)
+			it.dibujarImagen(img, ctm, ctm, lim, pix)
 		}
 	}
 	return fin + 2

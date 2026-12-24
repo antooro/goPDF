@@ -160,7 +160,7 @@ func TestFinoMezcla(t *testing.T) {
 	LineasRelleno(ps, l)
 	lim := IRect{0, 0, 100, 100}
 	c := RasterizarModo(l, lim, modoDensidad)
-	medirSolape(ps, lim).aplicar(c)
+	corregirSolapes(ps, c)
 	if m := mediaCob(c, 2, 34, 30, 62); m < 0.99 {
 		t.Errorf("tiras que se tocan: cobertura %.3f, se esperaba 1", m)
 	}
@@ -192,7 +192,7 @@ func TestFinoMontadas(t *testing.T) {
 	if m := mediaCob(cov, 20, 20, 80, 80); math.Abs(m-0.713) > 0.02 {
 		t.Errorf("densidad %.3f, se esperaba 0.713", m)
 	}
-	medirSolape(ps, lim).aplicar(cov)
+	corregirSolapes(ps, cov)
 	if m := mediaCob(cov, 20, 20, 80, 80); m < 0.99 {
 		t.Errorf("cobertura %.3f, se esperaba 1", m)
 	}

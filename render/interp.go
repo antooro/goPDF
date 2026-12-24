@@ -895,8 +895,8 @@ func (it *Interprete) rellenar(parImpar bool) {
 		t1 = time.Now()
 	}
 	modo := modoNoNulo
-	var solape chan *mapaSolape // nil: no hay solapes
-	var mapa *mapaSolape
+	var solape chan bool // nil: no es geometría fina
+	seSolapa := false
 	var gruesas []Polilinea
 	if parImpar {
 		modo = modoParImpar
@@ -907,19 +907,13 @@ func (it *Interprete) rellenar(parImpar bool) {
 		orientarPiezas(ps, areas)
 		ps = simplificarAristas(ps)
 		// El solape se mide mientras se preparan las líneas (las dos cosas solo leen ps).
-		solape = make(chan *mapaSolape, 1)
-		go func() {
-			if solapeFino(ps) < maxSinSolape {
-				solape <- medirSolape(ps, lim)
-			} else {
-				solape <- nil
-			}
-		}()
+		solape = make(chan bool, 1)
+		go func() { solape <- solapeFino(ps) < maxSinSolape }()
 	}
 	l := it.lineas.Reiniciar()
 	LineasRelleno(ps, l)
 	if solape != nil {
-		if mapa = <-solape; mapa != nil {
+		if seSolapa = <-solape; seSolapa {
 			modo = modoDensidad
 		} else if gruesas != nil { // sin solapes, todo junto es exacto
 			LineasRelleno(gruesas, l)
@@ -929,7 +923,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if tiempos {
 		t2 = time.Now()
 	}
-	if col, ok := it.pinturaEncolable(&it.gs.Relleno, cajaLineas(l)); ok && mapa == nil && it.hueco == nil {
+	if col, ok := it.pinturaEncolable(&it.gs.Relleno, cajaLineas(l)); ok && !seSolapa && it.hueco == nil {
 		if it.dest.encolarLineas(l, lim, modo, col, it.gs.AlfaR) {
 			return
 		}
@@ -937,8 +931,8 @@ func (it *Interprete) rellenar(parImpar bool) {
 		it.dest.vaciarCola()
 	}
 	cov := RasterizarModo(l, lim, modo)
-	if mapa != nil && cov != nil {
-		mapa.aplicar(cov)
+	if seSolapa && cov != nil {
+		corregirSolapes(ps, cov)
 	}
 	if gruesas != nil {
 		l = it.lineas.Reiniciar()
