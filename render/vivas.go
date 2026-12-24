@@ -153,7 +153,7 @@ func (t *fichas) buscarVivas() {
 		case clTf:
 			vivo = !fuente
 			// Un nombre tal cual y un número, en ese orden.
-			if x := int(o.x) - 1; nx == 1 && nn == 1 && t.otros[x].t == tNombre && t.otrosN[x] == o.n-1 {
+			if x := int(o.x) - 1; nx == 1 && nn == 1 && t.otros[x].t == tNombre && t.otros[x].n == o.n-1 {
 				fuente = true
 			}
 		case clTm:

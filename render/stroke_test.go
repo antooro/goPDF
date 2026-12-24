@@ -119,7 +119,7 @@ func TestTrazoLongitudCero(t *testing.T) {
 func TestTrazarDirecto(t *testing.T) {
 	r := rand.New(rand.NewSource(5))
 	lim := IRect{0, 0, 400, 300}
-	for caso := range 4 {
+	for caso := range 6 {
 		var tr Trazado
 		x, y := 200.0, 150.0
 		for k := 0; len(tr.Ops) < 1<<19+1000; k++ {
@@ -134,7 +134,7 @@ func TestTrazarDirecto(t *testing.T) {
 				tr.Linea(x, y)
 			}
 		}
-		e := Estilo{Ancho: []float64{0.02, 0.6}[caso/2], Cap: caso % 3, Join: caso % 3, Inglete: 10}
+		e := Estilo{Ancho: []float64{0.02, 0.6, 0.01}[caso/2], Cap: caso % 3, Join: caso % 3, Inglete: 10}
 		ctm := Matriz{1, 0, 0, -1, 0, 300}
 		a, ok := trazarDirecto(&tr, ctm, e, lim)
 		if !ok {

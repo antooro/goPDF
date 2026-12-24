@@ -74,6 +74,8 @@ type Lineas struct {
 	// Memoria de trabajo de circulo (aparte: no hace falta ponerla a cero en cada llamada).
 	tmp    *[128]float64
 	limpio []float64 // memoria de trabajo de trazarPoli
+	// directa: si no es nil, los segmentos se suman ahí en vez de añadirse (ver trazarDirecto).
+	directa *areasDirectas
 }
 
 // NSegs: número de segmentos, con los de los trozos.
@@ -412,6 +414,147 @@ func integrar(acc []float32, rng []int32, out []float32, w, h, ya, yb int, modo 
 			}
 		}
 	}
+}
+
+// areasDirectas: dónde se acumulan áreas (ver acumular): w x h píxeles desde (ox, oy).
+type areasDirectas struct {
+	acc          []float32
+	rng          []int32
+	ox, oy, w, h int
+}
+
+// maxFilamento: ancho en píxeles por debajo del que un segmento se suma como un filamento.
+const maxFilamento = 1.0 / 64
+
+// filamento suma un segmento de (x0, y0) a (x1, y1) tan estrecho que su contorno serían dos lados casi iguales que
+// se restan: reparte su área entre los píxeles que cruza su eje, según el tramo que hay en cada uno. Se aparta de la
+// cobertura exacta solo donde cambia de píxel, y muy poco. El signo es el que dejan los
+// contornos de poligono (se suman en la misma rejilla).
+//
+// No vale para los que van casi a lo largo de una fila o columna: por el borde entre dos píxeles, su área se reparte
+// entre los dos. Ver segmento.
+func (g *areasDirectas) filamento(x0, y0, x1, y1, area float64) {
+	x0, y0, x1, y1 = x0-float64(g.ox), y0-float64(g.oy), x1-float64(g.ox), y1-float64(g.oy)
+	fw, fh := float64(g.w), float64(g.h)
+	if !(x0 >= 0 && x1 >= 0 && y0 >= 0 && y1 >= 0 && x0 < fw && x1 < fw && y0 < fh && y1 < fh) {
+		a, b := tramoVisible(x0, y0, x1, y1, &Rect{0, 0, fw, fh})
+		if !(a < b) {
+			return
+		}
+		dx, dy := x1-x0, y1-y0
+		x0, y0, x1, y1 = x0+a*dx, y0+a*dy, x0+b*dx, y0+b*dy
+		x0, x1 = clampf(x0, 0, fw), clampf(x1, 0, fw)
+		y0, y1 = clampf(y0, 0, fh), clampf(y1, 0, fh)
+		area *= b - a
+	}
+	cx, cy, fx, fy := int(x0), int(y0), int(x1), int(y1)
+	if cx == fx && cy == fy {
+		g.pixel(cx, cy, area)
+		return
+	}
+	dx, dy := x1-x0, y1-y0
+	// Los cortes con las columnas y con las filas, por orden: el siguiente de cada uno y cuánto hay entre dos.
+	tx, ty, px, py := 2.0, 2.0, 0.0, 0.0
+	sx, sy := 1, 1
+	if cx != fx {
+		px = 1 / math.Abs(dx)
+		if dx > 0 {
+			tx = (float64(cx+1) - x0) * px
+		} else {
+			sx = -1
+			tx = (x0 - float64(cx)) * px
+		}
+	}
+	if cy != fy {
+		py = 1 / math.Abs(dy)
+		if dy > 0 {
+			ty = (float64(cy+1) - y0) * py
+		} else {
+			sy = -1
+			ty = (y0 - float64(cy)) * py
+		}
+	}
+	t := 0.0
+	for n := (fx-cx)*sx + (fy-cy)*sy; n > 0; n-- {
+		if tx < ty {
+			g.pixel(cx, cy, area*(tx-t))
+			t = tx
+			tx += px
+			cx += sx
+		} else {
+			g.pixel(cx, cy, area*(ty-t))
+			t = ty
+			ty += py
+			cy += sy
+		}
+	}
+	g.pixel(cx, cy, area*(1-t))
+}
+
+// rect suma el rectángulo derecho de esquinas opuestas (x0, y0) y (x1, y1): lo mismo que acumular sus dos lados
+// verticales (los horizontales no aportan nada).
+func (g *areasDirectas) rect(x0, y0, x1, y1 float64) {
+	if x0 > x1 {
+		x0, x1 = x1, x0
+	}
+	if y0 > y1 {
+		y0, y1 = y1, y0
+	}
+	x0, x1 = max(x0-float64(g.ox), 0), min(x1-float64(g.ox), float64(g.w))
+	y0, y1 = max(y0-float64(g.oy), 0), min(y1-float64(g.oy), float64(g.h))
+	if !(x0 < x1 && y0 < y1) {
+		return // fuera (o NaN)
+	}
+	a, b := int(x0), int(x1)
+	fa, fb := float32(x0-float64(a)), float32(x1-float64(b))
+	st := g.w + 2
+	for y := int(y0); float64(y) < y1; y++ {
+		d := float32(min(float64(y+1), y1) - max(float64(y), y0))
+		q := g.rng[2*y : 2*y+2 : 2*y+2]
+		q[0], q[1] = min(q[0], int32(a)), max(q[1], int32(b+1))
+		f := g.acc[y*st+a : y*st+b+2]
+		t, u := d*fa, d*fb
+		f[0] -= d - t
+		f[1] -= t
+		f[b-a] += d - u
+		f[b-a+1] += u
+	}
+}
+
+// segmento suma el rectángulo de eje (ax, ay)-(bx, by) y media anchura (nx, ny), en el espacio de m, que en píxeles
+// mide como mucho ancho a lo ancho. Falso si hay que hacerlo con su contorno.
+func (g *areasDirectas) segmento(m Matriz, ax, ay, bx, by, nx, ny, ancho float64) bool {
+	ux, uy := m.Aplicar(ax, ay)
+	vx, vy := m.Aplicar(bx, by)
+	dx, dy := math.Abs(vx-ux), math.Abs(vy-uy)
+	if dx == 0 || dy == 0 {
+		if m[1] == 0 && m[2] == 0 || m[0] == 0 && m[3] == 0 {
+			px, py := m.Aplicar(ax+nx, ay+ny)
+			qx, qy := m.Aplicar(bx-nx, by-ny)
+			g.rect(px, py, qx, qy)
+			return true
+		}
+		return false
+	}
+	if ancho > maxFilamento || min(dx, dy) < 8*ancho {
+		return false
+	}
+	g.filamento(ux, uy, vx, vy, 2*math.Abs(((bx-ax)*ny-(by-ay)*nx)*m.Det()))
+	return true
+}
+
+// pixel suma area a la cobertura de un píxel.
+func (g *areasDirectas) pixel(x, y int, area float64) {
+	if uint(x) >= uint(g.w) || uint(y) >= uint(g.h) {
+		return
+	}
+	a := float32(area)
+	f := g.acc[y*(g.w+2)+x:]
+	f = f[:2:2]
+	f[0] -= a
+	f[1] += a
+	q := g.rng[2*y : 2*y+2 : 2*y+2]
+	q[0], q[1] = min(q[0], int32(x)), max(q[1], int32(x+1))
 }
 
 // acumular reparte el área con signo de cada segmento en acc (w+2 columnas por fila), relativo a (ox, oy).

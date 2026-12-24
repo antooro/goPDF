@@ -276,6 +276,7 @@ func trazarDirecto(t *Trazado, ctm Matriz, e Estilo, r IRect) (*Cobertura, bool)
 			acc, rng := pedirAcc((w+2)*h), rangosVacios(h)
 			accs[c], rngs[c] = acc, rng
 			lh := NuevasLineas()
+			lh.directa = &areasDirectas{acc: acc, rng: rng, ox: r.X0, oy: r.Y0, w: w, h: h}
 			var out []Polilinea
 			var buf []float64
 			for a, pa := 0, 0; a < len(ops); {
@@ -592,6 +593,9 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 			if k == segs-1 {
 				bx, by = bx+ex, by+ey
 			}
+		}
+		if l.directa != nil && l.directa.segmento(m, ax, ay, bx, by, nx, ny, 2*hw*esc) {
+			continue
 		}
 		poligono(l, m, []float64{ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny})
 	}

@@ -632,6 +632,14 @@ func huffman[T uint16 | byte](f *inflador, out []T, sinVentana bool) ([]T, error
 				for k := 0; k < n; k += 4 {
 					*(*uint64)(unsafe.Add(base, 2*(o+k))) = v
 				}
+			} else if dist >= 16 {
+				// Las primeras 16 sin preguntar: casi ninguna coincidencia es más larga.
+				a := *(*[4]uint64)(unsafe.Add(base, 2*desde))
+				*(*[4]uint64)(unsafe.Add(base, 2*o)) = a
+				for k := 16; k < n; k += 16 {
+					a := *(*[4]uint64)(unsafe.Add(base, 2*(desde+k)))
+					*(*[4]uint64)(unsafe.Add(base, 2*(o+k))) = a
+				}
 			} else if dist >= 8 {
 				a := *(*[2]uint64)(unsafe.Add(base, 2*desde))
 				*(*[2]uint64)(unsafe.Add(base, 2*o)) = a
