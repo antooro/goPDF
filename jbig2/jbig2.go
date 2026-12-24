@@ -16,7 +16,8 @@ var (
 
 const (
 	maxLado  = 1 << 20
-	maxGasto = 600e6 // trabajo que se admite por imagen, en píxeles aritméticos: un A0 a 600 ppp
+	maxJunto = 1 << 26 // de la fila de símbolos de un diccionario: son muchos, uno al lado de otro
+	maxGasto = 600e6   // trabajo que se admite por imagen, en píxeles aritméticos: un A0 a 600 ppp
 )
 
 // Imagen es el resultado: un bit por píxel, 1 = negro, el píxel de la izquierda en el bit de más peso; Paso palabras
@@ -59,8 +60,10 @@ func (q *deco) gastar(n int) {
 }
 
 // cabe comprueba las medidas de un mapa antes de hacerlo.
-func (q *deco) cabe(w, h int) {
-	if w < 0 || h < 0 || w > maxLado || h > maxLado {
+func (q *deco) cabe(w, h int) { q.cabeHasta(w, h, maxLado) }
+
+func (q *deco) cabeHasta(w, h, ancho int) {
+	if w < 0 || h < 0 || w > ancho || h > maxLado {
 		panic(errMal)
 	}
 	q.gastar((w+63)&^63*h/16 + 64)

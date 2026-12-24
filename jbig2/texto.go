@@ -229,7 +229,7 @@ func (p *diccionario) decodificar(q *deco, d []byte, cxG, cxR []uint8) []*mapa {
 		}
 		if p.huff && !p.agrega && len(anchos) > 0 {
 			// Los símbolos de la misma altura van en un solo mapa, uno al lado de otro.
-			q.cabe(suma, alto)
+			q.cabeHasta(suma, alto, maxJunto)
 			n := p.bm.valor(l)
 			var junto *mapa
 			if n == 0 {

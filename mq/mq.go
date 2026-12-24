@@ -47,8 +47,9 @@ type Lector struct {
 }
 
 // Agotado dice si los datos se acabaron hace tanto que lo que se decodifique ya no significa nada: quien codifica puede
-// ahorrarse los últimos octetos, pero no tantos.
-func (m *Lector) Agotado() bool { return m.sobra > 64 }
+// ahorrarse los últimos octetos, pero no tantos. Si paró en una marca que está en los datos (y no en los dos 0xFF
+// añadidos), el flujo está entero: lo que falta son unos, por muchos que sean.
+func (m *Lector) Agotado() bool { return m.sobra > 64 && m.p+1 >= len(m.d)-2 }
 
 // El intervalo (a) y el código (c) van fuera, en variables de quien decodifica, para que vivan en registros. El caso
 // corriente (cae en el subintervalo de arriba y no hay que renormalizar) se escribe en cada sitio, como en Bit; los
