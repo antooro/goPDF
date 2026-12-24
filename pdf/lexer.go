@@ -8,8 +8,9 @@ import (
 
 // Clases de carácter de la especificación (7.2.2).
 var (
-	esBlanco [256]bool
-	esDelim  [256]bool
+	esBlanco  [256]bool
+	esDelim   [256]bool
+	esRegular [256]bool
 )
 
 func init() {
@@ -19,12 +20,15 @@ func init() {
 	for _, c := range []byte("()<>[]{}/%") {
 		esDelim[c] = true
 	}
+	for c := range esRegular {
+		esRegular[c] = !esBlanco[c] && !esDelim[c]
+	}
 }
 
 // EsBlanco y EsDelim se exportan para el lector de contenidos.
 func EsBlanco(c byte) bool  { return esBlanco[c] }
 func EsDelim(c byte) bool   { return esDelim[c] }
-func EsRegular(c byte) bool { return !esBlanco[c] && !esDelim[c] }
+func EsRegular(c byte) bool { return esRegular[c] }
 
 // SaltarBlancos avanza sobre blancos y comentarios.
 func SaltarBlancos(b []byte, i int) int {

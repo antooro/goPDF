@@ -196,6 +196,28 @@ func (t *tablaH) construir(long []uint8, bitsP uint, val []uint32) error {
 	return nil
 }
 
+// Entradas de literales de la tabla primaria tras parear: el bit 31, cuántos literales da (1 o 2) en los bits 24-25, y
+// los literales en los bits 8-15 y 16-23. La longitud (bits 0-7) es la de los dos códigos juntos.
+const esLiteral = 1 << 31
+
+// parear marca las entradas de literales de la tabla primaria y, donde caben los códigos de dos seguidos, pone los
+// dos: en el texto (cifras de 3 o 4 bits) una consulta da casi siempre dos octetos.
+func (t *tablaH) parear() {
+	// De arriba abajo: la entrada del segundo código está siempre en un índice menor, aún sin tocar.
+	for i := len(t.prim) - 1; i >= 0; i-- {
+		e := t.prim[i]
+		ln := e & 0xFF
+		if ln == 0 || e>>8 >= 256 {
+			continue
+		}
+		v := esLiteral | 1<<24 | e
+		if e2 := t.prim[i>>ln]; e2&0xFF != 0 && e2>>8 < 256 && uint(ln+e2&0xFF) <= t.bitsP {
+			v = esLiteral | 2<<24 | e2>>8<<16 | e&0xFF00 | (ln + e2&0xFF)
+		}
+		t.prim[i] = v
+	}
+}
+
 func invertir(c uint32, l uint) uint32 {
 	var r uint32
 	for i := uint(0); i < l; i++ {
@@ -290,6 +312,7 @@ func (f *inflador) cabecera() (tipo int, final bool, err error) {
 				}
 			}
 			f.lit.construir(ls[:], bitsLit, valLit[:])
+			f.lit.parear()
 			var ds [30]uint8
 			for i := range ds {
 				ds[i] = 5
@@ -371,6 +394,7 @@ func (f *inflador) dinamica() error {
 	if err := f.lit.construir(ls[:hlit], bitsLit, valLit[:hlit]); err != nil {
 		return err
 	}
+	f.lit.parear()
 	if err := f.dis.construir(ls[hlit:], bitsDist, valDist[:len(ls)-hlit]); err != nil {
 		return err
 	}
@@ -469,6 +493,29 @@ func huffman[T uint16 | byte](f *inflador, out []T, sinVentana bool) ([]T, error
 			}
 			e = lp[buf&(1<<bitsLit-1)]
 		}
+		// Hasta tres entradas de literales sin recargar (dos dejan 24 bits o más, bastantes para un símbolo de longitud
+		// con sus bits extra). Se escriben siempre dos octetos y se avanza lo que diga la entrada.
+		if int32(e) < 0 {
+			out[o], out[o+1] = T(uint8(e>>8)), T(uint8(e>>16))
+			o += int(e >> 24 & 3)
+			buf >>= e & 0xFF
+			nbit -= uint(e & 0xFF)
+			e = lp[buf&(1<<bitsLit-1)]
+			if int32(e) < 0 {
+				out[o], out[o+1] = T(uint8(e>>8)), T(uint8(e>>16))
+				o += int(e >> 24 & 3)
+				buf >>= e & 0xFF
+				nbit -= uint(e & 0xFF)
+				e = lp[buf&(1<<bitsLit-1)]
+				if int32(e) < 0 {
+					out[o], out[o+1] = T(uint8(e>>8)), T(uint8(e>>16))
+					o += int(e >> 24 & 3)
+					buf >>= e & 0xFF
+					nbit -= uint(e & 0xFF)
+					continue
+				}
+			}
+		}
 		ln := e & 0xFF
 		if ln == 0 {
 			if e == 0 {
@@ -494,16 +541,6 @@ func huffman[T uint16 | byte](f *inflador, out []T, sinVentana bool) ([]T, error
 		if sym < 256 {
 			out[o] = T(sym)
 			o++
-			// Un segundo literal sin recargar, si hay bits de sobra (y quedan bitsLit para la vuelta siguiente).
-			if nbit >= 15+bitsLit {
-				e = lp[buf&(1<<bitsLit-1)]
-				if ln = e & 0xFF; ln != 0 && e>>8 < 256 {
-					buf >>= ln
-					nbit -= uint(ln)
-					out[o] = T(e >> 8)
-					o++
-				}
-			}
 			continue
 		}
 		if sym == 256 {

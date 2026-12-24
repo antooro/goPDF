@@ -372,7 +372,7 @@ var sinFondoAplazado = os.Getenv("GOPDF_SINFONDO") != ""
 // que aByte, sin saltos y de cuatro en cuatro píxeles (doce bytes en tres escrituras).
 func convertirRGB(P []float32, out []byte) {
 	n := min(len(out)/3, len(P)/4)
-	i := 0
+	i := convertirVarios(P, out, n)
 	for ; i+4 <= n; i += 4 {
 		p := P[4*i : 4*i+16 : 4*i+16]
 		o := out[3*i : 3*i+12 : 3*i+12]

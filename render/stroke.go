@@ -19,8 +19,8 @@ type Estilo struct {
 
 // Trazar convierte el trazado en segmentos de relleno (regla no nula) en dispositivo. Devuelve también un
 // factor de tinta: cuando el patrón de guiones es mucho más fino que un píxel, se dibuja la línea continua
-// con la proporción de guion como alfa.
-func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas) float64 {
+// con la proporción de guion como alfa. Si se da lim, no hace falta lo que quede fuera.
+func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	esc := ctm.EscalaMax()
 	if esc <= 0 || math.IsNaN(esc) {
 		return 1
@@ -78,7 +78,15 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas) float64 {
 	}
 	ps := t.Aplanar(Identidad, tol)
 	if conGuiones {
-		ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, esc, e.Cap)
+		var ver *Rect
+		if inv, ok := ctm.Inversa(); ok && len(lim) > 0 {
+			// Lo visible, en el espacio del trazado y con lo que puedan sobresalir remates e ingletes.
+			r := lim[0]
+			v := Rect{float64(r.X0) - 2, float64(r.Y0) - 2, float64(r.X1) + 2, float64(r.Y1) + 2}.Transformar(inv)
+			m := hw * max(2, e.Inglete)
+			ver = &Rect{v.X0 - m, v.Y0 - m, v.X1 + m, v.Y1 + m}
+		}
+		ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, ver)
 	}
 	if nh := runtime.NumCPU(); len(ps) >= 4096 && nh > 1 {
 		// Muchos subtrazados: cada hilo hace los contornos de un tramo seguido y luego se juntan en el
@@ -210,6 +218,83 @@ func trazarPorTramos(t *Trazado, hw float64, e Estilo, ctm Matriz, l *Lineas, fi
 	}
 }
 
+// tramosDirectos: en cuántas partes se reparte un trazo de trazarDirecto. Fijo, para que las sumas salgan igual con
+// cualquier número de núcleos.
+const tramosDirectos = 16
+
+// trazarDirecto hace el contorno y la cobertura de un trazado enorme (dentro de r) sin guardar sus segmentos, que
+// pueden ser cientos de MB: cada tramo acumula las áreas según hace los contornos, y al final se suman los tramos.
+// Falso si el trazo no es de los que lo aprovechan, y entonces no ha hecho nada.
+func trazarDirecto(t *Trazado, ctm Matriz, e Estilo, r IRect) (*Cobertura, bool) {
+	esc, escMin := ctm.EscalaMax(), math.Sqrt(math.Abs(ctm.Det()))
+	w, h := r.W(), r.H()
+	if len(e.Guiones) > 0 || len(t.Ops) < 1<<19 || runtime.NumCPU() == 1 || r.Vacio() || (w+2)*h > len(t.Ops)*4 ||
+		!(escMin > 0) || math.IsInf(esc, 0) || e.Ancho*escMin < 1e-9 {
+		return nil, false
+	}
+	hw, tol := e.Ancho/2, 0.1/esc
+	fino := hw*escMin < 0.25
+	cortes, usa := t.tramos(tramosDirectos)
+	nt := len(cortes) - 1
+	accs, rngs := make([][]float32, nt), make([][]int32, nt)
+	var wg sync.WaitGroup
+	for c := 0; c < nt; c++ {
+		wg.Add(1)
+		go func(c int) {
+			defer wg.Done()
+			ops, P := t.Ops[cortes[c]:cortes[c+1]], t.P[usa[c]:usa[c+1]]
+			acc, rng := pedirAcc((w+2)*h), rangosVacios(h)
+			accs[c], rngs[c] = acc, rng
+			lh := NuevasLineas()
+			var out []Polilinea
+			var buf []float64
+			for a, pa := 0, 0; a < len(ops); {
+				b := min(a+loteTramo/4, len(ops))
+				for b < len(ops) && ops[b] != opMover {
+					b++
+				}
+				pb := pa + numerosOps(ops[a:b])
+				out, buf = t.aplanarOps(ops[a:b], P[pa:pb], Identidad, tol, out[:0], buf[:0])
+				for k := 0; k < len(out); k += 256 {
+					lh.S = lh.S[:0]
+					for _, p := range out[k:min(k+256, len(out))] {
+						trazarPoli(p, hw, e, ctm, lh, fino, esc)
+					}
+					acumular(lh.S, acc, rng, r.X0, r.Y0, w, h, 0, h)
+				}
+				a, pa = b, pb
+			}
+		}(c)
+	}
+	wg.Wait()
+	cov := &Cobertura{R: r, A: pedirCov(w * h), Fil: rngs[0]}
+	st := w + 2
+	paralelo(0, h, w*h*nt, func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			q := rngs[0][2*y : 2*y+2]
+			d := accs[0][y*st : y*st+st]
+			for c := 1; c < nt; c++ {
+				x0, x1 := rngs[c][2*y], rngs[c][2*y+1]
+				if x0 > x1 {
+					continue
+				}
+				x1 = min(x1+1, int32(st-1))
+				f := accs[c][y*st+int(x0) : y*st+int(x1)+1]
+				o := d[x0:][:len(f)]
+				for i, v := range f {
+					o[i] += v
+				}
+				q[0], q[1] = min(q[0], x0), max(q[1], rngs[c][2*y+1])
+			}
+		}
+		integrar(accs[0], rngs[0], cov.A, w, h, ya, yb, modoNoNulo)
+	})
+	for c := range accs {
+		devolverAcc(accs[c], rngs[c], w)
+	}
+	return cov, true
+}
+
 // segsEstimados: floats de segmentos que dejan los contornos de ps (un cuadrilátero por tramo, más la
 // unión si no es fino), para reservar de una vez en vez de crecer copiando (la memoria que no se llega a
 // tocar no cuesta nada).
@@ -224,7 +309,30 @@ func segsEstimados(ps []Polilinea, fino bool) int {
 	return 32*n + 64
 }
 
-func aplicarGuiones(ps []Polilinea, g []float64, fase, total, esc float64, remate int) []Polilinea {
+// minSalto: periodos seguidos fuera de lo visible a partir de los que se saltan sin cortar los guiones uno a uno.
+const minSalto = 64
+
+// tramoVisible da entre qué posiciones (0 a 1) del segmento está dentro de r; si no lo toca, da 1, 1.
+func tramoVisible(x0, y0, x1, y1 float64, r *Rect) (float64, float64) {
+	a, b := 0.0, 1.0
+	for _, e := range [2][4]float64{{x0, x1 - x0, r.X0, r.X1}, {y0, y1 - y0, r.Y0, r.Y1}} {
+		if e[1] == 0 {
+			if e[0] < e[2] || e[0] > e[3] {
+				return 1, 1
+			}
+			continue
+		}
+		p, q := (e[2]-e[0])/e[1], (e[3]-e[0])/e[1]
+		a, b = max(a, min(p, q)), min(b, max(p, q))
+	}
+	if !(a < b) {
+		return 1, 1
+	}
+	return a, b
+}
+
+// aplicarGuiones corta las polilíneas en guiones. Los que caen lejos de ver (si no es nil) no se hacen.
+func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate int, ver *Rect) []Polilinea {
 	var out []Polilinea
 	n := len(g)
 	if n%2 == 1 {
@@ -257,7 +365,22 @@ func aplicarGuiones(ps []Polilinea, g []float64, fase, total, esc float64, remat
 			x0, y0, x1, y1 := pts[i], pts[i+1], pts[i+2], pts[i+3]
 			lseg := math.Hypot(x1-x0, y1-y0)
 			pos := 0.0
+			va, vb := 0.0, lseg
+			if ver != nil && lseg > minSalto*total {
+				va, vb = tramoVisible(x0, y0, x1, y1, ver)
+				va, vb = va*lseg, vb*lseg
+			}
 			for lseg-pos > restante {
+				if !on && (pos < va || pos > vb) {
+					// En un hueco y fuera de la vista: tantos periodos enteros como quepan hasta lo visible o el final.
+					hasta := lseg
+					if pos < va {
+						hasta = va
+					}
+					if q := math.Floor((hasta-pos)/total) - 2; q >= minSalto {
+						pos += q * total
+					}
+				}
 				pos += restante
 				t := pos / lseg
 				x, y := x0+(x1-x0)*t, y0+(y1-y0)*t

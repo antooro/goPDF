@@ -67,6 +67,19 @@ func (t *Trazado) ultima() uint8 {
 	return t.pre - 1 // opNada si no hay nada antes
 }
 
+// sitio deja hueco para un punto. En los trazados grandes, sin append: al crecer pone a cero lo que sobra, y son
+// decenas de MB que quizá no se lleguen a tocar.
+func (t *Trazado) sitio() {
+	if cap(t.P)-len(t.P) < 2 && len(t.P) >= 1<<15 {
+		p := make([]float64, len(t.P), 4*len(t.P))
+		copy(p, t.P)
+		t.P = p
+		o := make([]uint8, len(t.Ops), max(cap(t.Ops), 4*len(t.Ops)))
+		copy(o, t.Ops)
+		t.Ops = o
+	}
+}
+
 func (t *Trazado) Mover(x, y float64) {
 	// Un moveto tras otro sustituye al anterior.
 	if t.ligero {
@@ -80,6 +93,7 @@ func (t *Trazado) Mover(x, y float64) {
 		if n == 0 && t.pre == opMover+1 {
 			t.quitarPre = true
 		}
+		t.sitio()
 		t.Ops = append(t.Ops, opMover)
 		t.P = append(t.P, x, y)
 	}
@@ -96,6 +110,7 @@ func (t *Trazado) Linea(x, y float64) {
 		t.nl++
 		t.ultL = opLinea
 	} else {
+		t.sitio()
 		t.Ops = append(t.Ops, opLinea)
 		t.P = append(t.P, x, y)
 	}

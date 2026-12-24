@@ -793,7 +793,7 @@ func (it *Interprete) coberturaTrazo() *Cobertura {
 		return nil
 	}
 	l := it.lineas.Reiniciar()
-	tinta := float32(Trazar(&it.tr, it.gs.CTM, it.gs.Estilo, l))
+	tinta := float32(Trazar(&it.tr, it.gs.CTM, it.gs.Estilo, l, lim))
 	cov := Rasterizar(l, lim, false)
 	if cov != nil && tinta < 1 {
 		for i := range cov.A {
@@ -1067,7 +1067,7 @@ func (it *Interprete) trazar() {
 	if tiempos {
 		t0 = time.Now()
 	}
-	tinta := Trazar(&it.tr, it.gs.CTM, it.gs.Estilo, l)
+	tinta := Trazar(&it.tr, it.gs.CTM, it.gs.Estilo, l, lim)
 	if tiempos {
 		t1 = time.Now()
 	}
@@ -1203,8 +1203,12 @@ func (it *Interprete) trazarAparte(lim, caja IRect) bool {
 				}
 			}
 		}()
+		if cov, ok := trazarDirecto(&tr, ctm, est, caja.Interseca(lim)); ok {
+			fut.cov, fut.tinta = cov, 1
+			return
+		}
 		l := NuevasLineas()
-		fut.tinta = float32(Trazar(&tr, ctm, est, l))
+		fut.tinta = float32(Trazar(&tr, ctm, est, l, lim))
 		fut.cov = Rasterizar(l, lim, false)
 	}()
 	return true

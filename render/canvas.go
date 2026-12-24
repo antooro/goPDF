@@ -112,8 +112,13 @@ func (c *Lienzo) Llenar(r, g, b float32) {
 	}
 	llenar := func(ya, yb int) {
 		p := c.P[4*ya*w : 4*yb*w]
-		for i := 0; i < len(p); i += 4 {
+		// Los primeros píxeles, uno a uno; los demás, copiándolos por bloques.
+		const bloque = 4 * 512
+		for i := 0; i < min(len(p), bloque); i += 4 {
 			p[i], p[i+1], p[i+2], p[i+3] = r, g, b, 1
+		}
+		for i := bloque; i < len(p); i += bloque {
+			copy(p[i:], p[:bloque])
 		}
 	}
 	if c.serie {

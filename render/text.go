@@ -1148,7 +1148,7 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 		// El ancho de línea está en espacio de usuario: se traza el glifo pasado a usuario.
 		if inv, ok := it.gs.CTM.Inversa(); ok {
 			l := NuevasLineas()
-			Trazar(transformarTrazado(tr, m.Mul(inv)), it.gs.CTM, it.gs.Estilo, l)
+			Trazar(transformarTrazado(tr, m.Mul(inv)), it.gs.CTM, it.gs.Estilo, l, lim)
 			covT = Rasterizar(l, lim, false)
 		}
 	}

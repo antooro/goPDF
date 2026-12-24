@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"crypto/sha256"
 	"math/rand"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -126,6 +127,40 @@ func TestInflarMuyComprimido(t *testing.T) {
 			// Cortado: error, no datos de menos dados por buenos.
 			if _, err := inflarParalelo(raw[:len(raw)/2], nil, func(int64, []byte) {}); err == nil {
 				t.Fatal("un flujo cortado no da error")
+			}
+		}
+	}
+}
+
+// Texto casi sin repeticiones (dos literales por entrada de la tabla): entero sale igual, y cortado por cualquier sitio
+// da error, sin leer de más, y lo recuperado es el principio de lo que había.
+func TestInflarLiteralesCortado(t *testing.T) {
+	r := rand.New(rand.NewSource(11))
+	for caso := range 6 {
+		orig := make([]byte, 30000)
+		simbolos := []int{2, 3, 10, 14, 70, 256}[caso]
+		for i := range orig {
+			orig[i] = byte(r.Intn(simbolos) + 40*min(caso, 1))
+		}
+		var z bytes.Buffer
+		w, _ := zlib.NewWriterLevel(&z, []int{zlib.HuffmanOnly, 9}[caso%2])
+		w.Write(orig)
+		w.Close()
+		o := &salidaTrozo{}
+		if _, err := descomprimirTrozo(z.Bytes(), 16, -1, true, o); err != nil || !bytes.Equal(o.post[o.salto:], orig) {
+			t.Fatalf("caso %d entero: %d bytes, %v", caso, o.largo(), err)
+		}
+		for range 300 {
+			n := 2 + r.Intn(z.Len()-7) // sin contar la suma final
+			if _, err := descomprimirTrozo(slices.Clone(z.Bytes()[:n]), 16, -1, true, &salidaTrozo{}); err == nil {
+				t.Fatalf("caso %d cortado en %d de %d: sin error", caso, n, z.Len())
+			}
+			var sal []byte
+			inflarSecuencial(slices.Clone(z.Bytes()[:n]), 0, func(off int64, b []byte) {
+				sal = append(sal[:off], b...)
+			})
+			if !bytes.HasPrefix(orig, sal) {
+				t.Fatalf("caso %d cortado en %d: %d bytes que no son el principio", caso, n, len(sal))
 			}
 		}
 	}
