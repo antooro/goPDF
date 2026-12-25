@@ -91,7 +91,8 @@ type Interprete struct {
 	fondo *Lienzo
 	// enBandas: dibuja una banda de la página (ver dibujarPorBandas). Las cachés cuyo contenido depende de
 	// quién las llena primero (grupos, teselas) no se usan: ver salirDeBandas.
-	enBandas *atomic.Bool
+	enBandas *controlBandas
+	enCopia  bool // dibuja una copia para las cachés (ver copiaBandas)
 	// colaParaQuienLlama: al acabar el contenido no se vacía la cola del lienzo; la pinta quien llama (la
 	// página la pinta y la convierte a RGB en una sola pasada, ver Lienzo.vaciarYConvertir).
 	colaParaQuienLlama bool

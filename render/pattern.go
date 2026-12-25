@@ -56,6 +56,8 @@ type teselaClave struct {
 	s          *pdf.Stream
 	a, b, c, d int64
 	r, g, bb   int32
+	exacta     Matriz     // ver claveExacta
+	color      [3]float32 // lo mismo
 }
 
 type tesela struct {
@@ -134,7 +136,7 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color, r IRect) Fuente {
 	f.alinear()
 	if l := math.Sqrt(math.Abs(inv.Det()) / (xs * ys) * float64(t.w) * float64(t.h)); f.al == nil && l > 1.5 {
 		f.n = muestrasTesela(l)
-		if r.W()*r.H() > t.w*t.h/4 {
+		if r.W()*r.H() > t.w*t.h/4 || it.enBandas != nil { // r es lo de la banda, y todas tienen que hacer lo mismo
 			f.filtrada = f.filtrar()
 		}
 	}
@@ -207,11 +209,13 @@ func celdasCerca(a, b, origen float64) (float64, float64) {
 
 // teselaPatron dibuja (o recupera) una celda del patrón.
 func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs, ys, sx, sy float64) *tesela {
-	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3])}
-	it.salirDeBandas()
+	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3]), exacta: it.claveExacta(Matriz{D[0], D[1], D[2], D[3]})}
 	pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"]))
 	if pt == 2 {
 		k.r, k.g, k.bb = int32(col.r*1e4), int32(col.g*1e4), int32(col.b*1e4)
+		if it.enBandas != nil {
+			k.color = [3]float32{col.r, col.g, col.b}
+		}
 	}
 	it.c.mu.Lock()
 	t, ok := it.c.teselas[k]
@@ -226,6 +230,12 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 		return nil
 	}
 	defer it.salir()
+	return copiaBandas(it, it.c.teselas, k, func() *tesela {
+		return it.dibujarTesela(p, col, pt, bx0, by0, xs, ys, sx, sy)
+	}, func(t *tesela) { t.pag = it.c.pag })
+}
+
+func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs, ys, sx, sy float64) *tesela {
 	f := escalaTesela(sx, sy)
 	w := int(math.Ceil(sx * f))
 	h := int(math.Ceil(sy * f))
@@ -261,11 +271,12 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 			}
 			h := it.subinterprete(l, gs, p.Recursos)
 			h.baseFija = &ctm
+			h.enCopia = true
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)
 		}
 	}
-	t = &tesela{w: w, h: h, px: l.P}
+	t := &tesela{w: w, h: h, px: l.P}
 	var s [4]float64
 	for i := 0; i < len(l.P); i += 4 {
 		for c := 0; c < 4; c++ {
@@ -276,10 +287,6 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 	for c := 0; c < 4; c++ {
 		t.media[c] = float32(s[c] / n)
 	}
-	it.c.mu.Lock()
-	t.pag = it.c.pag
-	it.c.teselas[k] = t
-	it.c.mu.Unlock()
 	return t
 }
 
@@ -297,10 +304,17 @@ func (it *Interprete) mejorDirecto(p *Patron, r IRect) bool {
 	if !(sx*sy > maxEnTesela) || rejillaEntera(D, sx, sy) {
 		return false
 	}
-	// r y el cupo dependen de lo que pinta la página entera, no de una banda.
-	it.salirDeBandas()
 	celdas := float64(r.W()) * float64(r.H()) / (sx * sy)
-	if celdas < 0.25 || it.directas[p.St]+celdas+1 > maxDirectas {
+	if it.enBandas != nil {
+		// r es lo que cae en la banda, y todas tienen que decidir lo mismo: por las celdas que caben en la página. Si
+		// una llega al cupo, la página entera.
+		if it.enBandas.pixeles/(sx*sy)+1 > maxDirectas {
+			return false
+		}
+		if it.directas[p.St]+celdas+1 > maxDirectas {
+			it.salirDeBandas()
+		}
+	} else if celdas < 0.25 || it.directas[p.St]+celdas+1 > maxDirectas {
 		return false
 	}
 	it.directas[p.St] += celdas + 1

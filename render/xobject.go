@@ -33,7 +33,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		gs.Rec.compartido = true
 	}
 	it.vaciarPend()
-	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, directas: it.directas, colorFijo: it.colorFijo}
+	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, directas: it.directas, colorFijo: it.colorFijo}
 	if dest == it.dest {
 		h.borde = it.borde
 	}
@@ -311,6 +311,7 @@ type grupoClave struct {
 	a, b, c, d int64
 	fx, fy     int8
 	heredado   string
+	exacta     Matriz // ver claveExacta
 }
 
 // grupoRemClave: grupo dibujado una vez por escala (potencias de raíz de 2) y estado heredado.
@@ -318,6 +319,7 @@ type grupoRemClave struct {
 	s        *pdf.Stream
 	escala   int
 	heredado string
+	exacta   Matriz // ver claveExacta
 }
 
 // estadoGrupo es el estado con el que empieza un grupo de transparencia: hereda el del Do, salvo el alfa,
@@ -355,7 +357,6 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 	if (dev.X1-dev.X0 > maxRemuestreado || dev.Y1-dev.Y0 > maxRemuestreado) && (it.sobre > 0 || !it.fusionAnidada(recursos)) {
 		return false
 	}
-	it.salirDeBandas()
 	inv, ok := ctm.Inversa()
 	if !ok {
 		return true // degenerado: no pinta nada
@@ -387,27 +388,19 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 		return false
 	}
 	W, H = max(W, 1), max(H, 1)
-	k := grupoRemClave{s, e, it.huellaHeredada()}
-	it.c.mu.Lock()
-	g, ok := it.c.gruposRem[k]
-	if ok {
-		g.pag = it.c.pag
-	}
-	it.c.mu.Unlock()
+	k := grupoRemClave{s, e, it.huellaHeredada(), it.claveExacta(Matriz{real})}
 	can := Matriz{sb, 0, 0, -sb, -sb * r.X0, sb * r.Y1}
-	if !ok {
-		g = NuevoLienzo(IRect{0, 0, W, H})
+	g := copiaBandas(it, it.c.gruposRem, k, func() *Lienzo {
+		g := NuevoLienzo(IRect{0, 0, W, H})
 		gs := it.estadoGrupo(can, nil)
 		h := it.subinterprete(g, gs, recursos)
 		h.baseFija = &can
 		h.sobre = sb / real
+		h.enCopia = true
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)
-		it.c.mu.Lock()
-		g.pag = it.c.pag
-		it.c.gruposRem[k] = g
-		it.c.mu.Unlock()
-	}
+		return g
+	}, func(g *Lienzo) { g.pag = it.c.pag })
 	// Dispositivo -> copia canónica.
 	m := inv.Mul(can)
 	zona := lim.Interseca(it.dest.R)
@@ -575,34 +568,25 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 	if dev.X1-dev.X0 > 400 || dev.Y1-dev.Y0 > 400 {
 		return nil
 	}
-	it.salirDeBandas()
 	// Desplazamiento fraccionario cuantizado a cuartos de píxel.
 	ox, oy := math.Floor(ctm[4]), math.Floor(ctm[5])
 	fx, fy := int8(math.Floor((ctm[4]-ox)*4)), int8(math.Floor((ctm[5]-oy)*4))
-	k := grupoClave{s, cuantizar(ctm[0]), cuantizar(ctm[1]), cuantizar(ctm[2]), cuantizar(ctm[3]), fx, fy, it.huellaHeredada()}
-	it.c.mu.Lock()
-	g, ok := it.c.grupos[k]
-	if ok {
-		g.pag = it.c.pag
-	}
-	it.c.mu.Unlock()
-	if !ok {
+	k := grupoClave{s, cuantizar(ctm[0]), cuantizar(ctm[1]), cuantizar(ctm[2]), cuantizar(ctm[3]), fx, fy, it.huellaHeredada(), it.claveExacta(Matriz{ctm[0], ctm[1], ctm[2], ctm[3], ctm[4] - ox, ctm[5] - oy})}
+	g := copiaBandas(it, it.c.grupos, k, func() *Lienzo {
 		// Se dibuja en un origen canónico: la traslación entera se quita.
 		base := ctm
 		base[4] = ctm[4] - ox
 		base[5] = ctm[5] - oy
 		bdev := r.Transformar(base).Pixeles()
-		g = NuevoLienzo(bdev)
+		g := NuevoLienzo(bdev)
 		gs := it.estadoGrupo(base, nil)
 		h := it.subinterprete(g, gs, recursos)
 		h.baseFija = &base
+		h.enCopia = true
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)
-		it.c.mu.Lock()
-		g.pag = it.c.pag
-		it.c.grupos[k] = g
-		it.c.mu.Unlock()
-	}
+		return g
+	}, func(g *Lienzo) { g.pag = it.c.pag })
 	// Vista desplazada (comparte los píxeles).
 	dx, dy := int(ox), int(oy)
 	return &Lienzo{R: IRect{g.R.X0 + dx, g.R.Y0 + dy, g.R.X1 + dx, g.R.Y1 + dy}, P: g.P}

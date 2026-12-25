@@ -228,12 +228,65 @@ func tamContenido(d *pdf.Doc, p *pdf.Pagina) int {
 // abortoBandas: pánico con el que una banda deja de dibujarse (ver salirDeBandas).
 type abortoBandas struct{}
 
+// controlBandas es lo que comparten las bandas de una página.
+type controlBandas struct {
+	salir   atomic.Bool  // se usó una caché que depende del orden: la página, entera
+	copias  atomic.Int32 // teselas y grupos guardados (ver copiaBandas)
+	pixeles float64      // los de la página
+}
+
+// maxCopiasBandas: cada copia se guarda con su transformación exacta, sin compartirla con las parecidas. Con muchas, la
+// página se dibuja entera, que las aprovecha mejor.
+const maxCopiasBandas = 256
+
+// copiaBandas da m[k], la copia de un patrón o de un grupo, y la hace si no está. En bandas la hace una y las demás
+// esperan, salvo la que ya está haciendo otra copia: dos que se necesitasen la una a la otra no acabarían nunca.
+func copiaBandas[K comparable, V any](it *Interprete, m map[K]V, k K, hacer func() V, usar func(V)) V {
+	c := it.c
+	nueva := hacer
+	if it.enBandas != nil {
+		nueva = func() V {
+			if it.enBandas.copias.Add(1) > maxCopiasBandas {
+				it.salirDeBandas()
+			}
+			return hacer()
+		}
+		if !it.enCopia {
+			return unaVez(c, m, k, nueva, usar)
+		}
+	}
+	c.mu.Lock()
+	v, ok := m[k]
+	if ok {
+		usar(v)
+	}
+	c.mu.Unlock()
+	if ok {
+		return v
+	}
+	v = nueva()
+	c.mu.Lock()
+	usar(v)
+	m[k] = v
+	c.mu.Unlock()
+	return v
+}
+
+// claveExacta es la transformación con la que se hace una copia en bandas. Las claves de siempre la redondean, y la
+// copia sale según quién la pida primero: en bandas, según qué hilo llegue antes. Fuera de ellas es cero.
+func (it *Interprete) claveExacta(m Matriz) Matriz {
+	if it.enBandas == nil {
+		return Matriz{}
+	}
+	return m
+}
+
 // salirDeBandas, en una banda, la abandona: lo que viene usa una caché cuyo contenido depende de quién la
 // llena primero (en la página entera, el orden del contenido; en bandas, la carrera entre hilos). Se marca
 // *enBandas y la página se dibuja entera, como si no hubiera bandas.
 func (it *Interprete) salirDeBandas() {
 	if it.enBandas != nil {
-		it.enBandas.Store(true)
+		it.enBandas.salir.Store(true)
 		panic(abortoBandas{})
 	}
 }
@@ -261,8 +314,8 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	var sig atomic.Int64
 	var wg sync.WaitGroup
 	var fallo atomic.Value
-	var caras atomic.Bool       // las bandas cuestan demasiado: la página, entera
-	var cachesOrden atomic.Bool // se usó una caché que depende del orden: la página, entera
+	var caras atomic.Bool // las bandas cuestan demasiado: la página, entera
+	control := controlBandas{pixeles: float64(wpx) * float64(hpx)}
 	// banda dibuja la banda k en buf y la pasa a RGB; false si se abandonó (ver salirDeBandas).
 	banda := func(k int, buf []float32) (ok bool) {
 		defer func() {
@@ -285,7 +338,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		} else {
 			it.fondo = l
 		}
-		it.enBandas = &cachesOrden
+		it.enBandas = &control
 		it.Ejecutar(contenido)
 		it.pintarFondo()
 		if p.Dict["Annots"] != nil {
@@ -295,7 +348,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 			ia := nuevoInterprete(d, l, m, nil, recursos, c, r)
 			ia.borde = borde
 			ia.baseFija = &base
-			ia.enBandas = &cachesOrden
+			ia.enBandas = &control
 			ia.anotaciones(p)
 		}
 		l.vaciarCola()
@@ -307,7 +360,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	// Un búfer se devuelve al almacén solo si ninguna banda se abandonó (una abandonada puede dejar
 	// pintura en vuelo hacia él).
 	liberar := func(buf []float32) {
-		if !cachesOrden.Load() {
+		if !control.salir.Load() {
 			(&Lienzo{P: buf}).Liberar()
 		}
 	}
@@ -319,7 +372,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		}()
 		for {
 			k := int(sig.Add(1)) - 1
-			if k >= nb || fallo.Load() != nil || cachesOrden.Load() || caras.Load() || !banda(k, buf) {
+			if k >= nb || fallo.Load() != nil || control.salir.Load() || caras.Load() || !banda(k, buf) {
 				return
 			}
 		}
@@ -359,7 +412,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	if e := fallo.Load(); e != nil {
 		panic(*e.(*any))
 	}
-	if cachesOrden.Load() || caras.Load() {
+	if control.salir.Load() || caras.Load() {
 		return nil
 	}
 	return out
