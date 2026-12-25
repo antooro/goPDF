@@ -29,6 +29,8 @@ Rust.
 - **Interpretación en paralelo, imagen idéntica.** El contenido grande se trocea, se lee y se interpreta en
   paralelo, y lo que se pinta se reparte por franjas entre los núcleos respetando el orden de pintado de cada
   píxel. El resultado es bit a bit el mismo que en serie, y hay pruebas que lo comprueban.
+- **Páginas ampliadas, por bandas.** Una página grande de contenido corto se dibuja en bandas horizontales, una por
+  núcleo, que caben en la caché. Entre dibujarla así o entera pueden cambiar unos pocos píxeles en el borde de fotos pegadas.
 - **Un compilador PostScript a código máquina.** Las funciones tipo 4 se compilan a una forma intermedia y, en
   ARM64, a código NEON. Un análisis de rangos decide si cada valor cabe en enteros de 32 bits, en float32 o
   necesita float64, siempre con el mismo resultado que el intérprete.
@@ -42,31 +44,34 @@ DeviceN, Lab, CalRGB/CalGray), sombreados de todos los tipos (también de malla)
 transparencia, máscaras suaves, modos de fusión, imágenes en línea, texto con fuentes TrueType, OpenType, CFF
 (también CID), Type 1 y Type 3, y contenido opcional (capas OCG y OCMD).
 
-A 24 de diciembre de 2026 pasa las 68 pruebas de conformidad de la arena y sus 224 páginas corrientes, y aguanta sus
-74 PDFs hostiles y 150 mutaciones de fuzzing sin caerse, sin colgarse y sin quedarse sin memoria. De sus PDFs reales,
-dibuja como los jueces 806 de 807.
+A 25 de diciembre de 2026, en mi Mac, la versión 0.1.6 pasa las 99 pruebas de conformidad de la arena, sus 320 páginas
+corrientes y las 805 de PDFs reales que juzgo aquí, y aguanta sus 127 PDFs hostiles y 150 mutaciones de fuzzing sin
+caerse, sin colgarse y sin quedarse sin memoria.
 
 ## Números
 
-Las pruebas de pdf-arena en un Mac con Apple M5 (10 núcleos), con la versión 0.1.5 y la página a 1008 px. Mediana de
+Las pruebas de pdf-arena en un Mac con Apple M5 (10 núcleos), con la versión 0.1.6 y la página a 1008 px. Mediana de
 cinco veces:
 
 | Prueba | Qué tiene | Tiempo |
 |---|---|---|
-| enigma | 100.000 rondas de Feistel por píxel | 2,69 s |
-| gigapixel | imagen de 46.341 × 46.341 px | 2,66 s |
-| helipuerto | 22,5 millones de puntos sueltos | 1,31 s |
-| cebolla | 100.000 recortes encadenados | 0,88 s |
-| abismo | plano urbano de 381 km, 550 MB de contenido | 0,39 s |
-| ovillo | un path de 1.000.002 aristas | 0,35 s |
-| malla | 36 millones de triángulos | 0,25 s |
-| infinito | página 982.335 y 999.999 de un millón | 0,18 / 0,06 s |
-| babel | 42 niveles de patrones, y el zoom 10^20 | 0,03 / 0,16 s |
-| fractal | 11 niveles de formularios anidados | 0,12 s |
-| firmamento | Mandelbrot de 10.000 iteraciones con estrellas | 0,07 s |
+| enigma | 100.000 rondas de Feistel por píxel | 1,73 s |
+| gigapixel | imagen de 46.341 × 46.341 px | 1,85 s |
+| helipuerto | 22,5 millones de puntos sueltos | 0,66 s |
+| cebolla | 100.000 recortes encadenados | 0,54 s |
+| abismo | plano urbano de 381 km, 550 MB de contenido | 0,22 s |
+| ovillo | un path de 1.000.002 aristas | 0,81 s |
+| malla | 36 millones de triángulos | 0,21 s |
+| infinito | página 982.335 y 999.999 de un millón | 0,32 / 0,11 s |
+| babel | 42 niveles de patrones, y el zoom 10^20 | 0,10 / 0,43 s |
+| fractal | 11 niveles de formularios anidados | 0,32 s |
+| firmamento | Mandelbrot de 10.000 iteraciones con estrellas | 0,05 s |
 | oráculo | Mandelbrot calculado por el propio PDF | 0,06 s |
-| guiones | 10^13 guiones | 0,008 s |
-| pergamino | primera página de un documento largo | 0,005 s |
+| guiones | 10^13 guiones | 0,013 s |
+| pergamino | primera página de un documento largo | 0,002 s |
+
+El ovillo, el fractal, el infinito y babel tardan más que en la 0.1.5: es lo que cuestan unos bordes, unas piezas finas y
+unos patrones más exactos.
 
 Las mediciones oficiales las hace el mantenedor de la arena en su máquina; estas son solo orientativas.
 
@@ -98,7 +103,8 @@ su línea y no tumba el proceso.
 - **`pdf/`**: el documento. Xref, object streams, árbol de páginas, filtros, el Deflate paralelo y el flujo que
   deja leer un contenido mientras se descomprime.
 - **`render/`**: el dibujo. Intérprete de contenido (y su versión por trozos en paralelo), rasterizador,
-  recortes, transparencia, sombreados, patrones, imágenes, fuentes, el compilador PostScript y su JIT para ARM64.
+  recortes, transparencia, sombreados, patrones, imágenes, fuentes, el compilador PostScript y su JIT para ARM64, y un lector de JPEG propio
+  repartido entre hilos.
 - **`cmd/gopdf/`**: el binario. `default.pgo` es un perfil de ejecución que `go build` usa solo (PGO).
 - **`herramientas/`**: scripts en Python para medir las pruebas de la arena y comparar imágenes.
 
