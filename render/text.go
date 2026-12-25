@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/binary"
 	"bytes"
 	"math"
 	"strconv"
@@ -72,6 +73,7 @@ type Tipo struct {
 	aUnic     map[int]rune               // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
 	simbolica bool                       // TrueType simbólica: los códigos van directos a la cmap
 	porNombre map[string]sfnt.GlyphIndex // ver glifoPorNombre
+	post      []byte                     // la tabla post, si se tiene
 	mismoGid  bool                       // sustituida por la del mismo nombre: sin /ToUnicode, los CID son sus glifos
 	asia      *fuenteAsia                // para pasar de carácter a CID (ver fuenteasia.go)
 	deAsia    bool                       // sin incrustar: prog es el de asia
@@ -230,7 +232,9 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 		}
 	default:
 		fdesc := d.Dic(fd["FontDescriptor"])
-		f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
+		if f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc); f.cmaps != nil {
+			f.post = f.cmaps.tt["post"]
+		}
 		if f.sf == nil && f.prog == nil {
 			f.sustituir(d, fd, base)
 			f.de14 = sub == "Type1" && (anchosEstandar[base] != [256]uint16{} || strings.HasPrefix(base, "Courier"))
@@ -261,6 +265,9 @@ func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
 	e := estiloDe(base, flags)
 	if s := fuenteSustituta(base, e); s != nil {
 		f.sf = s.sf
+		if s.cmaps != nil {
+			f.post = s.cmaps.tt["post"]
+		}
 		if e.familia == "symbol" || e.familia == "dingbats" {
 			f.cmaps, f.propia = s.cmaps, true
 		}
@@ -564,17 +571,44 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 	}
 }
 
+// indicePost: el nombre que tiene un glifo en una tabla post de la versión 2. De 258 en adelante son los de la propia
+// tabla.
+func indicePost(post []byte, gi int) int {
+	if len(post) < 36+2*gi {
+		return -1
+	}
+	return int(binary.BigEndian.Uint16(post[34+2*gi:]))
+}
+
+// nombresPost: los nombres propios de una tabla post de la versión 2; nil si es otra. sfnt recorre la lista desde el
+// principio por cada uno que se le pide.
+func nombresPost(post []byte, glifos int) []string {
+	if len(post) < 34+2*glifos || binary.BigEndian.Uint32(post) != 0x20000 {
+		return nil
+	}
+	r := []string{}
+	for b := post[34+2*glifos:]; len(b) > 0 && len(b) > int(b[0]) && len(r) < 1<<15-258; b = b[1+int(b[0]):] {
+		r = append(r, string(b[1:1+int(b[0])]))
+	}
+	return r
+}
+
 // glifoPorNombre busca un nombre de glifo en la tabla post de la fuente.
 func (f *Tipo) glifoPorNombre(buf *sfnt.Buffer, nombre string) sfnt.GlyphIndex {
 	if f.porNombre == nil {
 		f.porNombre = map[string]sfnt.GlyphIndex{}
-		for gi := 0; gi < f.sf.NumGlyphs() && gi < 4096; gi++ {
-			n, err := f.sf.GlyphName(buf, sfnt.GlyphIndex(gi))
-			if err != nil {
+		n := min(f.sf.NumGlyphs(), 4096)
+		propios := nombresPost(f.post, f.sf.NumGlyphs())
+		for gi := range n {
+			var nm string
+			var err error
+			if k := indicePost(f.post, gi); propios != nil && k >= 258 && k-258 < len(propios) {
+				nm = propios[k-258]
+			} else if nm, err = f.sf.GlyphName(buf, sfnt.GlyphIndex(gi)); err != nil {
 				break
 			}
-			if _, ya := f.porNombre[n]; !ya {
-				f.porNombre[n] = sfnt.GlyphIndex(gi)
+			if _, ya := f.porNombre[nm]; !ya {
+				f.porNombre[nm] = sfnt.GlyphIndex(gi)
 			}
 		}
 	}

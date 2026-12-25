@@ -589,9 +589,17 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	if n == 4 && bpc == 8 && claves == nil && w > 0 {
 		if conv := convertirTintas(esp, dmin, dmax); conv != nil {
-			br = bufio.NewReader(nuevoLectorTintas(br, w, conv))
-			enMemoria = nil
-			if f := porFilas; f != nil {
+			f := porFilas
+			if f == nil && enMemoria == nil && s != nil && h*bytesFila <= maxImagenEntera {
+				enMemoria = d.ImagenEntera(s, h*bytesFila)
+			}
+			if px := enMemoria; f == nil && len(px) >= h*bytesFila {
+				f = &filasImagen{n: 4, nueva: func() func(int, []byte) {
+					return func(y int, dst []byte) { copy(dst, px[y*bytesFila:]) }
+				}}
+			}
+			br, enMemoria = bufio.NewReader(nuevoLectorTintas(br, w, conv)), nil
+			if f != nil {
 				porFilas = &filasImagen{n: 3, nueva: func() func(int, []byte) {
 					fila, cmyk := f.nueva(), make([]byte, 4*w)
 					return func(y int, dst []byte) {
@@ -658,7 +666,12 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if porFilas == nil && enMemoria == nil {
 			// Entera en memoria se puede repartir. Si faltan datos, se sigue con los que hay.
 			if seguidas = h*len(fila) > maxImagenEntera; !seguidas {
-				enMemoria = leerHasta(br, h*len(fila))
+				if s != nil && filtro != "JBIG2Decode" && len(fila) == bytesFila {
+					enMemoria = d.ImagenEntera(s, h*bytesFila)
+				}
+				if enMemoria == nil {
+					enMemoria = leerHasta(br, h*len(fila))
+				}
 			}
 		}
 		if porFilas == nil && !seguidas {
