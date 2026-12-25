@@ -952,14 +952,40 @@ func (it *Interprete) operadorTexto(op string, ops []operando) {
 					it.mostrar(unsafe.Slice(unsafe.StringData(string(v)), len(v))) // sin copiar: mostrar solo lee
 				case int, float64:
 					f, _ := pdf.Num(v)
-					if ts.Fuente != nil && ts.Fuente.cm != nil && ts.Fuente.cm.vertical {
-						ta.tm = Matriz{1, 0, 0, 1, 0, -f / 1000 * ts.Tam}.Mul(ta.tm)
-						continue
-					}
-					tx := -f / 1000 * ts.Tam * ts.Tz
-					ta.tm = Matriz{1, 0, 0, 1, tx, 0}.Mul(ta.tm)
+					it.ajustarTexto(f)
 				}
 			}
+		} else if len(ops) >= 1 && ops[len(ops)-1].t == tLista {
+			it.mostrarLista(ops[len(ops)-1].s)
+		}
+	}
+}
+
+// ajustarTexto: un número de TJ (milésimas del cuerpo, hacia atrás).
+func (it *Interprete) ajustarTexto(f float64) {
+	ts, ta := &it.gs.Texto, &it.txt
+	if ts.Fuente != nil && ts.Fuente.cm != nil && ts.Fuente.cm.vertical {
+		ta.tm = Matriz{1, 0, 0, 1, 0, -f / 1000 * ts.Tam}.Mul(ta.tm)
+		return
+	}
+	ta.tm = Matriz{1, 0, 0, 1, -f / 1000 * ts.Tam * ts.Tz, 0}.Mul(ta.tm)
+}
+
+// mostrarLista hace TJ con el array tal cual está en el contenido (ver listaCruda).
+func (it *Interprete) mostrarLista(b []byte) {
+	for i := 1; i < len(b); {
+		switch c := b[i]; {
+		case c == '(':
+			a := i + 1
+			i = a + bytes.IndexByte(b[a:], ')')
+			it.mostrar(b[a:i:i])
+			i++
+		case c == ']' || pdf.EsBlanco(c):
+			i++
+		default:
+			var f float64
+			f, i = leerNumeroRapido(b, i)
+			it.ajustarTexto(f)
 		}
 	}
 }

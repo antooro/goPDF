@@ -117,7 +117,7 @@ func TestInflarMuyComprimido(t *testing.T) {
 			}
 			raw := z.Bytes()
 			for _, est := range []int{1, 5 << 20, len(quiero) + 1} {
-				f := &Flujo{b: make([]byte, est), hechos: map[int]int{}, est: est}
+				f := &Flujo{b: make([]byte, est), hechos: map[int]int{}}
 				f.cond.L = &f.mu
 				n, ok := f.inflarEn(enCero(), raw)
 				if !ok || !bytes.Equal(f.b[:n], quiero) || f.listo != n {
@@ -125,7 +125,7 @@ func TestInflarMuyComprimido(t *testing.T) {
 				}
 			}
 			// Cortado: error, no datos de menos dados por buenos.
-			if _, err := inflarParalelo(raw[:len(raw)/2], nil, func(int64, []byte) {}); err == nil {
+			if _, err := inflarParalelo(raw[:len(raw)/2], nil, func(int64, []byte) {}, nil); err == nil {
 				t.Fatal("un flujo cortado no da error")
 			}
 		}

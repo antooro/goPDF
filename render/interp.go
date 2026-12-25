@@ -243,6 +243,7 @@ const (
 	tCadena
 	tObj
 	tOtro
+	tLista // un array de cadenas y números, tal cual en el contenido (ver listaCruda)
 )
 
 // Ejecutar interpreta un stream de contenido.
@@ -306,6 +307,14 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 			}
 			continue
 		case c == '[':
+			if j := listaCruda(b, i); j > 0 {
+				if n < len(ops) {
+					ops[n] = operando{t: tLista, s: b[i:j:j]}
+					n++
+				}
+				i = j
+				continue
+			}
 			o, j := leerObjetoContenido(b, i)
 			i = j
 			if n < len(ops) {
@@ -733,8 +742,12 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 			gs.Estilo.Inglete = v[0]
 		}
 	case "d":
-		if len(ops) >= 2 && ops[len(ops)-2].t == tObj {
-			arr, _ := ops[len(ops)-2].o.(pdf.Array)
+		if len(ops) >= 2 && (ops[len(ops)-2].t == tObj || ops[len(ops)-2].t == tLista) {
+			o := ops[len(ops)-2]
+			if o.t == tLista {
+				o.o, _ = leerObjetoContenido(o.s, 0)
+			}
+			arr, _ := o.o.(pdf.Array)
 			g := []float64{}
 			todosCero := true
 			for _, x := range arr {

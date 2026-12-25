@@ -93,9 +93,55 @@ func literalCruda(b []byte, i int) (a, z int, copia []byte, j int) {
 	return 0, 0, []byte(s), j
 }
 
+// listaCruda: si en b[i] ('[') empieza un array como los de TJ, solo con cadenas entre paréntesis (sin escapes ni otros
+// paréntesis dentro) y números corrientes, y con alguna cadena, da dónde sigue; si no, 0. Un array así no hace falta
+// convertirlo en objetos: se recorre tal cual (ver mostrarLista).
+func listaCruda(b []byte, i int) int {
+	hay := false
+	for j := i + 1; j < len(b); {
+		switch c := b[j]; {
+		case c == '(':
+			for j++; j < len(b) && b[j] != ')'; j++ {
+				if b[j] == '\\' || b[j] == '\r' || b[j] == '(' {
+					return 0
+				}
+			}
+			j++
+			hay = true
+		case c == ']':
+			if !hay {
+				return 0
+			}
+			return j + 1
+		case pdf.EsBlanco(c):
+			j++
+		case c == '-' || c == '.' || c >= '0' && c <= '9':
+			// Con más de 15 caracteres, la lectura rápida ya no redondea igual.
+			k, cif, puntos := j, 0, 0
+			if c == '-' {
+				k++
+			}
+			for ; k < len(b) && (b[k] == '.' || b[k] >= '0' && b[k] <= '9'); k++ {
+				if b[k] == '.' {
+					puntos++
+				} else {
+					cif++
+				}
+			}
+			if cif == 0 || cif > 15 || puntos > 1 || k >= len(b) || b[k] != '(' && b[k] != ']' && !pdf.EsBlanco(b[k]) {
+				return 0
+			}
+			j = k
+		default:
+			return 0
+		}
+	}
+	return 0
+}
+
 // otroOp: un operando que no es un número, sin punteros (el recolector no recorre las listas de fichas ni
 // hay barreras al llenarlas). Un nombre o una cadena que están tal cual en el contenido son b[ini+a:ini+z]
-// (t es tNombre o tCadena); lo demás (copiado: con escapes, hexadecimal, arrays, diccionarios, true...) va en
+// (t es tNombre, tCadena o tLista); lo demás (copiado: con escapes, hexadecimal, arrays, diccionarios, true...) va en
 // raros[a] (t es tRaro).
 type otroOp struct {
 	t    uint8
@@ -226,6 +272,11 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 			t.otros = append(t.otros, t.raro(len(t.nums), operando{t: tCadena, s: []byte(s)}))
 			continue
 		case c == '[':
+			if j := listaCruda(b, i); j > 0 {
+				t.otros = append(t.otros, otroOp{t: tLista, a: uint32(i - ini), z: uint32(j - ini), n: int32(len(t.nums))})
+				i = j
+				continue
+			}
 			o, j := leerObjetoContenido(b, i)
 			i = j
 			t.otros = append(t.otros, t.raro(len(t.nums), operando{t: tObj, o: o}))
@@ -292,6 +343,14 @@ func (s fuenteCont) hasta(n int) []byte {
 		return s.b
 	}
 	return s.f.Hasta(n)
+}
+
+// estimado: el tamaño del contenido entero, o lo que se cree por ahora.
+func (s fuenteCont) estimado() int {
+	if s.f == nil {
+		return len(s.b)
+	}
+	return s.f.Estimado()
 }
 
 func (s fuenteCont) todo() []byte {
@@ -363,8 +422,14 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 	// Los primeros trozos, más pequeños (tam/16, tam/8...): la ejecución empieza cuando el primero está
 	// leído, y el contenido puede estar aún llegando (descomprimiéndose).
 	paso0 := max(64<<10, tam/16)
+	// Los últimos también se van encogiendo: con todos iguales, al final un hilo se queda con uno entero y los demás
+	// miran. Pero solo unos pocos, que lo que falta es una estimación.
+	cortos := 32 * nh
 	// Cota del número de trozos; si el contenido resulta mayor, lo que sobra se lee por el camino normal.
-	n := est/tam + 2 + 5
+	n := est/tam + 2 + 5 + cortos
+	if src.f != nil {
+		n += 3 * est / tam // puede comprimir mucho mejor de lo que se supone
+	}
 	tr := make([]*fichas, n)
 	hechos := make([]chan struct{}, n)
 	for k := range hechos {
@@ -439,6 +504,10 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 				p = q
 			}
 			paso = min(2*paso, tam)
+			if c := max(tam/64, (src.estimado()-p)/(8*nh)); c < paso && cortos > 0 {
+				paso = c
+				cortos--
+			}
 			p += paso
 		}
 	}()

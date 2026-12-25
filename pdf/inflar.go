@@ -1068,12 +1068,13 @@ type trozoInf struct {
 // consecutivos de la salida con su posición; se llama desde varias goroutines a la vez y en cualquier
 // orden. Devuelve el tamaño total.
 func InflarParalelo(datos []byte, consumir func(off int64, b []byte)) (int64, error) {
-	return inflarParalelo(datos, nil, consumir)
+	return inflarParalelo(datos, nil, consumir, nil)
 }
 
 // inflarParalelo: como InflarParalelo; si destino no es nil y devuelve n bytes para la posición off, las
-// marcas se resuelven directamente ahí (y consumir recibe ese mismo trozo), sin pasar por un búfer.
-func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumir func(off int64, b []byte)) (int64, error) {
+// marcas se resuelven directamente ahí (y consumir recibe ese mismo trozo), sin pasar por un búfer. avance (si no
+// es nil) recibe, según se sabe, cuántos bytes de datos han dado cuántos de salida.
+func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumir func(off int64, b []byte), avance func(leido, salido int64)) (int64, error) {
 	ini := int64(0)
 	if len(datos) >= 2 && (uint16(datos[0])<<8|uint16(datos[1]))%31 == 0 && datos[0]&0x0F == 8 {
 		ini = 16
@@ -1212,6 +1213,13 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 		ta.previa = vent
 		ta.off = off
 		off += int64(ta.o.largo())
+		if avance != nil {
+			leido := int64(len(datos))
+			if ta.fin >= 0 && !ta.final {
+				leido = ta.fin / 8
+			}
+			avance(leido, off)
+		}
 		cola := ta.o.post[ta.o.salto:]
 		// Nueva ventana: los últimos 32 KiB de (ventana anterior, pre resuelto, cola).
 		var nv [ventana]byte
@@ -1479,7 +1487,7 @@ func (s *sobrante) poner(todo []byte, hay int, datos []byte) error {
 		if off < int64(len(todo)) && len(b) > 0 && &todo[off] != &b[0] {
 			copy(todo[off:], b)
 		}
-	})
+	}, nil)
 	if err == nil && n != int64(len(todo)) {
 		err = errDeflate
 	}
@@ -1517,7 +1525,7 @@ func InflarRapido(datos []byte) ([]byte, error) {
 				return
 			}
 			fuera.guardar(off, b)
-		})
+		}, nil)
 		if err != nil {
 			return nil, err
 		}

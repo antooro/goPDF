@@ -3,6 +3,7 @@ package pdf
 import (
 	"math"
 	"sync"
+	"sync/atomic"
 )
 
 // Flujo es el contenido de una página que se descomprime mientras otro lo va leyendo: los bytes
@@ -14,8 +15,9 @@ type Flujo struct {
 	b      []byte
 	listo  int
 	fin    bool
-	hechos map[int]int // trozos terminados que aún no tocan el prefijo listo: inicio -> largo
-	est    int
+	hechos map[int]int  // trozos terminados que aún no tocan el prefijo listo: inicio -> largo
+	est    atomic.Int64 // tamaño estimado del contenido entero
+	tras   int          // de él, lo que toca a las partes que van detrás de la que se descomprime
 }
 
 // Hasta espera a que haya al menos n bytes definitivos, o a que termine, y devuelve los que hay.
@@ -32,8 +34,9 @@ func (f *Flujo) Hasta(n int) []byte {
 // Todo espera a que termine y devuelve el contenido entero.
 func (f *Flujo) Todo() []byte { return f.Hasta(math.MaxInt) }
 
-// Estimado: tamaño aproximado del contenido entero (para repartir el trabajo antes de tenerlo).
-func (f *Flujo) Estimado() int { return f.est }
+// Estimado: tamaño aproximado del contenido entero (para repartir el trabajo antes de tenerlo). Se va afinando según
+// se descomprime.
+func (f *Flujo) Estimado() int { return int(f.est.Load()) }
 
 // marcar da por terminados los bytes [ini, ini+n). Con f.mu cogido.
 func (f *Flujo) marcar(ini, n int) {
@@ -99,15 +102,8 @@ func (d *Doc) ContenidoFlujo(p *Pagina) *Flujo {
 	grande := false
 	est := 0
 	for _, s := range partes {
-		if d.flateRapido(s) {
-			est += 6 * len(s.Raw)
-			if len(s.Raw) > umbralParalelo {
-				grande = true
-			}
-		} else {
-			est += 4 * len(s.Raw)
-		}
-		est++
+		grande = grande || len(s.Raw) > umbralParalelo && d.flateRapido(s)
+		est += d.estimar(s)
 	}
 	if !grande {
 		return nil
@@ -122,7 +118,8 @@ const holguraFlujo = 4
 // si no basta.
 func (d *Doc) flujoDe(partes []*Stream, varias bool, est int) *Flujo {
 	// Con holgura: la memoria que no se llega a tocar no cuesta nada, y lo que no cabe no se entrega hasta el final.
-	f := &Flujo{b: make([]byte, min(est*holguraFlujo, est+4<<30)), hechos: map[int]int{}, est: est}
+	f := &Flujo{b: make([]byte, min(est*holguraFlujo, est+4<<30)), hechos: map[int]int{}}
+	f.est.Store(int64(est))
 	f.cond.L = &f.mu
 	if d == nil {
 		go f.producir(d, partes, varias)
@@ -134,6 +131,14 @@ func (d *Doc) flujoDe(partes []*Stream, varias bool, est int) *Flujo {
 		f.producir(d, partes, varias)
 	}()
 	return f
+}
+
+// estimar: lo que puede ocupar s descomprimido.
+func (d *Doc) estimar(s *Stream) int {
+	if d.flateRapido(s) {
+		return 6*len(s.Raw) + 1
+	}
+	return 4*len(s.Raw) + 1
 }
 
 func (d *Doc) flateRapido(s *Stream) bool {
@@ -175,8 +180,12 @@ func (f *Flujo) producir(d *Doc, partes []*Stream, varias bool) {
 			}()
 		}
 	}
+	for _, s := range partes {
+		f.tras += d.estimar(s)
+	}
 	for adelantar(); len(adelantadas) > 0; {
 		p := <-adelantadas
+		f.tras -= d.estimar(p.s)
 		if p.grande {
 			p.base <- base
 		}
@@ -254,6 +263,9 @@ func (f *Flujo) inflarEn(donde chan int, raw []byte) (int, bool) {
 			return
 		}
 		fuera.guardar(off, p)
+	}, func(leido, salido int64) {
+		situar()
+		f.est.Store(int64(base+f.tras) + int64(float64(salido)*float64(len(raw))/float64(max(1, leido))))
 	})
 	situar()
 	if err != nil {

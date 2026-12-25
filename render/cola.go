@@ -1,6 +1,7 @@
 package render
 
 import (
+	"math"
 	"os"
 	"runtime"
 	"sync"
@@ -43,6 +44,7 @@ const (
 	elemFuturo        // un trazo que se hace en otro hilo
 	elemPunto         // una forma repetida (ver pintarPunto)
 	elemPixel         // un solo píxel, con la cobertura ya en alfa
+	elemPar           // dos píxeles seguidos (en fila o en columna), con sus coberturas en s0 y s1
 )
 
 // cajaCola es un IRect en 16 bytes.
@@ -74,7 +76,8 @@ type colaFranjas struct {
 	coste  int // segmentos por filas tocadas más píxeles: para decidir cuándo vaciar y si en paralelo
 	// Índice por franjas (ver indexarFranjas): los elementos de la franja f son idx[ini[f]:ini[f+1]].
 	ini, idx []int32
-	aMedida  bool // copia ajustada (ver compacta)
+	aMedida  bool         // copia ajustada (ver compacta)
+	ta, tb   [128]float64 // memoria de trabajo de encolarPoligono
 }
 
 var sinCola = os.Getenv("GOPDF_SINCOLA") != ""
@@ -305,6 +308,22 @@ func (c *Lienzo) encolarPoligono(r IRect, p []float64, col Solida, alfa float32)
 		return false
 	}
 	q := c.cola()
+	if w, h := r.W(), r.H(); w <= 2 && h <= 2 {
+		// Sus coberturas ya: ocupan mucho menos que los vértices, y con millones de polígonos lo que se nota es la
+		// memoria que se estrena.
+		var cel [4]float32
+		areasEnCeldas(p, r, &cel, q.ta[:], q.tb[:])
+		if w*h > 2 {
+			return c.encolarCeldas(r, cel[:], col, alfa)
+		}
+		q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(math.Float32bits(cel[0])), s1: int32(math.Float32bits(cel[1])),
+			tipo: elemPar, col: col, alfa: alfa, grupo: -1})
+		q.coste += 24
+		if q.coste > maxCosteCola {
+			c.vaciarColaAsinc()
+		}
+		return true
+	}
 	s0 := len(q.segs)
 	q.segs = append(conSitio(q.segs, len(p)), p...)
 	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(s0), s1: int32(len(q.segs)), tipo: elemPoli, col: col, alfa: alfa, grupo: -1})
@@ -667,9 +686,11 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(ya, yb int, tramos []i
 	}
 	nf := (h + alto - 1) / alto
 	if nf > 1 {
-		for _, q := range qs {
-			c.indexarFranjas(q, alto, nf)
-		}
+		paralelo(0, len(qs), coste, func(a, b int) {
+			for _, q := range qs[a:b] {
+				c.indexarFranjas(q, alto, nf)
+			}
+		})
 	}
 	var fondo *elemCola
 	if tras != nil && len(qs) > 0 && len(qs[0].elems) > 0 {
@@ -944,17 +965,17 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			}
 			continue
 		}
+		if e.tipo == elemPar {
+			cel := [2]float32{math.Float32frombits(uint32(e.s0)), math.Float32frombits(uint32(e.s1))}
+			for y := y0; y < y1; y++ {
+				dst := c.P[4*((y-c.R.Y0)*W+(r.X0-c.R.X0)):]
+				componerSolidaCob(dst[:4*w], cel[(y-r.Y0)*w:][:w], e.col, e.alfa)
+			}
+			continue
+		}
 		if e.tipo == elemPoli {
 			var cel [4]float32
 			p := q.segs[e.s0:e.s1]
-			if w <= 2 && r.H() <= 2 {
-				areasEnCeldas(p, r, &cel, t.ta[:], t.tb[:])
-				for y := y0; y < y1; y++ {
-					dst := c.P[4*((y-c.R.Y0)*W+(r.X0-c.R.X0)):]
-					componerSolidaCob(dst[:4*w], cel[(y-r.Y0)*w:][:w], e.col, e.alfa)
-				}
-				continue
-			}
 			for y := y0; y < y1; y++ {
 				for x := 0; x < w; x++ {
 					v, _ := areaEnCelda(p, r, r.X0+x, y, t.ta[:], t.tb[:])
