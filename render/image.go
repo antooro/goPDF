@@ -517,6 +517,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if bpc <= 0 {
 		bpc = 8
 	}
+	if bpc > 16 {
+		return nil // no los hay
+	}
 	n := esp.N()
 	if n <= 0 {
 		n = 1
@@ -584,7 +587,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		rapido = false
 	}
 	var pesos *pesosMascara
-	if !esMascara && claves == nil && s != nil && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
+	if !esMascara && claves == nil && s != nil && w <= maxMuestrasPesadas/h && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
 		pesos = leerPesos(d, dic)
 	}
 	if n == 4 && bpc == 8 && claves == nil && w > 0 {
@@ -688,6 +691,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 					if _, err := io.ReadFull(br, dst); err != nil {
 						clear(dst)
 						leidas = min(leidas, y)
+						f.acabada = true
 					}
 				}
 			}}
@@ -765,16 +769,28 @@ func volcarSumas(o []float32, acc []uint64, cx *cortesEje, filas int64, n int) {
 	}
 }
 
+// maxMuestrasPesadas: las de una imagen, como mucho, para pesar cada una con su opacidad.
+const maxMuestrasPesadas = 1 << 32
+
+// Una máscara de más de maxMascaraEntera muestras se lee reducida, a no menos de ladoMascara por lado.
+const (
+	maxMascaraEntera = 1 << 26
+	ladoMascara      = 4096
+)
+
 // rejillaMascara: la de la máscara de una imagen reducida con g. Si es exacta, los mismos píxeles; si no, entera.
 func (it *Interprete) rejillaMascara(g rejilla, m *pdf.Stream) rejilla {
 	if g.nx > 0 {
 		return g
 	}
 	r := rejilla{rx: 1, ry: 1}
+	w, _ := pdf.Int(it.doc.Resolver(m.Dict["Width"]))
+	h, _ := pdf.Int(it.doc.Resolver(m.Dict["Height"]))
 	if g.mx > 0 {
-		w, _ := pdf.Int(it.doc.Resolver(m.Dict["Width"]))
-		h, _ := pdf.Int(it.doc.Resolver(m.Dict["Height"]))
 		r.rx, r.ry = max(w/g.mx, 1), max(h/g.my, 1)
+	}
+	if w/r.rx > maxMascaraEntera/max(h/r.ry, 1) {
+		r.rx, r.ry = max(r.rx, w/ladoMascara), max(r.ry, h/ladoMascara)
 	}
 	return r
 }

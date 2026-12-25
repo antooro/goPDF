@@ -12,6 +12,7 @@ type filasImagen struct {
 	n        int  // canales
 	paso     int  // octetos por fila; si es 0, uno por canal y muestra
 	seguidas bool // solo se pueden pedir en orden, y una vez cada una
+	acabada  bool // en las seguidas: ya no hay más datos
 	nueva    func() func(y int, dst []byte)
 }
 
@@ -129,7 +130,7 @@ func (f *filasImagen) sumar(cx, cy *cortesEje, w, h int, salida func(oy int, tot
 			sumar(y-1, p, 0)
 			filas = int64(p)
 		}
-		for ; y < h && int(cy.de[y]) < ob; y++ {
+		for ; y < h && int(cy.de[y]) < ob && !f.acabada; y++ {
 			for int(cy.de[y]) > oy {
 				volcar()
 				if y > 0 && int(cy.de[y-1]) == oy-1 {
@@ -145,6 +146,9 @@ func (f *filasImagen) sumar(cx, cy *cortesEje, w, h int, salida func(oy int, tot
 		}
 		for oy < ob {
 			volcar()
+			if f.acabada {
+				break // lo demás, sin pintar
+			}
 			if y > 0 && int(cy.de[y-1]) == oy-1 {
 				filas = int64(cy.siguiente(y - 1))
 			}
@@ -164,7 +168,7 @@ var unidadByte = func() (t [256]float32) {
 func (f *filasImagen) copiar(img *imagenDec, w, h int) {
 	f.porTrozos(h, 2*w*h, func(ya, yb int) {
 		dar, b := f.nueva(), make([]byte, f.n*w)
-		for y := ya; y < yb; y++ {
+		for y := ya; y < yb && !f.acabada; y++ {
 			o := img.px[4*y*w : 4*(y+1)*w]
 			dar(y, b)
 			if f.n == 1 {

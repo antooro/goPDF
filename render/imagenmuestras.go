@@ -114,7 +114,7 @@ func (m *muestrasImagen) reducir(img *imagenDec, f *filasImagen, h int) {
 		if y > 0 && int(cy.de[y-1]) == oa-1 {
 			sumar(y-1, cy.siguiente(y-1), 0) // también da a la primera de este trozo
 		}
-		for ; y < h && int(cy.de[y]) < ob; y++ {
+		for ; y < h && int(cy.de[y]) < ob && !f.acabada; y++ {
 			for int(cy.de[y]) > oy {
 				volcar()
 			}
