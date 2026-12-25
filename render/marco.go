@@ -93,7 +93,7 @@ func (it *Interprete) recortarMarco(lim IRect) bool {
 	nuevo := tramosDeTrazado(it.tr.Aplanar(it.gs.CTM, tolAplanado), it.dest.R, false, base.sy0, base.sy1, it.trTemp)
 	it.trTemp = nuevo
 	t := intersecar(base, nuevo, nil, nil)
-	it.gs.Rec = &Recorte{R: t.caja(), marco: t, dentro: d, dueño: it}
+	it.gs.Rec = &Recorte{R: t.caja(), marco: t, dentro: d, dueño: it, padre: padreDe(it.gs.Rec)}
 	return true
 }
 
@@ -108,7 +108,7 @@ func (it *Interprete) sinMarco() {
 	defer rc.muCov.Unlock()
 	if rc.copia == nil {
 		m := rc.marco
-		rc.copia = &Recorte{R: rc.R, dueño: rc.dueño, compartido: rc.compartido, multihilo: rc.multihilo,
+		rc.copia = &Recorte{R: rc.R, dueño: rc.dueño, compartido: rc.compartido, multihilo: rc.multihilo, padre: rc,
 			tr: &tramos{sy0: m.sy0, sy1: m.sy1, ini: append([]int32(nil), m.ini...), iv: append([]float64(nil), m.iv...)}}
 	}
 	it.gs.Rec = rc.copia

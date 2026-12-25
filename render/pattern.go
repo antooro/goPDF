@@ -640,6 +640,7 @@ func juntasCelda(js []junta, l *Lienzo, zona IRect, caja Rect, m, inv Matriz) []
 // cada celda, según lo que ocupa. fondo es lo que había en cada junta; donde no se ha pintado nada, no se toca.
 func (l *Lienzo) unirJuntas(js []junta, fondo [][4]float32) {
 	l.vaciarCola()
+	l.ultimo = nil
 	nuevos := make([][4]float32, len(js))
 	for i := 0; i < len(js); {
 		k, total := i, float32(0)
@@ -747,8 +748,11 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	if directo {
 		return
 	}
-	aplicarCoberturaLienzo(dest, cov)
-	it.dest.ComponerLienzo(dest, alfa, it.gs.Modo, it.gs.Mascara, cov.R)
+	dest.vaciarCola()
+	if it.dest.grab != nil {
+		dest.retenido = true
+	}
+	it.dest.Componer(cov, cov.R, Pintura{Fuente: &fuenteLienzo{dest}, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
 	dest.Liberar()
 }
 

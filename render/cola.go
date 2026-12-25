@@ -383,9 +383,10 @@ func (c *Lienzo) encolarFuturo(fut *futuroTrazo, lim IRect, col Solida, alfa flo
 
 // trabajoFranja: memoria de cada núcleo al vaciar.
 type trabajoFranja struct {
-	acc []float32
-	rng []int32
-	cov []float32
+	arreglos []arregloBorde // ver bordes.go
+	acc      []float32
+	rng      []int32
+	cov      []float32
 	// Memoria de trabajo de areaEnCelda: cada recorte por un lado de la celda como mucho duplica los
 	// vértices: 16 → 256, caben. Aquí y no en la pila: no hace falta ponerla a cero en cada elemento.
 	ta, tb [512]float64
@@ -662,6 +663,7 @@ func (c *Lienzo) esperarVuelo() {
 // (ver encolarLleno), el fondo solo se pinta en el lienzo, fila a fila, entre la primera y la última columna
 // que toca algo más (tramos, relativos a c.R.X0): fuera de ahí cada píxel es el del fondo, y tras lo sabe.
 func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(ya, yb int, tramos []int32)) {
+	c.ultimo = nil
 	coste := 0
 	for _, q := range qs {
 		coste += q.coste
@@ -923,7 +925,13 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 				dst := c.P[4*((y-c.R.Y0)*W+(x0-c.R.X0)):]
 				cv := cov.A[(y-cov.R.Y0)*cov.R.W()+(x0-cov.R.X0):]
 				q.recortar(e, cv[:x1-x0], x0, y)
+				if e.rec != 0 && c.bordes {
+					t.arreglos = c.antesDeBorde(q.recs[e.rec-1], y, x0, cv[:x1-x0], e.alfa, nil, nil, t.arreglos[:0])
+				}
 				componerSolidaCob(dst[:4*(x1-x0)], cv[:x1-x0], e.col, e.alfa)
+				if e.rec != 0 && c.bordes {
+					sumarArreglos(t.arreglos)
+				}
 			}
 			continue
 		}
@@ -1063,7 +1071,13 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			y := y0 + k
 			dst := c.P[4*((y-c.R.Y0)*W+(r.X0+x0-c.R.X0)):]
 			q.recortar(e, cov[k*w+x0:k*w+x1], r.X0+x0, y)
+			if e.rec != 0 && c.bordes {
+				t.arreglos = c.antesDeBorde(q.recs[e.rec-1], y, r.X0+x0, cov[k*w+x0:k*w+x1], e.alfa, nil, nil, t.arreglos[:0])
+			}
 			componerSolidaCob(dst[:4*(x1-x0)], cov[k*w+x0:k*w+x1], e.col, e.alfa)
+			if e.rec != 0 && c.bordes {
+				sumarArreglos(t.arreglos)
+			}
 		}
 	}
 }

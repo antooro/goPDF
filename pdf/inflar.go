@@ -23,6 +23,9 @@ const ventana = 32768
 
 var errDeflate = errors.New("deflate: datos no válidos")
 
+// errMucho: un trozo da más de maxPorTrozo; hay que seguir en serie.
+var errMucho = errors.New("deflate: demasiada salida para un trozo")
+
 // lectorBits lee bits de menor a mayor peso, como pide Deflate.
 type lectorBits struct {
 	b    []byte
@@ -1182,7 +1185,7 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 			}
 			ta := &tarea{ini: cur, fin: fin, primero: primero, o: o, hecho: make(chan struct{})}
 			go func() {
-				ta.final, ta.err = descomprimirTrozo(datos, ta.ini, ta.fin, ta.primero, ta.o)
+				ta.final, ta.err = descomprimirTrozo(datos, ta.ini, ta.fin, ta.primero, ta.o, maxPorTrozo)
 				close(ta.hecho)
 			}()
 			orden <- ta
@@ -1198,9 +1201,17 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 	var errFinal error
 	var wgR sync.WaitGroup
 	terminado := false
+	enSerie := int64(-1) // desde qué bit seguir en serie, si algún trozo da demasiado
 	for ta := range orden {
 		<-ta.hecho
 		if errFinal != nil || terminado {
+			libres <- ta.o
+			continue
+		}
+		if ta.err == errMucho {
+			enSerie = ta.ini
+			terminado = true
+			abortado.Store(true)
 			libres <- ta.o
 			continue
 		}
@@ -1275,6 +1286,9 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 	if errFinal != nil {
 		return off, errFinal
 	}
+	if enSerie >= 0 {
+		return inflarSecuencialDesde(datos, enSerie, vent[ventana-min(off, ventana):], off, consumir)
+	}
 	return off, nil
 }
 
@@ -1323,8 +1337,8 @@ type salidaTrozo struct {
 func (o *salidaTrozo) largo() int { return len(o.pre) + len(o.post) - o.salto }
 
 // descomprimirTrozo descomprime bloques desde el bit ini hasta llegar exactamente al bit fin (o al
-// bloque final si fin < 0). En cuanto los últimos 32 KiB no tienen marcas, sigue en bytes.
-func descomprimirTrozo(datos []byte, ini, fin int64, primero bool, o *salidaTrozo) (bool, error) {
+// bloque final si fin < 0). En cuanto los últimos 32 KiB no tienen marcas, sigue en bytes. Si da más de tope, errMucho.
+func descomprimirTrozo(datos []byte, ini, fin int64, primero bool, o *salidaTrozo, tope int) (bool, error) {
 	e := poolInf.Get().(*estadoInf)
 	defer func() { e.f.l.b = nil; poolInf.Put(e) }()
 	f := &e.f
@@ -1389,8 +1403,16 @@ func descomprimirTrozo(datos []byte, ini, fin int64, primero bool, o *salidaTroz
 			}
 			return true, nil
 		}
+		if len(o.pre)+len(o.post) > tope {
+			return false, errMucho
+		}
 	}
 }
+
+// maxPorTrozo: lo que puede dar un trozo. Unos pocos MB comprimidos pueden ser varios GB, y entre todos los trozos en vuelo
+// tendrían en memoria la salida entera, dos veces. Lo que se comprime tanto son copias largas, que en serie van igual de
+// deprisa.
+const maxPorTrozo = 24 << 20
 
 // reservaTrozo: la salida que se reserva para un trozo de tam bytes, con sitio para los que acaban en un bloque tardío y
 // los que se comprimen algo más de lo normal.
@@ -1408,6 +1430,11 @@ func sinMarcas(v []uint16) bool {
 // inflarSecuencial: lo mismo en un solo hilo (flujos pequeños). Entrega la salida según sale, y solo guarda la
 // ventana: unos pocos MB comprimidos pueden dar varios GB.
 func inflarSecuencial(datos []byte, ini int64, consumir func(off int64, b []byte)) (int64, error) {
+	return inflarSecuencialDesde(datos, ini, nil, 0, consumir)
+}
+
+// inflarSecuencialDesde sigue a partir del byte off de la salida, con los últimos que se han dado ya en antes.
+func inflarSecuencialDesde(datos []byte, ini int64, antes []byte, off int64, consumir func(off int64, b []byte)) (int64, error) {
 	e := poolInf.Get().(*estadoInf)
 	defer func() { e.f.l.b = nil; poolInf.Put(e) }()
 	f := &e.f
@@ -1416,7 +1443,9 @@ func inflarSecuencial(datos []byte, ini int64, consumir func(off int64, b []byte
 	f.l.ponerEn(ini)
 	const entrega = 4 << 20
 	out := make([]byte, 0, min(4*len(datos), 2*entrega)+ventana)
-	off, dado := int64(0), 0 // out[0] es el byte off; out[:dado] ya está entregado
+	out = append(out, antes...)
+	off -= int64(len(antes))
+	dado := len(antes) // out[0] es el byte off; out[:dado] ya está entregado
 	for {
 		tipo, final, err := f.cabecera()
 		if err != nil {
@@ -1547,7 +1576,7 @@ func InflarRapido(datos []byte) ([]byte, error) {
 		ini = 16
 	}
 	o := salidaTrozo{post: make([]byte, 0, 4*len(datos)+1024)}
-	if _, err := descomprimirTrozo(datos, ini, -1, true, &o); err != nil {
+	if _, err := descomprimirTrozo(datos, ini, -1, true, &o, 1<<62); err != nil {
 		return nil, err
 	}
 	return o.post, nil

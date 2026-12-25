@@ -147,12 +147,12 @@ func TestInflarLiteralesCortado(t *testing.T) {
 		w.Write(orig)
 		w.Close()
 		o := &salidaTrozo{}
-		if _, err := descomprimirTrozo(z.Bytes(), 16, -1, true, o); err != nil || !bytes.Equal(o.post[o.salto:], orig) {
+		if _, err := descomprimirTrozo(z.Bytes(), 16, -1, true, o, 1<<62); err != nil || !bytes.Equal(o.post[o.salto:], orig) {
 			t.Fatalf("caso %d entero: %d bytes, %v", caso, o.largo(), err)
 		}
 		for range 300 {
 			n := 2 + r.Intn(z.Len()-7) // sin contar la suma final
-			if _, err := descomprimirTrozo(slices.Clone(z.Bytes()[:n]), 16, -1, true, &salidaTrozo{}); err == nil {
+			if _, err := descomprimirTrozo(slices.Clone(z.Bytes()[:n]), 16, -1, true, &salidaTrozo{}, 1<<62); err == nil {
 				t.Fatalf("caso %d cortado en %d de %d: sin error", caso, n, z.Len())
 			}
 			var sal []byte

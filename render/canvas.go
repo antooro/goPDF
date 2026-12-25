@@ -31,6 +31,10 @@ type Lienzo struct {
 	// ko: lienzo de un grupo de exclusión, con su fondo inicial baseKO (nil: transparente). Ver grupos.go.
 	ko     bool
 	baseKO []float32
+	// bordes: el de una página (o de una banda), donde se cuidan los bordes de los recortes (ver bordes.go).
+	bordes bool
+	// ultimo: el lado del último relleno con una fuente, si no se ha pintado nada después (ver pegados.go).
+	ultimo *ladoRelleno
 	// La copia reducida a la mitad, si se ha pedido (ver reducido).
 	unaMitad sync.Once
 	mitad    *Lienzo
@@ -203,14 +207,25 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 		return
 	}
 	if c.ko {
+		c.ultimo = nil
 		c.componerExcluyente(cov, r, p)
 		return
 	}
 	solida, esSolida := p.Fuente.(Solida)
 	ff, esFilas := p.Fuente.(FuenteFilas)
 	esFilas = esFilas && !sinFilas
+	var previo, lado *ladoRelleno
+	if !esSolida && cov != nil && p.Mascara == nil && p.Modo == FNormal && !sinPegados {
+		lado = c.apuntarLado(cov, r)
+		if u := c.ultimo; u != nil && lado.pegadoA(u) {
+			previo = u
+		}
+	}
+	c.ultimo = lado
+	conBordes := c.bordes && cov != nil && cov.rec != nil && p.Modo == FNormal
 	filas := func(ya, yb int) {
 		var src, bloque []float32
+		var arreglos []arregloBorde
 		if !esSolida {
 			src = make([]float32, 4*r.W())
 			if esFilas {
@@ -249,8 +264,20 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 				p.Fuente.Fila(y, x0, x1, src[:4*(x1-x0)])
 			}
 			w := x1 - x0
+			arreglos = arreglos[:0]
+			if previo != nil {
+				arreglos = c.antesDePegado(previo, lado, y, x0, x1, p.Alfa, src, arreglos)
+			}
+			if conBordes {
+				alfas := src
+				if esSolida {
+					alfas = nil
+				}
+				arreglos = c.antesDeBorde(cov.rec, y, x0, cv[:w], p.Alfa, alfas, mk, arreglos)
+			}
 			if esSolida && p.Modo == FNormal && cv != nil && mk == nil {
 				componerSolidaCob(dst[:4*w], cv[:w], solida, p.Alfa)
+				sumarArreglos(arreglos)
 				continue
 			}
 			if esSolida && p.Modo == FNormal {
@@ -277,10 +304,12 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 					d[2] = d[2]*k + sb*a
 					d[3] = d[3]*k + a
 				}
+				sumarArreglos(arreglos)
 				continue
 			}
 			if !esSolida && p.Modo == FNormal && mk == nil {
 				componerFilaNormal(dst[:4*w], src[:4*w], cv, p.Alfa)
+				sumarArreglos(arreglos)
 				continue
 			}
 			for x := 0; x < w; x++ {
@@ -305,6 +334,7 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 				d := dst[4*x : 4*x+4 : 4*x+4]
 				mezclar(d, cs, a, p.Modo)
 			}
+			sumarArreglos(arreglos)
 		}
 	}
 	trabajo := r.W() * r.H()
@@ -513,6 +543,7 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 		return
 	}
 	c.vaciarCola()
+	c.ultimo = nil
 	g.vaciarCola()
 	r := c.R.Interseca(g.R).Interseca(lim)
 	if mascara != nil {

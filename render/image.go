@@ -80,7 +80,7 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 		return
 	}
 	borde := ctm
-	if img.exacta && it.unicaImagen() {
+	if img.exacta && it.sinPareja(s) {
 		borde = bordeSuave(exacta, ctm, pix, it.dest.R)
 	}
 	it.dibujarImagen(img, ctm, borde, lim, pix)
@@ -108,16 +108,27 @@ func bordeSuave(exacta, ajustada Matriz, pix, lienzo IRect) Matriz {
 	return m
 }
 
-// unicaImagen: los recursos del contenido no tienen más que una. Entonces no hay trozos pegados entre los que pueda
-// quedar una rendija, y su borde se suaviza como el de cualquier figura (ver ajustarPixeles).
-func (it *Interprete) unicaImagen() bool {
+// sinPareja: ninguna otra imagen de los recursos del contenido tiene el ancho o el alto de s. Los trozos en que se parte una
+// imagen comparten uno de los dos con sus vecinos; una sin pareja no es un trozo, no hay rendija que pueda quedar, y su
+// borde se suaviza como el de cualquier figura (ver ajustarPixeles).
+func (it *Interprete) sinPareja(s *pdf.Stream) bool {
+	lados := func(s *pdf.Stream) (int, int) {
+		w, _ := pdf.Int(it.doc.Resolver(s.Dict["Width"]))
+		h, _ := pdf.Int(it.doc.Resolver(s.Dict["Height"]))
+		return w, h
+	}
+	w, h := lados(s)
 	n := 0
 	for _, o := range it.doc.Dic(it.recursos["XObject"]) {
-		if s := it.doc.Str(o); s != nil && it.doc.Nombre(s.Dict["Subtype"]) == "Image" {
+		t := it.doc.Str(o)
+		if t == nil || it.doc.Nombre(t.Dict["Subtype"]) != "Image" {
+			continue
+		}
+		if tw, th := lados(t); tw == w || th == h {
 			n++
 		}
 	}
-	return n == 1
+	return n == 1 // ella misma
 }
 
 // ajustarPixeles estira hacia fuera, hasta píxeles enteros, el rectángulo en que cae una imagen que no está torcida. Es

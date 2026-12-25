@@ -464,6 +464,9 @@ func (rc *Recorte) cobertura() *Cobertura {
 	if rc.Cov == nil && rc.marco != nil {
 		rc.Cov = rc.marco.cobertura(rc.R)
 	}
+	if rc.Cov != nil && rc.Cov.fb == nil {
+		rc.Cov.fb = &fondoBorde{padre: rc.padre}
+	}
 	rc.lista.Store(rc.Cov)
 	return rc.Cov
 }
@@ -523,13 +526,12 @@ func (it *Interprete) recortarTramos(parImpar bool) bool {
 	if propio {
 		rc.tr = intersecar(base, nuevo, rc.repuesto, quitado)
 		rc.repuesto = base
-		rc.Cov = nil
-		rc.lista.Store(nil)
+		rc.olvidarCov()
 		rc.R = rc.tr.caja()
 		return true
 	}
 	t := intersecar(base, nuevo, nil, nil)
-	it.gs.Rec = &Recorte{R: t.caja(), tr: t, dueño: it}
+	it.gs.Rec = &Recorte{R: t.caja(), tr: t, dueño: it, padre: padreDe(rc)}
 	return true
 }
 
@@ -617,16 +619,36 @@ func (it *Interprete) vaciarPend() {
 			sumarTramo(p.acc, p.r, sy, f[i], f[i+1], p.color)
 		}
 	}
-	it.dest.directo(func(d *Lienzo) { p.componer(d) })
+	// El borde, solo si se va a pintar más con el recorte (o ya se ha pintado con él o con uno de fuera).
+	var rec *Cobertura
+	if p.rc == it.gs.Rec || p.rc.padre != nil || p.rc.lista.Load() != nil {
+		rec = p.rc.cobertura()
+	}
+	it.dest.directo(func(d *Lienzo) { p.componer(d, rec) })
 }
 
 // componer pinta en d lo acumulado.
-func (p *pinturaPend) componer(d *Lienzo) {
+func (p *pinturaPend) componer(d *Lienzo, rec *Cobertura) {
+	d.ultimo = nil
 	r := p.r
+	var rb IRect // donde hay que cuidar el borde del recorte (ver bordes.go)
+	if rec != nil && rec.fb != nil && d.bordes {
+		rb = r.Interseca(rec.R)
+	}
 	paralelo(r.Y0, r.Y1, r.W()*r.H(), func(ya, yb int) {
+		var cv []float32
+		var arreglos []arregloBorde
 		for y := ya; y < yb; y++ {
 			a := p.acc[4*(y-r.Y0)*r.W() : 4*(y-r.Y0+1)*r.W()]
 			o := d.P[4*((y-d.R.Y0)*d.R.W()+(r.X0-d.R.X0)):]
+			arreglos = arreglos[:0]
+			if !rb.Vacio() && y >= rb.Y0 && y < rb.Y1 {
+				cv = cv[:0]
+				for x := rb.X0; x < rb.X1; x++ {
+					cv = append(cv, min(a[4*(x-r.X0)+3], 1))
+				}
+				arreglos = d.antesDeBorde(rec, y, rb.X0, cv, 1, nil, nil, arreglos)
+			}
 			for x := 0; x < r.W(); x++ {
 				c := a[4*x+3]
 				if c <= 0 {
@@ -642,6 +664,7 @@ func (p *pinturaPend) componer(d *Lienzo) {
 				q[2] = q[2]*k + a[4*x+2]
 				q[3] = q[3]*k + c
 			}
+			sumarArreglos(arreglos)
 		}
 	})
 }

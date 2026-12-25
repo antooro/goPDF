@@ -38,6 +38,7 @@ type Recorte struct {
 	marco  *tramos
 	dentro IRect
 	copia  *Recorte
+	padre  *Recorte // el recorte dentro del que se hizo este, si no era un rectángulo de píxeles enteros (ver bordes.go)
 }
 
 // Color de relleno o de trazo.
@@ -1304,7 +1305,11 @@ func (it *Interprete) conRecorte(cov *Cobertura) *Cobertura {
 	if cov == nil || rc.libre(cov.R) {
 		return cov
 	}
-	return multiplicar(cov, rc.cobertura())
+	r := rc.cobertura()
+	if cov = multiplicar(cov, r); cov != nil {
+		cov.rec = r
+	}
+	return cov
 }
 
 // multiplicar devuelve a*b sobre la intersección de sus cajas (a se modifica).
@@ -1406,7 +1411,7 @@ func (it *Interprete) recortar(parImpar bool) {
 			return
 		}
 	}
-	it.gs.Rec = &Recorte{R: cov.R, Cov: cov}
+	it.gs.Rec = &Recorte{R: cov.R, Cov: cov, padre: padreDe(it.gs.Rec)}
 }
 
 // rectanguloAlineado dice si el trazado es un rectángulo cuyos bordes caen en píxeles enteros.

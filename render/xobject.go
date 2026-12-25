@@ -191,6 +191,30 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 // Con menos, un grupo hecho de otros (fractales) se emborrona un poco en cada nivel; con más no mejora.
 const factorCanonico = 2 * math.Sqrt2
 
+// maxRemuestreado: un grupo de más píxeles de lado se dibuja en su sitio: sale nítido y no se repetirá mucho. Salvo que
+// dentro haya grupos que a su vez funden (ver fusionAnidada).
+const maxRemuestreado = 300
+
+// maxCanonica: píxeles de una copia canónica, como mucho.
+const maxCanonica = 1 << 22
+
+// fusionAnidada: alguno de los formularios de recursos es un grupo que funde los suyos. Lo que da un modo de fusión no
+// es lineal: aplicado a detalle ya promediado sale otro color, más oscuro con Difference. Con varios niveles se nota si
+// unos se funden a la resolución del dispositivo y otros a la de su copia, así que todos van a la de las copias.
+func (it *Interprete) fusionAnidada(recursos pdf.Dict) bool {
+	d := it.doc
+	for _, x := range d.Dic(recursos["XObject"]) {
+		s := d.Str(x)
+		if s == nil || d.Nombre(s.Dict["Subtype"]) != "Form" || d.Dic(s.Dict["Group"]) == nil {
+			continue
+		}
+		if usaFusion(d, d.Dic(s.Dict["Resources"]), map[*pdf.Stream]bool{}) {
+			return true
+		}
+	}
+	return false
+}
+
 // mascaraSuave dibuja la máscara de un /SMask de ExtGState con la CTM actual.
 
 func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
@@ -328,7 +352,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 	}
 	r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
 	dev := r.Transformar(ctm)
-	if dev.X1-dev.X0 > 300 || dev.Y1-dev.Y0 > 300 {
+	if (dev.X1-dev.X0 > maxRemuestreado || dev.Y1-dev.Y0 > maxRemuestreado) && (it.sobre > 0 || !it.fusionAnidada(recursos)) {
 		return false
 	}
 	it.salirDeBandas()
@@ -359,7 +383,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 	sb := math.Pow(2, float64(e)/2)
 	W := int(math.Ceil((r.X1 - r.X0) * sb))
 	H := int(math.Ceil((r.Y1 - r.Y0) * sb))
-	if W > 2048 || H > 2048 {
+	if W > maxCanonica/H {
 		return false
 	}
 	W, H = max(W, 1), max(H, 1)

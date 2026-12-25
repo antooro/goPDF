@@ -16,6 +16,9 @@ type Cobertura struct {
 	Fil []int32
 	// retenida: la usa una grabación (ver Lienzo.grab), no vuelve al pool.
 	retenida bool
+	// En la de un recorte, lo que había en su borde; en otra, el recorte por el que ya está multiplicada (ver bordes.go).
+	fb  *fondoBorde
+	rec *Cobertura
 }
 
 func (c *Cobertura) retener() {
