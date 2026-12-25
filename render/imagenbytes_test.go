@@ -29,7 +29,10 @@ func TestReducirBytes(t *testing.T) {
 		}
 		ow, oh := img.cx.n(), img.cy.n()
 		img.w, img.h, img.px = ow, oh, make([]float32, 4*ow*oh)
-		reducirBytes(img, px, w, h, n)
+		f := &filasImagen{n: n, nueva: func() func(int, []byte) {
+			return func(y int, dst []byte) { copy(dst, px[y*n*w:]) }
+		}}
+		f.reducir(img, w, h)
 		for range 200 {
 			o, q := r.Intn(ow), r.Intn(oh)
 			var suma [3]float64

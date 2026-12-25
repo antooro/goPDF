@@ -50,8 +50,8 @@ type glifoRapido struct {
 
 // Fuente PDF ya preparada.
 type Tipo struct {
-	rapidos [256]atomic.Pointer[glifoRapido] // los últimos, por código (ver glifoDe)
-	tipo     int // 0 simple, 1 Type0, 3 Type3
+	rapidos  [256]atomic.Pointer[glifoRapido] // los últimos, por código (ver glifoDe)
+	tipo     int                              // 0 simple, 1 Type0, 3 Type3
 	sf       *sfnt.Font
 	prog     *programaFuente // CFF o Type 1 incrustado (si sfnt no lo lee)
 	cmaps    *cmapsTT        // las cmap de una TrueType incrustada

@@ -420,22 +420,29 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	jpegRGB := false
 	var jp *imagenJPX
 	var bitsJB []byte
-	var enMemoria []byte // los píxeles, si están ya enteros
+	var enMemoria []byte      // los píxeles, si están ya enteros
+	var porFilas *filasImagen // o quien da cualquier fila
 	if filtro == "DCTDecode" || filtro == "DCT" {
 		r, err = d.Lector(s)
 		if err != nil {
 			return nil
 		}
 		raw, _ := io.ReadAll(r)
-		im, err := leerJPEG(raw)
-		if err != nil {
-			return nil
-		}
 		var px []byte
 		var nc int
-		px, nc, w, h = pixelesJPEG(im)
+		if m, err := leerJPEGPropio(raw); err == nil {
+			nc, w, h = m.nc, m.w, m.h
+			porFilas = &filasImagen{n: nc, nueva: func() func(int, []byte) { return m.lector().fila }}
+			r = &lectorFilas{f: porFilas, w: w, h: h}
+		} else {
+			im, err := leerJPEG(raw)
+			if err != nil {
+				return nil
+			}
+			px, nc, w, h = pixelesJPEG(im)
+			r = bytes.NewReader(px)
+		}
 		bpc = 8
-		r = bytes.NewReader(px)
 		// El espacio que dice el diccionario vale si cuadra con los componentes que trae.
 		propio := cso != nil && esp.N() == nc
 		if nc == 3 {
@@ -557,9 +564,6 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	bytesFila := (w*n*bpc + 7) / 8
 	br := bufio.NewReaderSize(r, 1<<20)
 	fila := make([]byte, bytesFila)
-	// Filas de salida en curso: la de la fila que se lee y la siguiente (una fila puede repartirse entre dos).
-	acc, acc2 := make([]float64, 5*ow), make([]float64, 5*ow)
-	comp := make([]float64, n)
 	// Atajo: 8 bits RGB o gris sin Decode raro y sin reducir de más: se acumulan bytes enteros.
 	rapido := bpc == 8 && !indexado && (n == 3 || n == 1) && esDecodeNormal(dmin, dmax)
 	// Con un perfil ICC también: se reduce tal cual y se convierten los píxeles que salen.
@@ -586,17 +590,23 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if n == 4 && bpc == 8 && claves == nil && w > 0 {
 		if conv := convertirTintas(esp, dmin, dmax); conv != nil {
 			br = bufio.NewReader(nuevoLectorTintas(br, w, conv))
+			enMemoria = nil
+			if f := porFilas; f != nil {
+				porFilas = &filasImagen{n: 3, nueva: func() func(int, []byte) {
+					fila, cmyk := f.nueva(), make([]byte, 4*w)
+					return func(y int, dst []byte) {
+						fila(y, cmyk)
+						conv(dst, cmyk)
+					}
+				}}
+			}
 			n, esp, icc, rapido = 3, esRGB{}, nil, true
 			fila = fila[:3*w]
 		}
 	}
-	var filaI, accI, accI2 []uint64
-	if rapido {
-		filaI, accI, accI2 = make([]uint64, n*ow), make([]uint64, n*ow), make([]uint64, n*ow)
-	}
 	// Colores precalculados para índices de 8 bits o menos.
 	var tablaIdx [][3]float32
-	if indexado && bpc <= 8 {
+	if n == 1 && bpc <= 8 && !rapido && !esMascara {
 		tablaIdx = make([][3]float32, int(maxv)+1)
 		for v := range tablaIdx {
 			r, g, b := esp.RGB([]float64{dmin[0] + float64(v)*(dmax[0]-dmin[0])/maxv})
@@ -642,136 +652,44 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		hecha = true
 	}
-	if rapido && !hecha && n < 4 && pesos == nil && bytesFila == n*w && len(enMemoria) >= h*bytesFila {
-		reducirBytes(img, enMemoria, w, h, n)
-		hecha = true
-	}
-	oy, leidas := 0, 0
-	filasOy := int64(0) // peso de las filas leídas de la salida oy (si faltan datos, menos que cy.peso)
-	volcar := func() {
-		o := img.px[4*oy*ow : 4*(oy+1)*ow]
-		if rapido {
-			volcarSumas(o, accI, cx, filasOy, n)
-			clear(accI)
-			accI, accI2 = accI2, accI
-			return
-		}
-		for x := 0; x < ow; x++ {
-			a, c := acc[5*x+3], acc[5*x+4]
-			if c == 0 || a <= 0 {
-				continue
-			}
-			o[4*x] = float32(acc[5*x] / a)
-			o[4*x+1] = float32(acc[5*x+1] / a)
-			o[4*x+2] = float32(acc[5*x+2] / a)
-			o[4*x+3] = float32(a / c)
-		}
-		clear(acc)
-		acc, acc2 = acc2, acc
-	}
-	for y := 0; y < h && !hecha; y++ {
-		if _, err := io.ReadFull(br, fila); err != nil {
-			// Datos truncados: lo que falte queda transparente.
-			break
-		}
-		leidas++
-		for int(cy.de[y]) > oy {
-			volcar()
-			oy++
-			filasOy = 0
-			if y > 0 && int(cy.de[y-1]) == oy-1 {
-				filasOy = int64(cy.siguiente(y - 1))
+	leidas := h
+	if !hecha {
+		seguidas := false
+		if porFilas == nil && enMemoria == nil {
+			// Entera en memoria se puede repartir. Si faltan datos, se sigue con los que hay.
+			if seguidas = h*len(fila) > maxImagenEntera; !seguidas {
+				enMemoria = leerHasta(br, h*len(fila))
 			}
 		}
-		py, py2 := int64(cy.p[y]), int64(cy.siguiente(y))
-		filasOy += py
-		if py == 0 && py2 == 0 {
-			continue
+		if porFilas == nil && !seguidas {
+			px, paso := enMemoria, len(fila)
+			leidas = min(h, len(px)/paso)
+			porFilas = &filasImagen{n: n, paso: paso, nueva: func() func(int, []byte) {
+				return func(y int, dst []byte) { copy(dst, px[y*paso:]) }
+			}}
 		}
-		var opacidad []byte
-		if pesos != nil {
-			opacidad = pesos.fila(y, w, h)
-		}
-		if rapido {
-			if opacidad != nil {
-				pesarFila(fila, opacidad, n)
-			}
-			clear(filaI)
-			cx.sumarFila(fila, 0, n, filaI)
-			for i, v := range filaI {
-				accI[i] += v * uint64(py)
-			}
-			if py2 > 0 {
-				for i, v := range filaI {
-					accI2[i] += v * uint64(py2)
-				}
-			}
-			continue
-		}
-		fy, fy2 := float64(py)/unCorte, float64(py2)/unCorte
-		for x := 0; x < w; x++ {
-			ox := int(cx.de[x])
-			var cr, cg, cb, ca float32
-			if esMascara {
-				bit := leerMuestra(fila, x, 1)
-				v := float64(bit)
-				if len(dec) >= 2 && dec[0] == 1 {
-					v = 1 - v
-				}
-				// Muestra 0: se pinta.
-				ca = float32(1 - v)
-			} else if tablaIdx != nil {
-				t := tablaIdx[leerMuestra(fila, x, bpc)]
-				cr, cg, cb, ca = t[0], t[1], t[2], 1
-			} else {
-				for c := 0; c < n; c++ {
-					raw := float64(leerMuestra(fila, x*n+c, bpc))
-					comp[c] = dmin[c] + raw*(dmax[c]-dmin[c])/maxv
-				}
-				cr, cg, cb = esp.RGB(comp)
-				ca = 1
-			}
-			if claves != nil {
-				fuera := false
-				for c := 0; c < n; c++ {
-					if v := leerMuestra(fila, x*n+c, bpc); v < claves[2*c] || v > claves[2*c+1] {
-						fuera = true
-						break
+		f := porFilas
+		if seguidas {
+			f = &filasImagen{n: n, paso: len(fila), seguidas: true, nueva: func() func(int, []byte) {
+				return func(y int, dst []byte) {
+					if _, err := io.ReadFull(br, dst); err != nil {
+						clear(dst)
+						leidas = min(leidas, y)
 					}
 				}
-				if !fuera {
-					ca = 0
-				}
-			}
-			if opacidad != nil {
-				q := float32(opacidad[x]) / 255
-				cr, cg, cb = cr*q, cg*q, cb*q
-			}
-			v := [5]float64{float64(cr * ca), float64(cg * ca), float64(cb * ca), float64(ca), 1}
-			sumar := func(o int, f float64) {
-				for k, q := range v {
-					acc[5*o+k] += q * f * fy
-				}
-				if fy2 > 0 {
-					for k, q := range v {
-						acc2[5*o+k] += q * f * fy2
-					}
-				}
-			}
-			sumar(ox, float64(cx.p[x])/unCorte)
-			if p := cx.siguiente(x); p > 0 {
-				sumar(ox+1, float64(p)/unCorte)
-			}
+			}}
 		}
-	}
-	if oy < oh && !hecha {
-		volcar()
-		// La última fila leída puede ir a caballo de dos de salida.
-		if filasOy = 0; leidas > 0 && int(cy.de[leidas-1]) == oy {
-			filasOy = int64(cy.siguiente(leidas - 1))
+		if rapido {
+			if pesos != nil {
+				f = pesos.pesar(f, w, h)
+			}
+			f.reducir(img, w, leidas)
+		} else {
+			m := &muestrasImagen{n: n, bpc: bpc, esp: esp, dmin: dmin, dmax: dmax, maxv: maxv, tabla: tablaIdx, claves: claves, pesos: pesos, w: w, h: h}
+			m.reducir(img, f, leidas)
 		}
-		if oy++; filasOy > 0 {
-			volcar()
+		if seguidas && leidas < h {
+			clear(img.px[4*ow*min(int(cy.de[leidas])+1, oh):])
 		}
 	}
 	if pesos != nil {
@@ -781,7 +699,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		icc.convertir(img.px)
 	}
 	// Los datos truncados dejan partes transparentes.
-	img.opaca = !esMascara && claves == nil && (leidas == h || hecha && (!unBit || leidasBits >= h))
+	img.opaca = !esMascara && claves == nil && (!hecha && leidas == h || hecha && (!unBit || leidasBits >= h))
 	// Máscara suave o máscara explícita.
 	if jp != nil && jp.alfa != nil {
 		aplicarMascaraImagen(img, jp.mascara(), false)

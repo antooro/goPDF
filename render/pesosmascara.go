@@ -13,7 +13,6 @@ import (
 type pesosMascara struct {
 	w, h int
 	a    []byte
-	buf  []byte
 }
 
 // maxPesosMascara: muestras de una máscara que se leen enteras para esto como mucho.
@@ -53,6 +52,13 @@ func leerPesos(d *pdf.Doc, dic pdf.Dict) *pesosMascara {
 	switch f, _ := d.UltimoFiltro(s); f {
 	case "DCTDecode", "DCT":
 		b, _ := io.ReadAll(r)
+		if m, err := leerJPEGPropio(b); err == nil {
+			if m.nc != 1 {
+				return nil
+			}
+			p.a, p.w, p.h = m.pixeles(), m.w, m.h
+			break
+		}
 		im, err := leerJPEG(b)
 		if err != nil {
 			return nil
@@ -98,19 +104,38 @@ func leerPesos(d *pdf.Doc, dic pdf.Dict) *pesosMascara {
 	return p
 }
 
-// fila da las opacidades de la fila y de una imagen de w x h.
-func (p *pesosMascara) fila(y, w, h int) []byte {
-	m := p.a[y*p.h/h*p.w:][:p.w]
-	if p.w == w {
-		return m
+// lector da las opacidades de cada fila de una imagen de w x h.
+func (p *pesosMascara) lector(w, h int) func(y int) []byte {
+	var buf []byte
+	if p.w != w {
+		buf = make([]byte, w)
 	}
-	if len(p.buf) != w {
-		p.buf = make([]byte, w)
+	hecha := -1
+	return func(y int) []byte {
+		ym := y * p.h / h
+		m := p.a[ym*p.w:][:p.w]
+		if p.w == w {
+			return m
+		}
+		if ym != hecha {
+			hecha = ym
+			for x := range buf {
+				buf[x] = m[x*p.w/w]
+			}
+		}
+		return buf
 	}
-	for x := range p.buf {
-		p.buf[x] = m[x*p.w/w]
-	}
-	return p.buf
+}
+
+// pesar: las filas de f, de w x h, multiplicadas por las opacidades.
+func (p *pesosMascara) pesar(f *filasImagen, w, h int) *filasImagen {
+	return &filasImagen{n: f.n, nueva: func() func(int, []byte) {
+		fila, opacidad := f.nueva(), p.lector(w, h)
+		return func(y int, dst []byte) {
+			fila(y, dst)
+			pesarFila(dst, opacidad(y), f.n)
+		}
+	}}
 }
 
 // pesarFila escribe en b (n octetos por muestra) su producto por las opacidades a.
@@ -138,32 +163,18 @@ func pesarFila(b, a []byte, n int) {
 // dividir deshace en los colores de img, ya reducida desde w x h, el producto por las opacidades.
 func (p *pesosMascara) dividir(img *imagenDec, w, h int) {
 	cx, cy := img.cx, img.cy
-	suma := make([]uint64, img.w*img.h)
-	loc := make([]uint64, img.w)
-	for y := 0; y < h; y++ {
-		py, py2 := uint64(cy.p[y]), uint64(cy.siguiente(y))
-		if py == 0 && py2 == 0 {
-			continue
-		}
-		clear(loc)
-		cx.sumarFila(p.fila(y, w, h), 0, 1, loc)
-		oy := int(cy.de[y]) * img.w
-		for x, v := range loc {
-			suma[oy+x] += v * py
-		}
-		if py2 > 0 {
-			for x, v := range loc {
-				suma[oy+img.w+x] += v * py2
+	f := &filasImagen{n: 1, nueva: func() func(int, []byte) {
+		fila := p.lector(w, h)
+		return func(y int, dst []byte) { copy(dst, fila(y)) }
+	}}
+	f.sumar(cx, cy, w, h, func(y int, tot []uint64, _ int64) {
+		for x, v := range tot {
+			if v == 0 {
+				continue
 			}
+			k := float32(cx.peso(x)*cy.peso(y)) * 255 / float32(v)
+			q := img.px[4*(y*img.w+x):][:3]
+			q[0], q[1], q[2] = min(q[0]*k, 1), min(q[1]*k, 1), min(q[2]*k, 1)
 		}
-	}
-	for i, v := range suma {
-		if v == 0 {
-			continue
-		}
-		x, y := i%img.w, i/img.w
-		k := float32(cx.peso(x)*cy.peso(y)) * 255 / float32(v)
-		q := img.px[4*i : 4*i+3 : 4*i+3]
-		q[0], q[1], q[2] = min(q[0]*k, 1), min(q[1]*k, 1), min(q[2]*k, 1)
-	}
+	})
 }
