@@ -423,7 +423,8 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 	// leído, y el contenido puede estar aún llegando (descomprimiéndose).
 	paso0 := max(64<<10, tam/16)
 	// Los últimos también se van encogiendo: con todos iguales, al final un hilo se queda con uno entero y los demás
-	// miran. Pero solo unos pocos, que lo que falta es una estimación.
+	// miran. Pero solo unos pocos, que lo que falta es una estimación. De tam a tam/64 encogiendo 1/(4*nh) cada vez son
+	// unos 17*nh, y otros 4*nh hasta acabar: si no llegasen, los últimos volverían a crecer.
 	cortos := 32 * nh
 	// Cota del número de trozos; si el contenido resulta mayor, lo que sobra se lee por el camino normal.
 	n := est/tam + 2 + 5 + cortos
@@ -504,7 +505,7 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 				p = q
 			}
 			paso = min(2*paso, tam)
-			if c := max(tam/64, (src.estimado()-p)/(8*nh)); c < paso && cortos > 0 {
+			if c := max(tam/64, (src.estimado()-p)/(4*nh)); c < paso && cortos > 0 {
 				paso = c
 				cortos--
 			}

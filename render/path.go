@@ -172,12 +172,6 @@ func (t *Trazado) Aplanar(m Matriz, tol float64) []Polilinea {
 	return out
 }
 
-// AplanarAparte es Aplanar sin la memoria del trazado: para trazados que comparten varios hilos (glifos).
-func (t *Trazado) AplanarAparte(m Matriz, tol float64) []Polilinea {
-	out, _ := t.aplanarOps(t.Ops, t.P, m, tol, nil, nil)
-	return out
-}
-
 // aplanarParalelo corta los operadores en trozos que empiezan en un mover (cada uno empieza su propio
 // subtrazado sin nada de antes), los aplana a la vez y junta las polilíneas en orden: lo mismo que en
 // secuencia.

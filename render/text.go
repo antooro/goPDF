@@ -1194,8 +1194,13 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 		}
 	}
 	if relleno {
-		l := NuevasLineas()
-		LineasRelleno(tr.AplanarAparte(m, tolGlifo(m)), l)
+		// En la memoria del intérprete, que ahora no usa nadie: un contenido puede tener cientos de miles de letras. El
+		// trazado del glifo no se toca, que lo comparten varios hilos.
+		l := it.lineas.Reiniciar()
+		var ps []Polilinea
+		ps, it.tr.bufP = tr.aplanarOps(tr.Ops, tr.P, m, tolGlifo(m), it.tr.bufOut[:0], it.tr.bufP[:0])
+		it.tr.bufOut = ps
+		LineasRelleno(ps, l)
 		if covT != nil && it.trazoTransparente() {
 			if cov := Rasterizar(l, lim, false); cov != nil {
 				quitar(cov, covT)
