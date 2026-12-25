@@ -121,15 +121,17 @@ func (e *esICC) buscar(v [4]float32) (float32, float32, float32) {
 
 // convertir pasa a sRGB los píxeles (RGBA sin premultiplicar) de una imagen reducida con sus valores tal cual.
 func (e *esICC) convertir(px []float32) {
+	paralelo(0, len(px)/4, len(px)/4*8, func(a, b int) { e.convertirFila(px[4*a : 4*b]) })
+}
+
+// convertirFila es convertir, en este hilo.
+func (e *esICC) convertirFila(p []float32) {
 	t := aSRGB()
-	paralelo(0, len(px)/4, len(px)/4*8, func(a, b int) {
-		p := px[4*a : 4*b]
-		for i := 0; i+3 < len(p); i += 4 {
-			if p[i+3] > 0 {
-				p[i], p[i+1], p[i+2] = e.aplicar(t, [4]float32{p[i], p[i+1], p[i+2]})
-			}
+	for i := 0; i+3 < len(p); i += 4 {
+		if p[i+3] > 0 {
+			p[i], p[i+1], p[i+2] = e.aplicar(t, [4]float32{p[i], p[i+1], p[i+2]})
 		}
-	})
+	}
 }
 
 // espacioICC lee el perfil de s, con n componentes. nil si no se entiende: entonces vale el espacio alternativo.

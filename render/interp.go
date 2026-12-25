@@ -101,8 +101,10 @@ type Interprete struct {
 
 	hueco *Cobertura // lo que el relleno en curso no debe pintar, porque lo tapará su trazo (ver rellenarYTrazar)
 
-	lienzoVacio bool           // el destino no tiene nada pintado todavía (ver formulario)
-	lineas      Lineas         // búfer de segmentos que se reutiliza entre trazados
+	lienzoVacio bool    // el destino no tiene nada pintado todavía (ver formulario)
+	lineas      Lineas  // búfer de segmentos que se reutiliza entre trazados
+	trBase      *tramos // ver rectBase
+	rBase       IRect
 	trTemp      *tramos        // intervalos de un trazado de recorte, antes de intersecarlos
 	marcos      [4]*marcoHecho // los últimos recortes rectangulares (ver recortarMarco)
 	sigMarco    int

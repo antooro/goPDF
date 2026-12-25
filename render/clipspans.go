@@ -52,14 +52,29 @@ func (t *tramos) caja() IRect {
 	return IRect{int(math.Floor(x0)), divAbajo(y0, SUB), int(math.Ceil(x1)), divAbajo(y1+SUB-1, SUB)}
 }
 
-func tramosRect(r IRect) *tramos {
-	t := &tramos{sy0: r.Y0 * SUB, sy1: r.Y1 * SUB}
-	n := t.sy1 - t.sy0
+// rectBase es tramosRect para leerlo y nada más: vale hasta la próxima llamada. Una página con cientos de recortes los
+// interseca casi todos con el mismo rectángulo, el suyo.
+func (it *Interprete) rectBase(r IRect) *tramos {
+	if it.trBase == nil || it.rBase != r {
+		it.trBase, it.rBase = tramosRect(r, it.trBase), r
+	}
+	return it.trBase
+}
+
+// tramosRect da los intervalos de un rectángulo; dst, si no es nil, presta su memoria.
+func tramosRect(r IRect, dst *tramos) *tramos {
+	n := (r.Y1 - r.Y0) * SUB
 	if n <= 0 || r.W() <= 0 {
 		return &tramos{ini: []int32{0}}
 	}
-	t.ini = make([]int32, n+1)
-	t.iv = make([]float64, 0, 2*n)
+	if dst == nil {
+		dst = &tramos{}
+	}
+	t := dst
+	t.sy0, t.sy1 = r.Y0*SUB, r.Y1*SUB
+	t.ini = slices.Grow(t.ini[:0], n+1)[:n+1]
+	t.ini[0] = 0
+	t.iv = slices.Grow(t.iv[:0], 2*n)
 	for k := 0; k < n; k++ {
 		t.iv = append(t.iv, float64(r.X0), float64(r.X1))
 		t.ini[k+1] = int32(len(t.iv))
@@ -518,9 +533,9 @@ func (it *Interprete) recortarTramos(parImpar bool) bool {
 	lim := it.dest.R
 	var base *tramos
 	if rc == nil {
-		base = tramosRect(lim)
+		base = it.rectBase(lim)
 	} else if rc.tr == nil {
-		base = tramosRect(rc.R.Interseca(lim))
+		base = it.rectBase(rc.R.Interseca(lim))
 	} else {
 		base = rc.tr
 	}

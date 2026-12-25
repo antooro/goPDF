@@ -223,14 +223,33 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 	}
 	c.ultimo = lado
 	conBordes := c.bordes && cov != nil && cov.rec != nil && p.Modo == FNormal
+	// Una foto opaca que lo tapa todo se escribe tal cual.
+	directa := false
+	if f, ok := p.Fuente.(*fuenteImagen); ok && f.img.opaca && !f.img.mascara {
+		directa = cov == nil && p.Mascara == nil && p.Modo == FNormal && p.Alfa == 1
+	}
 	filas := func(ya, yb int) {
 		var src, bloque []float32
 		var arreglos []arregloBorde
+		if directa {
+			for y := ya; y < yb; y++ {
+				o := 4 * ((y-c.R.Y0)*c.R.W() + (r.X0 - c.R.X0))
+				p.Fuente.Fila(y, r.X0, r.X1, c.P[o:o+4*r.W()])
+			}
+			return
+		}
 		if !esSolida {
-			src = make([]float32, 4*r.W())
 			if esFilas {
 				bloque = make([]float32, 4*r.W()*(yb-ya))
 				ff.Filas(ya, yb, r.X0, r.X1, bloque)
+			} else {
+				b, _ := poolFilaColor.Get().(*[]float32)
+				if b == nil || cap(*b) < 4*r.W() {
+					b = new([]float32)
+					*b = make([]float32, 4*r.W())
+				}
+				defer poolFilaColor.Put(b)
+				src = (*b)[:4*r.W()]
 			}
 		}
 		for y := ya; y < yb; y++ {
@@ -345,8 +364,14 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 		cuentaComponer.Add(1)
 		pixComponer.Add(int64(trabajo))
 	}
+	if c.serie {
+		filas(r.Y0, r.Y1) // las demás bandas ya ocupan los otros núcleos
+		return
+	}
 	paralelo(r.Y0, r.Y1, trabajo, filas)
 }
+
+var poolFilaColor sync.Pool // *[]float32: la fila de una fuente (ver Componer)
 
 // paralelo reparte filas [ya, yb) entre goroutines si el trabajo lo merece. Los trozos son pequeños y
 // se reparten a demanda: las filas caras no dejan a los demás hilos esperando.

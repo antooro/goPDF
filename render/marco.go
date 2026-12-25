@@ -157,7 +157,7 @@ func (it *Interprete) recortarMarco(q Rect, lim IRect) bool {
 		}
 	}
 	if h == nil {
-		base := tramosRect(lim)
+		base := it.rectBase(lim)
 		borde := []Polilinea{{P: []float64{q.X0, q.Y0, q.X1, q.Y0, q.X1, q.Y1, q.X0, q.Y1}, Cerrada: true}}
 		it.trTemp = tramosDeTrazado(borde, it.dest.R, false, base.sy0, base.sy1, it.trTemp)
 		t := intersecar(base, it.trTemp, nil, nil)

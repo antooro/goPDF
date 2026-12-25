@@ -144,7 +144,11 @@ type filasBits struct {
 	cortes     []corteBit
 	libres     sync.Pool // *filaDeBits
 	una        sync.Once
-	px         []float32 // la imagen entera, si ha hecho falta
+	// Si no es nil, la imagen es de un octeto por canal, y no de un bit: sus filas, sin reducir, y el perfil que lleva sus
+	// colores a los de salida.
+	oct *filasImagen
+	icc *esICC
+	px  []float32 // la imagen entera, si ha hecho falta
 }
 
 // filaDeBits es lo que necesita un hilo para leer filas. Guarda las últimas: al ampliar se piden varias veces seguidas.
@@ -153,12 +157,18 @@ type filaDeBits struct {
 	r  *reductorBits
 	px []float32 // dos filas seguidas
 	j  [2]int    // cuáles son; -1, ninguna
+	// Para las de un octeto por canal.
+	dar func(y int, dst []byte)
+	oct []byte
 }
 
 // coger da un lector, que hay que devolver a libres.
 func (f *filasBits) coger(img *imagenDec) *filaDeBits {
 	if b, _ := f.libres.Get().(*filaDeBits); b != nil {
 		return b
+	}
+	if f.oct != nil {
+		return &filaDeBits{f: f, dar: f.oct.nueva(), oct: make([]byte, f.oct.octetos(f.w)), px: make([]float32, 8*img.w), j: [2]int{-1, -1}}
 	}
 	return &filaDeBits{f: f, r: nuevoReductorBits(img, f.w, f.val, f.cortes), px: make([]float32, 8*img.w), j: [2]int{-1, -1}}
 }
@@ -167,7 +177,14 @@ func (f *filasBits) coger(img *imagenDec) *filaDeBits {
 func (f *filasBits) entera(img *imagenDec) []float32 {
 	f.una.Do(func() {
 		t := &imagenDec{w: img.w, h: img.h, cx: img.cx, cy: img.cy, px: make([]float32, 4*img.w*img.h)}
-		reducirBits(t, f.datos, f.paso, f.w, f.h, f.val)
+		if f.oct != nil {
+			f.oct.copiar(t, f.w, f.h)
+			if f.icc != nil {
+				f.icc.convertir(t.px)
+			}
+		} else {
+			reducirBits(t, f.datos, f.paso, f.w, f.h, f.val)
+		}
 		f.px = t.px
 	})
 	return f.px
@@ -196,6 +213,14 @@ func (b *filaDeBits) leer(img *imagenDec, j, k int) {
 	}
 	b.j[k] = j
 	f, o := b.f, b.px[4*k*img.w:4*(k+1)*img.w]
+	if f.oct != nil {
+		b.dar(j, b.oct)
+		octetosAColor(o, b.oct, f.oct.n)
+		if f.icc != nil {
+			f.icc.convertirFila(o)
+		}
+		return
+	}
 	if img.w == f.w && !img.exacta && img.cy.e[j+1]-img.cy.e[j] == unCorte {
 		// Sin reducir: cada bit es un píxel.
 		if j >= f.h {

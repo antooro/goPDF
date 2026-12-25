@@ -17,7 +17,7 @@ type filasNitidas struct {
 // prepara nada, por si en cada fila son otras.
 func (f *fuenteImagen) filaNitida(y, x0, x1 int, out []float32) bool {
 	im := f.img
-	if !im.opaca || im.mascara || im.bits != nil || f.kx <= 1 || f.ky <= 1 || f.inv[1] != 0 || f.inv[2] != 0 || x1 <= x0 {
+	if !im.opaca || im.mascara || im.bits != nil && im.bits.oct == nil || f.kx <= 1 || f.ky <= 1 || f.inv[1] != 0 || f.inv[2] != 0 || x1 <= x0 {
 		return false
 	}
 	r, _ := f.nitidas.Get().(*filasNitidas)
@@ -90,7 +90,15 @@ func (r *filasNitidas) estirada(im *imagenDec, j, otra int) []float32 {
 	if len(r.fila[k]) != 4*n {
 		r.fila[k] = make([]float32, 4*n)
 	}
-	o, src := r.fila[k], im.px[4*j*im.w:4*(j+1)*im.w]
+	var src []float32
+	if im.bits != nil {
+		b := im.bits.coger(im)
+		defer im.bits.libres.Put(b)
+		src = b.fila(im, j)
+	} else {
+		src = im.px[4*j*im.w : 4*(j+1)*im.w]
+	}
+	o := r.fila[k]
 	i0, i1 := r.i0[:n], r.i1[:n]
 	for x, w := range r.w {
 		d := (*[4]float32)(o[4*x:])

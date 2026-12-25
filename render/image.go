@@ -189,18 +189,18 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 	if !ok {
 		return
 	}
-	// Cobertura del paralelogramo de la imagen (bordes suavizados) y del recorte.
-	tr := &Trazado{}
-	tr.Rect(0, 0, 1, 1)
-	l := NuevasLineas()
-	LineasRelleno(tr.Aplanar(borde, tolAplanado), l)
-	cov := Rasterizar(l, lim, false)
-	if cov == nil {
-		return
-	}
-	cov = it.conRecorte(cov)
-	if cov == nil {
-		return
+	// Cobertura del paralelogramo de la imagen (bordes suavizados) y del recorte; nil si tapa lim entero.
+	var cov *Cobertura
+	if img.mascara || !cubre(borde, lim) || !it.gs.Rec.libre(lim) {
+		tr := &Trazado{}
+		tr.Rect(0, 0, 1, 1)
+		l := NuevasLineas()
+		LineasRelleno(tr.Aplanar(borde, tolAplanado), l)
+		cov = it.conRecorte(Rasterizar(l, lim, false))
+		if cov == nil {
+			return
+		}
+		lim = cov.R
 	}
 	f := &fuenteImagen{img: img, inv: inv, x0: pix.X0, y0: pix.Y0, kx: 1, ky: 1}
 	if !img.exacta && !img.suave {
@@ -230,7 +230,16 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 			return
 		}
 	}
-	it.dest.Componer(cov, cov.R, Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+	it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+}
+
+// cubre dice si el cuadrado unidad, llevado por m sin girarlo, tapa enteros los píxeles r.
+func cubre(m Matriz, r IRect) bool {
+	if (m[1] != 0 || m[2] != 0) && (m[0] != 0 || m[3] != 0) {
+		return false
+	}
+	c := Rect{0, 0, 1, 1}.Transformar(m)
+	return c.X0 <= float64(r.X0) && c.Y0 <= float64(r.Y0) && c.X1 >= float64(r.X1) && c.Y1 >= float64(r.Y1)
 }
 
 // ampliaNitida: una imagen que no pide /Interpolate se suaviza si se amplía menos que esto; si no, cada muestra es un
@@ -377,6 +386,9 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 		b += p10[2] * w10
 		b += p11[2] * w11
 		o[0], o[1], o[2], o[3] = r/a, g/a, b/a, a
+		if im.opaca {
+			o[3] = 1 // los pesos suman uno, salvo redondeo
+		}
 	}
 }
 
@@ -405,7 +417,7 @@ var minReducirParalelo = 32 << 20
 
 // decodificar lee una imagen (de XObject o en línea). datos, si no es nil, son los bytes en línea.
 func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recursos pdf.Dict) *imagenDec {
-	porFilasBits := g.porFilas
+	porFilasBits, porFilasOct := g.porFilas, g.porFilas
 	g.porFilas = false // las máscaras, no
 	d := it.doc
 	get := func(largo, corto pdf.Name) any {
@@ -588,9 +600,16 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	bytesFila := (w*n*bpc + 7) / 8
 	porFilasBits = porFilasBits && ow*oh >= minFilasBits && oh > 1 && bpc == 1 && n == 1 && jp == nil && s != nil && bytesFila*h <= maxOctetosBits &&
 		d.Str(dic["SMask"]) == nil && d.Str(dic["Mask"]) == nil
+	porFilasOct = porFilasOct && ow*oh >= minFilasBits && oh > 1 && ow == w && cx.entero() && cy.entero() && bpc == 8 && s != nil && !esMascara &&
+		d.Str(dic["SMask"]) == nil && d.Str(dic["Mask"]) == nil && (jp == nil || jp.alfa == nil)
 	img.w, img.h = ow, oh
-	if !porFilasBits {
-		img.px = make([]float32, 4*ow*oh)
+	pedirPx := func() {
+		if img.px == nil {
+			img.px = make([]float32, 4*ow*oh)
+		}
+	}
+	if !porFilasBits && !porFilasOct {
+		pedirPx()
 	}
 	br := bufio.NewReaderSize(r, 1<<20)
 	fila := make([]byte, bytesFila)
@@ -653,6 +672,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	hecha := false // ya reducida, por otro camino
 	if rapido && pesos == nil && s != nil && len(s.Raw) > minReducirParalelo && flateSimple(d, s, w, n) {
+		pedirPx()
 		if reducirParalelo(s.Raw, img, w, h, n, conPredictor(d, s)) {
 			hecha = true
 		} else {
@@ -731,8 +751,15 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			if pesos != nil {
 				f = pesos.pesar(f, w, h)
 			}
-			f.reducir(img, w, leidas)
+			if porFilasOct && !hecha && pesos == nil && !seguidas && leidas == h && (n == 1 || n == 3) {
+				img.px = nil
+				img.bits = &filasBits{oct: f, icc: icc, w: w, h: h}
+			} else {
+				pedirPx()
+				f.reducir(img, w, leidas)
+			}
 		} else {
+			pedirPx()
 			m := &muestrasImagen{n: n, bpc: bpc, esp: esp, dmin: dmin, dmax: dmax, maxv: maxv, tabla: tablaIdx, claves: claves, pesos: pesos, w: w, h: h}
 			m.reducir(img, f, leidas)
 		}
@@ -743,7 +770,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if pesos != nil {
 		pesos.dividir(img, w, h)
 	}
-	if icc != nil && rapido {
+	if icc != nil && rapido && img.bits == nil {
 		icc.convertir(img.px)
 	}
 	// Los datos truncados dejan partes transparentes.

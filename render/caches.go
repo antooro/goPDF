@@ -84,6 +84,9 @@ func (c *Caches) nuevaPagina() {
 			suma(v.pag, 4*cap(v.px))
 			if v.bits != nil {
 				suma(v.pag, len(v.bits.datos)/4)
+				if o := v.bits.oct; o != nil {
+					suma(v.pag, o.n*v.w*v.h)
+				}
 			}
 		}
 	}

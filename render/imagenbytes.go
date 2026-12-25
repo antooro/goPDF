@@ -164,6 +164,22 @@ var unidadByte = func() (t [256]float32) {
 	return
 }()
 
+// octetosAColor pasa una fila de n canales (uno, gris; tres, RGB) a píxeles opacos.
+func octetosAColor(o []float32, b []byte, n int) {
+	if n == 1 {
+		o = o[:4*len(b)]
+		for x, v := range b {
+			q, u := o[4*x:4*x+4:4*x+4], unidadByte[v]
+			q[0], q[1], q[2], q[3] = u, u, u, 1
+		}
+		return
+	}
+	for x := range min(len(o)/4, len(b)/3) {
+		q, p := o[4*x:4*x+4:4*x+4], b[3*x:3*x+3:3*x+3]
+		q[0], q[1], q[2], q[3] = unidadByte[p[0]], unidadByte[p[1]], unidadByte[p[2]], 1
+	}
+}
+
 // copiar: la imagen no se reduce.
 func (f *filasImagen) copiar(img *imagenDec, w, h int) {
 	f.porTrozos(h, 2*w*h, func(ya, yb int) {
@@ -171,17 +187,7 @@ func (f *filasImagen) copiar(img *imagenDec, w, h int) {
 		for y := ya; y < yb && !f.acabada; y++ {
 			o := img.px[4*y*w : 4*(y+1)*w]
 			dar(y, b)
-			if f.n == 1 {
-				for x, v := range b {
-					q, u := o[4*x:4*x+4:4*x+4], unidadByte[v]
-					q[0], q[1], q[2], q[3] = u, u, u, 1
-				}
-				continue
-			}
-			for x := range w {
-				q, p := o[4*x:4*x+4:4*x+4], b[3*x:3*x+3:3*x+3]
-				q[0], q[1], q[2], q[3] = unidadByte[p[0]], unidadByte[p[1]], unidadByte[p[2]], 1
-			}
+			octetosAColor(o, b, f.n)
 		}
 	})
 }
