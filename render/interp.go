@@ -27,12 +27,13 @@ type Recorte struct {
 	multihilo  bool // lo leen varios hilos (ver compartirRecorte): no se toca
 	// Intersecciones aplazadas: el recorte es tr ∩ cada una de ops, en orden (ver clipaplazado.go). R es
 	// entonces una caja que lo contiene, no la ajustada. mu protege la aplicación de ops.
-	ops   []opRecorte
-	nPtos int
-	mu    sync.Mutex
-	muCov sync.Mutex                  // para calcular Cov una sola vez
-	lista atomic.Pointer[Cobertura]   // Cov, ya calculada
-	filas atomic.Pointer[filasLlenas] // ver lleno
+	ops       []opRecorte
+	nPtos     int
+	mu        sync.Mutex
+	muCov     sync.Mutex                  // para calcular Cov una sola vez
+	lista     atomic.Pointer[Cobertura]   // Cov, ya calculada
+	filas     atomic.Pointer[filasLlenas] // ver lleno
+	preguntas atomic.Int32                // ver lleno
 	// Un rectángulo con bordes a mitad de píxel: marco son sus intervalos, dentro los píxeles que cubre del
 	// todo y copia el mismo recorte con tr (ver marco.go).
 	marco  *tramos

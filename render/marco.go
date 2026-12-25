@@ -23,13 +23,19 @@ func (rc *Recorte) libre(r IRect) bool {
 	return r.Vacio() || r.X0 >= d.X0 && r.Y0 >= d.Y0 && r.X1 <= d.X1 && r.Y1 <= d.Y1
 }
 
+// pocasPreguntas: las que se contestan mirando los intervalos, con cerrojo. Si hay más, sale a cuenta calcular la cobertura.
+const pocasPreguntas = 8
+
 // lleno dice si un recorte con cualquier forma cubre enteros los píxeles r.
 func (rc *Recorte) lleno(r IRect) bool {
 	if r = r.Interseca(rc.R); r.Vacio() {
 		return true
 	}
-	if rc.lista.Load() == nil && rc.tr != nil && rc.tramos().contiene(r) {
-		return true
+	if rc.lista.Load() == nil && rc.tr != nil && rc.preguntas.Load() < pocasPreguntas {
+		rc.preguntas.Add(1)
+		if rc.tramos().contiene(r) {
+			return true
+		}
 	}
 	c := rc.cobertura() // puede estrechar rc.R (ver Recorte.ops): lo de fuera ya no está cubierto
 	if r.X0 < c.R.X0 || r.Y0 < c.R.Y0 || r.X1 > c.R.X1 || r.Y1 > c.R.Y1 {
