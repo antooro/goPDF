@@ -19,6 +19,8 @@ type Cobertura struct {
 	// En la de un recorte, lo que había en su borde; en otra, el recorte por el que ya está multiplicada (ver bordes.go).
 	fb  *fondoBorde
 	rec *Cobertura
+	// llenas, si no es nil: por cada fila, un tramo [x0, x1) cubierto entero.
+	llenas [][2]int32
 }
 
 func (c *Cobertura) retener() {

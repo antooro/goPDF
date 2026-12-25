@@ -609,7 +609,7 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 var sinFilas = os.Getenv("GOPDF_SINFILAS") != ""
 
 // umbralParalelo: trabajo (en píxeles) a partir del cual paralelo reparte entre hilos.
-const umbralParalelo = 1 << 13
+const umbralParalelo = 1 << 15
 
 // componerSolidaCob compone un color liso con cobertura cv y opacidad alfa sobre d (modo normal). Es el caso
 // más común (rellenos y trazos de un color): va aparte para que el bucle no tenga más comprobaciones.

@@ -1,6 +1,7 @@
 package render
 
 import (
+	"math"
 	"os"
 	"sort"
 	"sync"
@@ -54,36 +55,65 @@ func (rec *Cobertura) bordes() *fondoBorde {
 	f := rec.fb
 	f.una.Do(func() {
 		w, h := rec.R.W(), rec.R.H()
+		llenas := nuevasFilasLlenas(rec).x
 		f.ini = make([]int32, h+1)
-		for y := range h {
-			for x, k := range rec.A[y*w:][:w] {
-				if k > 0 && k < 1 {
-					f.x = append(f.x, int32(x))
+		ext := make([][2]int32, h) // columnas primera y última con algo
+		trozos := make([][]int32, h)
+		paralelo(0, h, w*h/4, func(ya, yb int) {
+			var xs []int32
+			for y := ya; y < yb; y++ {
+				a, n := rec.A[y*w:][:w], len(xs)
+				e := [2]int32{int32(w), -1}
+				lado := func(x0, x1 int) {
+					for x, k := range a[x0:x1] {
+						if k > 0 {
+							q := int32(x0 + x)
+							e[0], e[1] = min(e[0], q), max(e[1], q)
+							if k < 1 {
+								xs = append(xs, q)
+							}
+						}
+					}
 				}
+				q := llenas[y]
+				lado(0, int(q[0]))
+				if q[0] < q[1] {
+					e[0], e[1] = min(e[0], q[0]), max(e[1], q[1]-1)
+				}
+				lado(int(q[1]), w)
+				ext[y], f.ini[y+1] = e, int32(len(xs)-n)
 			}
-			f.ini[y+1] = int32(len(f.x))
+			trozos[ya] = xs
+		})
+		for y := range h {
+			f.ini[y+1] += f.ini[y]
 		}
-		f.recto = esRectangulo(rec, f)
+		f.x = make([]int32, 0, f.ini[h])
+		for _, xs := range trozos {
+			f.x = append(f.x, xs...)
+		}
+		f.recto = f.esRectangulo(ext)
 		f.b = make([][4]float32, len(f.x))
 		f.visto = make([]bool, len(f.x))
 	})
 	return f
 }
 
-// esRectangulo dice si rec, con los píxeles de borde f, es un rectángulo derecho: todos están en su contorno.
-func esRectangulo(rec *Cobertura, f *fondoBorde) bool {
-	w, h := rec.R.W(), rec.R.H()
-	x0, x1, y0, y1 := w, -1, h, -1
-	for y := range h {
-		for x, k := range rec.A[y*w:][:w] {
-			if k > 0 {
-				x0, x1, y0, y1 = min(x0, x), max(x1, x), min(y0, y), y
-			}
+// esRectangulo dice si el recorte, con algo en las columnas ext de cada fila, es un rectángulo derecho: todos los píxeles
+// de su borde están en su contorno.
+func (f *fondoBorde) esRectangulo(ext [][2]int32) bool {
+	x0, x1, y0, y1 := int32(math.MaxInt32), int32(-1), len(ext), -1
+	for y, e := range ext {
+		if e[1] >= 0 {
+			x0, x1, y0, y1 = min(x0, e[0]), max(x1, e[1]), min(y0, y), y
 		}
 	}
-	for y := range h {
+	for y := range ext {
+		if y == y0 || y == y1 {
+			continue
+		}
 		for _, x := range f.x[f.ini[y]:f.ini[y+1]] {
-			if y != y0 && y != y1 && int(x) != x0 && int(x) != x1 {
+			if x != x0 && x != x1 {
 				return false
 			}
 		}

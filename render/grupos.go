@@ -62,9 +62,11 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 	it.dest.directo(func(d *Lienzo) {
 		g := &Lienzo{R: lim, P: tomarPix(4*lim.W()*lim.H(), false)}
 		w := 4 * lim.W()
-		for y := lim.Y0; y < lim.Y1; y++ {
-			copy(g.P[(y-lim.Y0)*w:(y-lim.Y0+1)*w], d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):])
-		}
+		paralelo(lim.Y0, lim.Y1, lim.W()*lim.H(), func(ya, yb int) {
+			for y := ya; y < yb; y++ {
+				copy(g.P[(y-lim.Y0)*w:(y-lim.Y0+1)*w], d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):])
+			}
+		})
 		if excluye {
 			g.ko, g.baseKO = true, append([]float32(nil), g.P...)
 		}
@@ -73,23 +75,28 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 		h.Ejecutar(contenido)
 		h.vaciarPend()
 		g.vaciarCola()
-		for y := lim.Y0; y < lim.Y1; y++ {
-			dst := d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):]
-			src := g.P[(y-lim.Y0)*w : (y-lim.Y0+1)*w]
-			for x := lim.X0; x < lim.X1; x++ {
-				k := alfa
-				if masc != nil {
-					if x < masc.R.X0 || x >= masc.R.X1 || y < masc.R.Y0 || y >= masc.R.Y1 {
-						continue
+		paralelo(lim.Y0, lim.Y1, 2*lim.W()*lim.H(), func(ya, yb int) {
+			for y := ya; y < yb; y++ {
+				dst := d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):][:w]
+				src := g.P[(y-lim.Y0)*w:][:w]
+				if masc == nil {
+					for c, v := range src {
+						dst[c] += (v - dst[c]) * alfa
 					}
-					k *= masc.A[(y-masc.R.Y0)*masc.R.W()+(x-masc.R.X0)]
+					continue
 				}
-				i := 4 * (x - lim.X0)
-				for c := i; c < i+4; c++ {
-					dst[c] += (src[c] - dst[c]) * k
+				if y < masc.R.Y0 || y >= masc.R.Y1 {
+					continue
+				}
+				for x := max(lim.X0, masc.R.X0); x < min(lim.X1, masc.R.X1); x++ {
+					k := alfa * masc.A[(y-masc.R.Y0)*masc.R.W()+(x-masc.R.X0)]
+					i := 4 * (x - lim.X0)
+					for c := i; c < i+4; c++ {
+						dst[c] += (src[c] - dst[c]) * k
+					}
 				}
 			}
-		}
+		})
 		g.Liberar()
 	})
 }

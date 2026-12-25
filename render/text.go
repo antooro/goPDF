@@ -1,8 +1,8 @@
 package render
 
 import (
-	"encoding/binary"
 	"bytes"
+	"encoding/binary"
 	"math"
 	"strconv"
 	"strings"

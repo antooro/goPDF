@@ -729,7 +729,18 @@ func cubica(q float32) [4]float32 {
 func (t *tesela) muestraCubica(u, v float64) (s [4]float32) {
 	fu, fv := math.Floor(u), math.Floor(v)
 	cu, cv := cubica(float32(u-fu)), cubica(float32(v-fv))
-	a := modEntero(int64(fu)-1, t.w)
+	a, b := int(fu)-1, int(fv)-1
+	if a < 0 || a >= t.w {
+		a = modEntero(int64(a), t.w)
+	}
+	if b < 0 || b >= t.h {
+		b = modEntero(int64(b), t.h)
+	}
+	if hayCubicaN && a+4 <= t.w && b+4 <= t.h {
+		_ = t.px[4*((b+3)*t.w+a+4)-1]
+		cubicaN(&t.px[4*(b*t.w+a)], 16*t.w, &cu, &cv, &s)
+		return s
+	}
 	var col [4]int
 	for i := range col {
 		col[i] = 4 * a
@@ -737,7 +748,6 @@ func (t *tesela) muestraCubica(u, v float64) (s [4]float32) {
 			a = 0
 		}
 	}
-	b := modEntero(int64(fv)-1, t.h)
 	for j := range cv {
 		fila := t.px[4*b*t.w:][:4*t.w]
 		for i, x := range col {

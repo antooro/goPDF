@@ -414,33 +414,65 @@ func (t *tramos) cobertura(r IRect) *Cobertura {
 	if r.Vacio() {
 		return nil
 	}
-	cov := &Cobertura{R: r, A: make([]float32, r.W()*r.H())}
-	paralelo(r.Y0, r.Y1, r.W()*r.H(), func(ya, yb int) {
-		for sy := ya * SUB; sy < yb*SUB; sy++ {
-			f := t.fila(sy)
-			y := divAbajo(sy, SUB)
-			fila := cov.A[(y-r.Y0)*r.W() : (y-r.Y0+1)*r.W()]
-			for i := 0; i+1 < len(f); i += 2 {
-				x0 := max(f[i], float64(r.X0))
-				x1 := min(f[i+1], float64(r.X1))
-				if x1 <= x0 {
-					continue
+	w := r.W()
+	cov := &Cobertura{R: r, A: make([]float32, w*r.H()), llenas: make([][2]int32, r.H())}
+	paralelo(r.Y0, r.Y1, w*r.H(), func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			fila := cov.A[(y-r.Y0)*w:][:w]
+			// Lo que cubren las cuatro subfilas, si cada una es un solo intervalo, se llena de una vez.
+			a, b := 0, w
+			for sy := y * SUB; sy < (y+1)*SUB && a < b; sy++ {
+				f := t.fila(sy)
+				if len(f) != 2 || f[0] >= f[1] || f[1] <= float64(r.X0) || f[0] >= float64(r.X1) {
+					b = 0
+					break
 				}
-				const w = 1.0 / SUB
-				xa, xb := int(math.Floor(x0)), int(math.Ceil(x1))-1
-				if xa == xb {
-					fila[xa-r.X0] += float32((x1 - x0) * w)
-					continue
-				}
-				fila[xa-r.X0] += float32((float64(xa+1) - x0) * w)
-				for x := xa + 1; x < xb; x++ {
-					fila[x-r.X0] += w
-				}
-				fila[xb-r.X0] += float32((x1 - float64(xb)) * w)
+				a = max(a, int(math.Ceil(max(f[0], float64(r.X0))))-r.X0)
+				b = min(b, int(math.Floor(min(f[1], float64(r.X1))))-r.X0)
 			}
+			if a < b {
+				uno := fila[a:b]
+				for x := range uno {
+					uno[x] = 1
+				}
+				cov.llenas[y-r.Y0] = [2]int32{int32(a), int32(b)}
+				xa, xb := float64(a+r.X0), float64(b+r.X0)
+				for sy := y * SUB; sy < (y+1)*SUB; sy++ {
+					f := t.fila(sy)
+					sumarSubfila(fila, r.X0, max(f[0], float64(r.X0)), xa)
+					sumarSubfila(fila, r.X0, xb, min(f[1], float64(r.X1)))
+				}
+				continue
+			}
+			for sy := y * SUB; sy < (y+1)*SUB; sy++ {
+				f := t.fila(sy)
+				for i := 0; i+1 < len(f); i += 2 {
+					sumarSubfila(fila, r.X0, max(f[i], float64(r.X0)), min(f[i+1], float64(r.X1)))
+				}
+			}
+			cov.llenas[y-r.Y0] = masLlena(fila)
 		}
 	})
 	return cov
+}
+
+// sumarSubfila suma en fila, que empieza en el píxel ini, lo que cubre el intervalo [x0, x1) de una subfila.
+func sumarSubfila(fila []float32, ini int, x0, x1 float64) {
+	if x1 <= x0 {
+		return
+	}
+	const w = 1.0 / SUB
+	xa, xb := int(math.Floor(x0)), int(math.Ceil(x1))-1
+	if xa == xb {
+		fila[xa-ini] += float32((x1 - x0) * w)
+		return
+	}
+	fila[xa-ini] += float32((float64(xa+1) - x0) * w)
+	medio := fila[xa+1-ini : xb-ini]
+	for x := range medio {
+		medio[x] += w
+	}
+	fila[xb-ini] += float32((x1 - float64(xb)) * w)
 }
 
 // ---------------------------------------------------------------- recorte

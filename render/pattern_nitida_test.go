@@ -41,3 +41,29 @@ func TestTeselaGiradaSinEmborronar(t *testing.T) {
 		t.Errorf("error medio %.3f niveles", e)
 	}
 }
+
+// Dentro de la tesela y a caballo de su borde sale lo mismo.
+func TestMuestraCubica(t *testing.T) {
+	const w, h = 9, 7
+	a := &tesela{w: w, h: h, px: make([]float32, 4*w*h)}
+	b := &tesela{w: 2 * w, h: 2 * h, px: make([]float32, 16*w*h)}
+	for i := range a.px {
+		a.px[i] = float32(i*7919%101) / 100
+	}
+	for y := range 2 * h {
+		for x := range 2 * w {
+			copy(b.px[4*(2*w*y+x):][:4], a.px[4*(w*(y%h)+x%w):])
+		}
+	}
+	for i := range 2000 {
+		u, v := float64(i*31%900)/100, float64(i*17%700)/100
+		var p, q [4]float32
+		q = b.muestraCubica(u+w-2, v+h-2)
+		p = a.muestraCubica(math.Mod(u+w-2, w), math.Mod(v+h-2, h))
+		for k := range p {
+			if math.Abs(float64(p[k]-q[k])) > 1e-4 {
+				t.Fatalf("%v,%v: %v y %v", u, v, p, q)
+			}
+		}
+	}
+}

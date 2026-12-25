@@ -28,6 +28,9 @@ func (rc *Recorte) lleno(r IRect) bool {
 	if r = r.Interseca(rc.R); r.Vacio() {
 		return true
 	}
+	if rc.lista.Load() == nil && rc.tr != nil && rc.tramos().contiene(r) {
+		return true
+	}
 	c := rc.cobertura() // puede estrechar rc.R (ver Recorte.ops): lo de fuera ya no está cubierto
 	if r.X0 < c.R.X0 || r.Y0 < c.R.Y0 || r.X1 > c.R.X1 || r.Y1 > c.R.Y1 {
 		return false
@@ -52,6 +55,17 @@ func (rc *Recorte) lleno(r IRect) bool {
 	return true
 }
 
+// contiene dice si cada subfila de r cae entera en su primer intervalo. No hace falta calcular ninguna cobertura.
+func (t *tramos) contiene(r IRect) bool {
+	x0, x1 := float64(r.X0), float64(r.X1)
+	for sy := r.Y0 * SUB; sy < r.Y1*SUB; sy++ {
+		if f := t.fila(sy); len(f) != 2 || f[0] > x0 || f[1] < x1 {
+			return false
+		}
+	}
+	return true
+}
+
 // filasLlenas guarda, por cada fila de cov, un tramo [x0, x1) cubierto entero: el más largo. Los recortes se preguntan
 // millones de veces por figuras de pocos píxeles, y casi todas caen en él.
 type filasLlenas struct {
@@ -60,22 +74,32 @@ type filasLlenas struct {
 }
 
 func nuevasFilasLlenas(c *Cobertura) *filasLlenas {
+	if c.llenas != nil {
+		return &filasLlenas{cov: c, x: c.llenas}
+	}
 	w := c.R.W()
 	f := &filasLlenas{cov: c, x: make([][2]int32, c.R.H())}
-	for y := range f.x {
-		ini := 0
-		a := c.A[y*w:][:w]
-		for x := 0; x <= w; x++ {
-			if x < w && a[x] >= 1 {
-				continue
-			}
-			if int32(x-ini) > f.x[y][1]-f.x[y][0] {
-				f.x[y] = [2]int32{int32(ini), int32(x)}
-			}
-			ini = x + 1
+	paralelo(0, c.R.H(), w*c.R.H(), func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			f.x[y] = masLlena(c.A[y*w:][:w])
 		}
-	}
+	})
 	return f
+}
+
+// masLlena: el tramo más largo de a cubierto entero.
+func masLlena(a []float32) (r [2]int32) {
+	ini := 0
+	for x := 0; x <= len(a); x++ {
+		if x < len(a) && a[x] >= 1 {
+			continue
+		}
+		if int32(x-ini) > r[1]-r[0] {
+			r = [2]int32{int32(ini), int32(x)}
+		}
+		ini = x + 1
+	}
+	return r
 }
 
 // marcoHecho es lo que comparten los recortes con el mismo rectángulo: hay documentos que ponen el de la página delante
