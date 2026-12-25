@@ -10,7 +10,7 @@ import (
 
 // Lector de JPEG secuenciales y progresivos.
 //
-// Da lo mismo, octeto a octeto, que image/jpeg, pero reparte el trabajo: un hilo lee los códigos de Huffman y los demás
+// Da lo mismo, octeto a octeto, que image/jpeg (que no lee los de cuatro tintas sin marca de Adobe), pero reparte el trabajo: un hilo lee los códigos de Huffman y los demás
 // hacen las transformadas; con marcas de reinicio, cada tramo se lee aparte; y en los progresivos, cada pasada empieza en
 // cuanto acaban las que tocan sus mismos coeficientes. Los colores no se convierten hasta que alguien pide las filas.
 //
@@ -1022,10 +1022,7 @@ func (l *lectorJPEG) imagen() (*imagenJPEG, error) {
 			return nil, errJPEG
 		}
 	case 4:
-		if !l.adobe {
-			return nil, errJPEG
-		}
-		m.ycc = l.transf != 0
+		m.ycc = l.adobe && l.transf != 0 // sin marca, tintas
 	}
 	return m, nil
 }

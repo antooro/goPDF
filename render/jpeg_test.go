@@ -86,6 +86,9 @@ func comparaJPEG(t *testing.T, nombre string, b []byte) bool {
 		return false
 	}
 	im, err := jpeg.Decode(bytes.NewReader(b))
+	if m.nc == 4 && !bytes.Contains(b, []byte("Adobe")) {
+		return true
+	}
 	if err != nil {
 		t.Errorf("%s: se lee y no debería: %v", nombre, err)
 		return true

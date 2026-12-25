@@ -47,6 +47,14 @@ func abrirTrueType(b []byte) (*sfnt.Font, *cmapsTT) {
 	f, err := sfnt.Parse(b)
 	t := leerTablasTT(b)
 	cmaps := leerCmapsTT(t["cmap"])
+	if h := t.montar(); h != nil {
+		if r := rehacerTT(h, true); r != nil {
+			if f, err := sfnt.Parse(r); err == nil {
+				cmaps.tt, cmaps.montada = h, true
+				return f, cmaps
+			}
+		}
+	}
 	cmaps.tt = t
 	if err == nil && f.NumGlyphs() > 0 {
 		return f, cmaps
@@ -181,6 +189,7 @@ func ordenarGlifos(glyf, loca []byte) (g, l []byte) {
 // cmapsTT son las subtablas de cmap que usan las fuentes simples de PDF (9.6.6.4): la de símbolos (3, 0), la
 // de Mac Roman (1, 0) y la Unicode.
 type cmapsTT struct {
+	montada                bool // sus glifos ya salen en su sitio (ver ttprograma.go)
 	simbolos, mac, unicode []byte
 	tt                     tablasTT // la fuente entera, para sangria
 }
@@ -188,6 +197,9 @@ type cmapsTT struct {
 // sangria: lo que hay que correr en horizontal el glifo g, en unidades de la fuente. El margen izquierdo que da hmtx manda
 // sobre el que sale de sus puntos, y casi siempre son el mismo.
 func (c *cmapsTT) sangria(g, prof int) int {
+	if c != nil && c.montada {
+		return 0
+	}
 	if c == nil {
 		return 0
 	}
@@ -371,31 +383,14 @@ const maxPuntosGlifo = 1 << 19
 
 // desmedido dice si el glifo g, con sus piezas, pasa de maxPuntosGlifo.
 func (t tablasTT) desmedido(g int) bool {
-	glyf, loca := t["glyf"], t["loca"]
-	if len(t["head"]) < 52 || len(glyf) == 0 {
-		return false
-	}
 	be := binary.BigEndian
-	largo := be.Uint16(t["head"][50:]) != 0
-	datos := func(g int) []byte {
-		var a, b int
-		if largo && 4*g+8 <= len(loca) {
-			a, b = int(be.Uint32(loca[4*g:])), int(be.Uint32(loca[4*g+4:]))
-		} else if !largo && 2*g+4 <= len(loca) {
-			a, b = 2*int(be.Uint16(loca[2*g:])), 2*int(be.Uint16(loca[2*g+2:]))
-		}
-		if a+10 > b || b > len(glyf) {
-			return nil
-		}
-		return glyf[a:b]
-	}
 	hechos := map[int]int{}
 	var puntos func(g, hondo int) int
 	puntos = func(g, hondo int) int {
 		if n, ok := hechos[g]; ok {
 			return n
 		}
-		d := datos(g)
+		d := t.datosGlifo(g)
 		if d == nil || hondo > 8 {
 			return 0
 		}

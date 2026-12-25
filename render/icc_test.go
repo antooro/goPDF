@@ -122,3 +122,48 @@ func TestICCTabla(t *testing.T) {
 		}
 	}
 }
+
+// En un perfil de luces con tablas el negro es el de no poner ninguna, diga lo que diga la tabla inversa.
+func TestICCNegroRGB(t *testing.T) {
+	tabla := func(ne, ns int, nodo func(k int) []byte) []byte {
+		m := make([]byte, 48)
+		copy(m, "mft1")
+		m[8], m[9], m[10] = byte(ne), byte(ns), 2
+		rampa := func(n int) {
+			for i := range 256 * n {
+				m = append(m, byte(i))
+			}
+		}
+		rampa(ne)
+		for k := range 8 {
+			m = append(m, nodo(k)...)
+		}
+		rampa(ns)
+		return m
+	}
+	directa := tabla(3, 3, func(k int) []byte {
+		if k == 0 {
+			return []byte{0, 128, 128}
+		}
+		return []byte{255, 128, 128}
+	})
+	inversa := tabla(3, 3, func(int) []byte { return []byte{60, 60, 60} }) // da un gris para el negro
+	b := make([]byte, 156)
+	copy(b[16:], "RGB Lab ")
+	copy(b[36:], "acsp")
+	be := binary.BigEndian
+	be.PutUint32(b[128:], 2)
+	copy(b[132:], "A2B0")
+	be.PutUint32(b[136:], 156)
+	be.PutUint32(b[140:], uint32(len(directa)))
+	copy(b[144:], "B2A0")
+	be.PutUint32(b[148:], uint32(156+len(directa)))
+	be.PutUint32(b[152:], uint32(len(inversa)))
+	e := leerICC(append(append(b, directa...), inversa...), 3)
+	if e == nil {
+		t.Fatal("no se lee")
+	}
+	if r, _, _ := e.RGB([]float64{0.25, 0, 0}); absF(r-0.25) > 0.02 {
+		t.Errorf("un gris oscuro sale %v", r)
+	}
+}

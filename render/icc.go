@@ -482,7 +482,7 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 	for k := range nodos {
 		negro = min(negro, xyz[3*k+1])
 	}
-	if q := negroICC(inversa, e.n, func(tinta [4]float32) float64 {
+	luz := func(tinta [4]float32) float64 {
 		// La tabla, de momento, con la luminancia en vez del color.
 		e.tabla = make([]float32, 3*nodos)
 		for k := range nodos {
@@ -493,7 +493,10 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 		}
 		y, _, _ := e.buscar(tinta)
 		return float64(y)
-	}); q >= 0 {
+	}
+	if e.n == 3 {
+		negro = luz([4]float32{}) // con luces, el negro es no poner ninguna
+	} else if q := negroICC(inversa, e.n, luz); q >= 0 {
 		negro = q
 	}
 	negro = recortar(negro, 0, 0.2)
