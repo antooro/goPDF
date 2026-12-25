@@ -71,7 +71,18 @@ func Abrir(ruta string) (doc *Doc, err error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &Doc{Datos: datos, cache: map[int]any{}, stms: map[int]*objStm{}, mapeo: true}
+	return abrir(&Doc{Datos: datos, cache: map[int]any{}, stms: map[int]*objStm{}, mapeo: true})
+}
+
+// AbrirDatos abre un PDF que ya está en memoria. Los datos no deben cambiar mientras se use.
+func AbrirDatos(datos []byte) (*Doc, error) {
+	if len(datos) == 0 {
+		return nil, errors.New("fichero vacío")
+	}
+	return abrir(&Doc{Datos: datos, cache: map[int]any{}, stms: map[int]*objStm{}})
+}
+
+func abrir(d *Doc) (doc *Doc, err error) {
 	defer func() {
 		if doc == nil {
 			d.Cerrar() // no se pudo abrir (o reventó): quien llama no tiene cómo soltar el mapa
