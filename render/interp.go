@@ -36,6 +36,7 @@ type Recorte struct {
 	// Un rectángulo con bordes a mitad de píxel: marco son sus intervalos, dentro los píxeles que cubre del
 	// todo y copia el mismo recorte con tr (ver marco.go).
 	marco  *tramos
+	hecho  *marcoHecho
 	dentro IRect
 	copia  *Recorte
 	padre  *Recorte // el recorte dentro del que se hizo este, si no era un rectángulo de píxeles enteros (ver bordes.go)
@@ -98,9 +99,11 @@ type Interprete struct {
 
 	hueco *Cobertura // lo que el relleno en curso no debe pintar, porque lo tapará su trazo (ver rellenarYTrazar)
 
-	lienzoVacio bool    // el destino no tiene nada pintado todavía (ver formulario)
-	lineas      Lineas  // búfer de segmentos que se reutiliza entre trazados
-	trTemp      *tramos // intervalos de un trazado de recorte, antes de intersecarlos
+	lienzoVacio bool           // el destino no tiene nada pintado todavía (ver formulario)
+	lineas      Lineas         // búfer de segmentos que se reutiliza entre trazados
+	trTemp      *tramos        // intervalos de un trazado de recorte, antes de intersecarlos
+	marcos      [4]*marcoHecho // los últimos recortes rectangulares (ver recortarMarco)
+	sigMarco    int
 	doc         *pdf.Doc
 	dest        *Lienzo
 	gs          Estado
@@ -1384,13 +1387,14 @@ func (it *Interprete) recortar(parImpar bool) {
 		return
 	}
 	// Rectángulo alineado con los píxeles: no hace falta máscara.
-	if r, ok := it.rectanguloAlineado(); ok && it.gs.Rec.esRect() {
-		nr := r.Interseca(lim)
-		it.gs.Rec = &Recorte{R: nr}
-		return
-	}
-	if it.recortarMarco(lim) {
-		return
+	if q, ok := it.rectanguloRecto(); ok {
+		if r, ok := q.alineado(); ok && it.gs.Rec.esRect() {
+			it.gs.Rec = &Recorte{R: r.Interseca(lim)}
+			return
+		}
+		if it.recortarMarco(q, lim) {
+			return
+		}
 	}
 	it.sinMarco()
 	if tiempos {
@@ -1418,12 +1422,8 @@ func (it *Interprete) recortar(parImpar bool) {
 	it.gs.Rec = &Recorte{R: cov.R, Cov: cov, padre: padreDe(it.gs.Rec)}
 }
 
-// rectanguloAlineado dice si el trazado es un rectángulo cuyos bordes caen en píxeles enteros.
-func (it *Interprete) rectanguloAlineado() (IRect, bool) {
-	r, ok := it.rectanguloRecto()
-	if !ok {
-		return IRect{}, false
-	}
+// alineado dice si r tiene los bordes en píxeles enteros.
+func (r Rect) alineado() (IRect, bool) {
 	// Bordes enteros (con tolerancia mínima).
 	ent := func(v float64) bool { return math.Abs(v-math.Round(v)) < 1e-6 }
 	if !ent(r.X0) || !ent(r.X1) || !ent(r.Y0) || !ent(r.Y1) {
@@ -1455,31 +1455,14 @@ func (it *Interprete) rectanguloRecto() (Rect, bool) {
 	if n != 4 {
 		return Rect{}, false
 	}
-	xs := map[float64]int{}
-	ys := map[float64]int{}
-	for k := 0; k < 4; k++ {
-		xs[p[2*k]]++
-		ys[p[2*k+1]]++
+	r := Rect{min(p[0], p[4]), min(p[1], p[5]), max(p[0], p[4]), max(p[1], p[5])}
+	for k := 0; k < 8; k += 2 {
+		if p[k] != r.X0 && p[k] != r.X1 || p[k+1] != r.Y0 && p[k+1] != r.Y1 {
+			return Rect{}, false
+		}
 	}
-	if len(xs) != 2 || len(ys) != 2 {
+	if !(r.X0 < r.X1 && r.Y0 < r.Y1) {
 		return Rect{}, false
-	}
-	var r Rect
-	first := true
-	for x := range xs {
-		if first {
-			r.X0, r.X1 = x, x
-			first = false
-		}
-		r.X0, r.X1 = min(r.X0, x), max(r.X1, x)
-	}
-	first = true
-	for y := range ys {
-		if first {
-			r.Y0, r.Y1 = y, y
-			first = false
-		}
-		r.Y0, r.Y1 = min(r.Y0, y), max(r.Y1, y)
 	}
 	return r, true
 }

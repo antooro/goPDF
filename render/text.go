@@ -42,8 +42,15 @@ type glifo struct {
 	tinta float64
 }
 
+// glifoRapido: un glifo ya hecho y su código.
+type glifoRapido struct {
+	code int
+	g    *glifo
+}
+
 // Fuente PDF ya preparada.
 type Tipo struct {
+	rapidos [256]atomic.Pointer[glifoRapido] // los últimos, por código (ver glifoDe)
 	tipo     int // 0 simple, 1 Type0, 3 Type3
 	sf       *sfnt.Font
 	prog     *programaFuente // CFF o Type 1 incrustado (si sfnt no lo lee)
@@ -674,10 +681,16 @@ func (f *Tipo) ancho(code int) float64 {
 
 // glifoDe devuelve el contorno del código en unidades de texto.
 func (f *Tipo) glifoDe(code int) *glifo {
+	// Las bandas preguntan a la vez por cada letra: lo de siempre, sin cerrojo.
+	sitio := &f.rapidos[uint(code)%uint(len(f.rapidos))]
+	if r := sitio.Load(); r != nil && r.code == code {
+		return r.g
+	}
 	f.mu.Lock()
 	g, ok := f.glifos[code]
 	f.mu.Unlock()
 	if ok {
+		sitio.Store(&glifoRapido{code, g})
 		return g
 	}
 	g = &glifo{tr: &Trazado{}}

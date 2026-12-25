@@ -462,7 +462,7 @@ func (rc *Recorte) cobertura() *Cobertura {
 		}
 	}
 	if rc.Cov == nil && rc.marco != nil {
-		rc.Cov = rc.marco.cobertura(rc.R)
+		rc.Cov = rc.hecho.cobertura()
 	}
 	if rc.Cov != nil && rc.Cov.fb == nil {
 		rc.Cov.fb = &fondoBorde{padre: rc.padre}

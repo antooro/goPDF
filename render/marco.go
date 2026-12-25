@@ -1,6 +1,9 @@
 package render
 
-import "math"
+import (
+	"math"
+	"sync"
+)
 
 // Recortes rectangulares con los bordes a mitad de píxel: lo normal en un PDF, porque los recortes se escriben
 // en puntos. Se guardan como intervalos (marco) para la cobertura de los bordes, pero además se sabe qué
@@ -75,25 +78,64 @@ func nuevasFilasLlenas(c *Cobertura) *filasLlenas {
 	return f
 }
 
-// recortarMarco recorta con el trazado actual si es un rectángulo paralelo a los ejes y el recorte de ahora
-// también es un rectángulo, de píxeles enteros. Falso si no.
-func (it *Interprete) recortarMarco(lim IRect) bool {
-	if !it.gs.Rec.esRect() {
-		return false
+// marcoHecho es lo que comparten los recortes con el mismo rectángulo: hay documentos que ponen el de la página delante
+// de cada palabra.
+type marcoHecho struct {
+	q      Rect
+	lim    IRect // los píxeles enteros que lo limitan
+	caja   IRect
+	dentro IRect
+	t      *tramos
+
+	una sync.Once
+	cov *Cobertura
+}
+
+func (m *marcoHecho) cobertura() *Cobertura {
+	m.una.Do(func() { m.cov = m.t.cobertura(m.caja) })
+	if m.cov == nil {
+		return nil
 	}
-	q, ok := it.rectanguloRecto()
-	if !ok {
-		return false
+	return &Cobertura{R: m.cov.R, A: m.cov.A}
+}
+
+// recortarMarco recorta con q, un rectángulo paralelo a los ejes, si el recorte de ahora también es un rectángulo. Falso
+// si no.
+func (it *Interprete) recortarMarco(q Rect, lim IRect) bool {
+	rc := it.gs.Rec
+	if !rc.esRect() {
+		if rc.hecho == nil {
+			return false
+		}
+		// Un rectángulo dentro de otro es otro rectángulo.
+		f := rc.hecho
+		if q.X0 <= f.q.X0 && q.Y0 <= f.q.Y0 && q.X1 >= f.q.X1 && q.Y1 >= f.q.Y1 {
+			return true
+		}
+		q = Rect{max(q.X0, f.q.X0), max(q.Y0, f.q.Y0), min(q.X1, f.q.X1), min(q.Y1, f.q.Y1)}
+		lim = f.lim
 	}
 	d := IRect{int(math.Ceil(q.X0)), int(math.Ceil(q.Y0)), int(math.Floor(q.X1)), int(math.Floor(q.Y1))}.Interseca(lim)
 	if d.Vacio() {
 		return false
 	}
-	base := tramosRect(lim)
-	nuevo := tramosDeTrazado(it.tr.Aplanar(it.gs.CTM, tolAplanado), it.dest.R, false, base.sy0, base.sy1, it.trTemp)
-	it.trTemp = nuevo
-	t := intersecar(base, nuevo, nil, nil)
-	it.gs.Rec = &Recorte{R: t.caja(), marco: t, dentro: d, dueño: it, padre: padreDe(it.gs.Rec)}
+	var h *marcoHecho
+	for _, m := range it.marcos {
+		if m != nil && m.q == q && m.lim == lim {
+			h = m
+			break
+		}
+	}
+	if h == nil {
+		base := tramosRect(lim)
+		borde := []Polilinea{{P: []float64{q.X0, q.Y0, q.X1, q.Y0, q.X1, q.Y1, q.X0, q.Y1}, Cerrada: true}}
+		it.trTemp = tramosDeTrazado(borde, it.dest.R, false, base.sy0, base.sy1, it.trTemp)
+		t := intersecar(base, it.trTemp, nil, nil)
+		h = &marcoHecho{q: q, lim: lim, caja: t.caja(), dentro: d, t: t}
+		it.marcos[it.sigMarco%len(it.marcos)] = h
+		it.sigMarco++
+	}
+	it.gs.Rec = &Recorte{R: h.caja, marco: h.t, hecho: h, dentro: h.dentro, dueño: it, padre: padreDe(rc)}
 	return true
 }
 
