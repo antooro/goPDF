@@ -102,10 +102,10 @@ func usaFusion(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) bool 
 
 // paginaAislada dice si hay que dibujar la página como lo que es, un grupo aislado que al final se pone sobre el papel
 // (11.4.7): donde aún no hay nada, un objeto deja su color tal cual, sea cual sea su modo de fusión. Con Normal y con
-// Multiply sale lo mismo pintando directamente sobre blanco, que es más rápido. Solo si la página dice que es un grupo
-// (/Group): las que no, se funden con el blanco del papel, como hacen los demás visores.
-func paginaAislada(d *pdf.Doc, p *pdf.Pagina, recursos pdf.Dict) bool {
-	return d.Dic(p.Dict["Group"]) != nil && usaModo(d, recursos, map[*pdf.Stream]bool{}, func(n pdf.Name) bool {
+// Multiply sale lo mismo pintando directamente sobre blanco, que es más rápido. Da
+// igual que la página lo diga o no con /Group: lo es siempre (§11.4.7).
+func paginaAislada(d *pdf.Doc, recursos pdf.Dict) bool {
+	return usaModo(d, recursos, map[*pdf.Stream]bool{}, func(n pdf.Name) bool {
 		return n != "Normal" && n != "Compatible" && n != "Multiply" && nombresFusion[string(n)] != FNormal
 	})
 }

@@ -60,8 +60,8 @@ func TestFusionDeAnotacion(t *testing.T) {
 	}
 }
 
-// Una página que dice ser un grupo (/Group) es uno aislado: donde aún no hay nada, el color sale tal cual con cualquier
-// modo de fusión. Si no lo dice, se funde con el blanco del papel.
+// La página es un grupo aislado, lo diga con /Group o no: donde aún no hay nada, el color sale tal cual con cualquier
+// modo de fusión.
 func TestFusionSobreNada(t *testing.T) {
 	for _, grupo := range []bool{false, true} {
 		d := pdfAnotaciones(t, "")
@@ -71,10 +71,9 @@ func TestFusionSobreNada(t *testing.T) {
 		}
 		p.Recursos = pdf.Dict{"ExtGState": pdf.Dict{"D": pdf.Dict{"BM": pdf.Name("Difference")}}}
 		p.Dict["Contents"] = &pdf.Stream{Dict: pdf.Dict{}, Raw: []byte("/D gs 1 0 0 rg 0 0 50 100 re f 0 0 25 100 re f")}
-		quiero := map[int][3]byte{12: {255, 255, 255}, 40: {0, 255, 255}, 75: {255, 255, 255}}
+		quiero := map[int][3]byte{12: {0, 0, 0}, 40: {255, 0, 0}, 75: {255, 255, 255}}
 		if grupo {
 			p.Dict["Group"] = pdf.Dict{"S": pdf.Name("Transparency")}
-			quiero = map[int][3]byte{12: {0, 0, 0}, 40: {255, 0, 0}, 75: {255, 255, 255}}
 		}
 		b := DibujarPagina(d, p, 100, 100, NuevasCaches())
 		for x, q := range quiero {
