@@ -311,7 +311,7 @@ func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) [
 	if lim := tol * 8 / 6; ddx*ddx+ddy*ddy <= lim*lim {
 		return append(cur, x3, y3) // casi recta: un solo segmento
 	}
-	dd := math.Hypot(ddx, ddy)
+	dd := math.Sqrt(ddx*ddx + ddy*ddy)
 	n := 1
 	if dd > 0 {
 		f := math.Sqrt(6 * dd / (8 * tol))
@@ -365,11 +365,41 @@ func LineasRelleno(ps []Polilinea, l *Lineas) {
 			l.Add(p.P[0], p.P[1], p.P[2*n-2], p.P[2*n-1])
 			continue
 		}
-		for k := 0; k+1 < n; k++ {
-			l.Add(p.P[2*k], p.P[2*k+1], p.P[2*k+2], p.P[2*k+3])
-		}
-		l.Add(p.P[2*n-2], p.P[2*n-1], p.P[0], p.P[1])
+		l.contorno(p.P[:2*n])
 	}
+}
+
+// contorno añade los segmentos del polígono p (cerrado), como Add uno a uno.
+func (l *Lineas) contorno(p []float64) {
+	s := slices.Grow(l.S, 2*len(p))
+	n := len(s)
+	s = s[:n+2*len(p)]
+	x0, y0 := p[0], p[1]
+	mx, my, Mx, My := l.MinX, l.MinY, l.MaxX, l.MaxY
+	mal := 0.0 // NaN en cuanto un punto no es finito
+	for k := 2; k <= len(p); k += 2 {
+		x1, y1 := p[0], p[1]
+		if k < len(p) {
+			x1, y1 = p[k], p[k+1]
+		}
+		mal += (x1 + y1) * 0
+		if y0 != y1 {
+			q := s[n : n+4 : n+4]
+			q[0], q[1], q[2], q[3] = x0, y0, x1, y1
+			n += 4
+			mx, Mx = min(mx, x0, x1), max(Mx, x0, x1)
+			my, My = min(my, y0, y1), max(My, y0, y1)
+		}
+		x0, y0 = x1, y1
+	}
+	if mal != 0 { // con algo que no es finito, segmento a segmento
+		for k, m := 0, len(p); k < m; k += 2 {
+			j := (k + 2) % m
+			l.Add(p[k], p[k+1], p[j], p[j+1])
+		}
+		return
+	}
+	l.S, l.MinX, l.MinY, l.MaxX, l.MaxY = s[:n], mx, my, Mx, My
 }
 
 // maxOrientar: subtrayectos a partir de los cuales no se mira la orientación (ver orientarDisjuntos).

@@ -250,7 +250,9 @@ func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
 		if ip.partes[tb.k].ops == nil {
 			mem.tr.Ops, mem.tr.P = h.tr.Ops, h.tr.P
 		} else {
-			mem.tr.Ops, mem.tr.P = nil, nil
+			// El trozo siguiente hará seguramente otra parte parecida: de una vez, sin ir creciendo.
+			no, np := len(h.tr.Ops), len(h.tr.P)
+			mem.tr.Ops, mem.tr.P = make([]uint8, 0, no+no/4), make([]float64, 0, np+np/4)
 		}
 		mem.tr.bufP, mem.tr.bufOut, mem.tr.bufPPar = h.tr.bufP, h.tr.bufOut, h.tr.bufPPar
 		mem.lineas = h.lineas
@@ -530,23 +532,37 @@ func (it *Interprete) materializar() {
 		<-p.listo
 		no, np = no+len(p.ops), np+len(p.p)
 	}
-	t := Trazado{Ops: make([]uint8, 0, no), P: make([]float64, 0, np)}
-	for _, p := range it.prefijo {
-		t.anadir(p.ops, p.p, p.quitarPre)
+	// Dónde va cada parte: con quitarPre, su primer Mover sustituye al Mover con el que acaba lo anterior.
+	partes := make([]*parteTrazado, 0, len(it.prefijo)+1)
+	for _, p := range append(it.prefijo[:len(it.prefijo):len(it.prefijo)], &parteTrazado{ops: it.tr.Ops, p: it.tr.P, quitarPre: it.tr.quitarPre}) {
+		if len(p.ops) > 0 {
+			partes = append(partes, p)
+		}
 	}
-	t.anadir(it.tr.Ops, it.tr.P, it.tr.quitarPre)
-	it.tr.Ops, it.tr.P = t.Ops, t.P
+	ops, P := make([]uint8, no), make([]float64, np)
+	io, ip := make([]int, len(partes)), make([]int, len(partes))
+	no, np = 0, 0
+	ult := uint8(opNada)
+	for k, p := range partes {
+		if p.quitarPre && ult == opMover {
+			no, np = no-1, np-2
+		}
+		io[k], ip[k] = no, np
+		no, np = no+len(p.ops), np+len(p.p)
+		ult = p.ops[len(p.ops)-1]
+	}
+	paralelo(0, len(partes), np, func(a, b int) {
+		for k := a; k < b; k++ {
+			p := partes[k]
+			o, q := p.ops, p.p
+			if k+1 < len(partes) { // sin lo que sustituye la siguiente
+				o, q = o[:min(len(o), io[k+1]-io[k])], q[:min(len(q), ip[k+1]-ip[k])]
+			}
+			copy(ops[io[k]:], o)
+			copy(P[ip[k]:], q)
+		}
+	})
+	it.tr.Ops, it.tr.P = ops[:no], P[:np]
 	it.tr.pre, it.tr.quitarPre = 0, false
 	it.prefijo = nil
-}
-
-// anadir pone detrás de t unas órdenes hechas a continuación. Con quitarPre, su primer Mover sustituye al
-// Mover con el que acaba t.
-func (t *Trazado) anadir(ops []uint8, p []float64, quitarPre bool) {
-	if quitarPre && len(t.Ops) > 0 && t.Ops[len(t.Ops)-1] == opMover {
-		t.Ops = t.Ops[:len(t.Ops)-1]
-		t.P = t.P[:len(t.P)-2]
-	}
-	t.Ops = append(t.Ops, ops...)
-	t.P = append(t.P, p...)
 }

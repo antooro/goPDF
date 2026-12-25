@@ -1009,9 +1009,13 @@ func medirFinura(ps []Polilinea) ([]float64, bool) {
 		}
 		a := 0.0
 		for k := 0; k < n; k++ {
-			j := (k + 1) % n
+			j := k + 1
+			if j == n {
+				j = 0
+			}
 			a += p.P[2*k]*p.P[2*j+1] - p.P[2*j]*p.P[2*k+1]
-			perim += math.Hypot(p.P[2*j]-p.P[2*k], p.P[2*j+1]-p.P[2*k+1])
+			dx, dy := p.P[2*j]-p.P[2*k], p.P[2*j+1]-p.P[2*k+1]
+			perim += math.Sqrt(dx*dx + dy*dy) // (math.Hypot, varias veces más lenta, solo evita desbordes)
 		}
 		areas[i] = a / 2
 		area += math.Abs(a / 2)

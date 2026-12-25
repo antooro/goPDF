@@ -374,10 +374,17 @@ func TestTrazadoPorPartes(t *testing.T) {
 			desde = c
 			partes = append(partes, parteTrazado{ops: w.Ops, p: w.P, quitarPre: w.quitarPre})
 		}
-		var junto Trazado
-		for _, p := range partes {
-			junto.anadir(p.ops, p.p, p.quitarPre)
+		hecho := make(chan struct{})
+		close(hecho)
+		var it Interprete
+		for i := range partes[:len(partes)-1] {
+			partes[i].listo = hecho
+			it.prefijo = append(it.prefijo, &partes[i])
 		}
+		u := partes[len(partes)-1]
+		it.tr = Trazado{Ops: u.ops, P: u.p, quitarPre: u.quitarPre}
+		it.materializar()
+		junto := &it.tr
 		if !bytes.Equal(junto.Ops, ref.Ops) || fmt.Sprint(junto.P) != fmt.Sprint(ref.P) {
 			t.Fatalf("órdenes %v, cortes %v:\n juntas %v %v\n de una vez %v %v", ords, cortes, junto.Ops, junto.P, ref.Ops, ref.P)
 		}

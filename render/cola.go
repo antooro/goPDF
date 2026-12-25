@@ -391,6 +391,8 @@ type trabajoFranja struct {
 	// vértices: 16 → 256, caben. Aquí y no en la pila: no hace falta ponerla a cero en cada elemento.
 	ta, tb [512]float64
 	tramos []int32 // ver tramosFranja
+	paso   Lienzo  // el de paso de la franja, con los píxeles en pix (ver pintarColas)
+	pix    []float32
 	// Grupo de trazos de tinta parcial (ver componerGrupo), en las filas de la franja y el ancho del lienzo:
 	// suma de coberturas con tinta, suma de coberturas, y 1 - producto de (1 - cobertura con tinta).
 	gS, gC, gU []float32
@@ -512,10 +514,11 @@ func (c *Lienzo) vaciarCola() {
 func (c *Lienzo) vaciarYConvertir(out []byte) {
 	w := c.R.W()
 	var plantilla []byte // una fila entera del color del fondo, en RGB
-	conv := func(ya, yb int, tramos []int32) {
-		a, b := ya-c.R.Y0, yb-c.R.Y0
+	// l: el lienzo donde está pintada la franja, el mismo c o uno de paso (ver pintarColas).
+	conv := func(l *Lienzo, ya, yb int, tramos []int32) {
+		a, b, d := ya-c.R.Y0, yb-c.R.Y0, ya-l.R.Y0
 		if tramos == nil {
-			convertirRGB(c.P[4*a*w:4*b*w], out[3*a*w:3*b*w])
+			convertirRGB(l.P[4*d*w:4*(d+b-a)*w], out[3*a*w:3*b*w])
 			return
 		}
 		// Fuera del tramo de cada fila no hay más que el fondo: sus bytes, sin pasar por el lienzo.
@@ -527,13 +530,13 @@ func (c *Lienzo) vaciarYConvertir(out []byte) {
 				continue
 			}
 			copy(fila[:3*x0], plantilla)
-			convertirRGB(c.P[4*((a+k)*w+x0):4*((a+k)*w+x1)], fila[3*x0:3*x1])
+			convertirRGB(l.P[4*((d+k)*w+x0):4*((d+k)*w+x1)], fila[3*x0:3*x1])
 			copy(fila[3*x1:], plantilla[3*x1:])
 		}
 	}
 	c.esperarVuelo()
 	if c.grab != nil || !c.pendiente() {
-		paralelo(c.R.Y0, c.R.Y1, w*c.R.H(), func(ya, yb int) { conv(ya, yb, nil) })
+		paralelo(c.R.Y0, c.R.Y1, w*c.R.H(), func(ya, yb int) { conv(c, ya, yb, nil) })
 		return
 	}
 	qs := c.tomarPendiente()
@@ -667,7 +670,7 @@ func (c *Lienzo) esperarVuelo() {
 // las filas de cada franja (del lienzo entero) en cuanto está pintada. Entonces, si lo primero es un fondo
 // (ver encolarLleno), el fondo solo se pinta en el lienzo, fila a fila, entre la primera y la última columna
 // que toca algo más (tramos, relativos a c.R.X0): fuera de ahí cada píxel es el del fondo, y tras lo sabe.
-func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(ya, yb int, tramos []int32)) {
+func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int, tramos []int32)) {
 	c.ultimo = nil
 	coste := 0
 	for _, q := range qs {
@@ -704,6 +707,13 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(ya, yb int, tramos []i
 			fondo = e
 		}
 	}
+	var filaFondo []float32 // una fila entera del fondo
+	if fondo != nil {
+		filaFondo = make([]float32, 4*c.R.W())
+		for i := 0; i+3 < len(filaFondo); i += 4 {
+			filaFondo[i], filaFondo[i+1], filaFondo[i+2], filaFondo[i+3] = fondo.col.R, fondo.col.G, fondo.col.B, 1
+		}
+	}
 	franja := func(f int) {
 		ya, yb := c.R.Y0+f*alto, min(c.R.Y0+(f+1)*alto, c.R.Y1)
 		var t *trabajoFranja
@@ -713,18 +723,26 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(ya, yb int, tramos []i
 			t = &trabajoFranja{}
 		}
 		var tramos []int32
+		l := c
 		if fondo != nil {
-			tramos = c.tramosFranja(qs, f, ya, yb, t)
+			// El fondo tapa lo que hubiera y tras se lleva el resultado: la franja se pinta en un lienzo de paso de su
+			// tamaño, que cabe en la caché y cada hilo reutiliza. El de la página entera ni se toca.
+			if n := 4 * c.R.W() * (yb - ya); cap(t.pix) < n {
+				t.pix = make([]float32, n)
+			}
+			l = &t.paso
+			l.R, l.P, l.bordes = IRect{c.R.X0, ya, c.R.X1, yb}, t.pix[:4*c.R.W()*(yb-ya)], c.bordes
+			tramos = l.tramosFranja(qs, f, ya, yb, filaFondo, t)
 		}
 		for i, q := range qs {
 			var lista []int32
 			if q.ini != nil {
 				lista = q.idx[q.ini[f]:q.ini[f+1]]
 			}
-			c.pintarFranja(q, ya, yb, t, lista, fondo != nil && i == 0)
+			l.pintarFranja(q, ya, yb, t, lista, fondo != nil && i == 0)
 		}
 		if tras != nil {
-			tras(ya, yb, tramos)
+			tras(l, ya, yb, tramos)
 		}
 		poolFranja.Put(t)
 	}
@@ -808,8 +826,8 @@ func (c *Lienzo) indexarFranjas(q *colaFranjas, alto, nf int) {
 }
 
 // tramosFranja: para cada fila de la franja f (filas ya a yb), las columnas entre la primera y la última que
-// toca algún elemento que no sea el fondo (qs[0].elems[0]), y pinta el fondo en ellas. Quedan en t.tramos.
-func (c *Lienzo) tramosFranja(qs []*colaFranjas, f, ya, yb int, t *trabajoFranja) []int32 {
+// toca algún elemento que no sea el fondo (qs[0].elems[0]), y pinta el fondo (fila) en ellas. Quedan en t.tramos.
+func (c *Lienzo) tramosFranja(qs []*colaFranjas, f, ya, yb int, fila []float32, t *trabajoFranja) []int32 {
 	hh := yb - ya
 	if cap(t.tramos) < 2*hh {
 		t.tramos = make([]int32, 2*hh)
@@ -846,16 +864,12 @@ func (c *Lienzo) tramosFranja(qs []*colaFranjas, f, ya, yb int, t *trabajoFranja
 			}
 		}
 	}
-	col := qs[0].elems[0].col
 	for k := 0; k < hh; k++ {
 		x0, x1 := int(tr[2*k]), int(tr[2*k+1])
 		if x0 >= x1 {
 			continue
 		}
-		p := c.P[4*((ya-c.R.Y0+k)*W+x0) : 4*((ya-c.R.Y0+k)*W+x1)]
-		for i := 0; i+3 < len(p); i += 4 {
-			p[i], p[i+1], p[i+2], p[i+3] = col.R, col.G, col.B, 1
-		}
+		copy(c.P[4*((ya-c.R.Y0+k)*W+x0):4*((ya-c.R.Y0+k)*W+x1)], fila)
 	}
 	return tr
 }

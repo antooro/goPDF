@@ -1159,6 +1159,12 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 	// Uno por núcleo: más trozos en vuelo solo añaden memoria nueva (búferes de decenas de MB que el sistema
 	// tiene que preparar) sin descomprimir antes.
 	K := nw
+	// Con muchos por delante, cada hilo lleva dos a la vez (ver descomprimirDos), menos los primeros, que se esperan.
+	dePar := n
+	if hayDosTramos && n >= 3*nw {
+		dePar = min(nw, n/4)
+		K = 2 * nw
+	}
 	libres := make(chan *salidaTrozo, K)
 	for k := 0; k < K; k++ {
 		libres <- &salidaTrozo{}
@@ -1168,7 +1174,7 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 		defer close(orden)
 		// Desde cur hasta el siguiente comienzo encontrado (los cortes sin ninguno se saltan).
 		cur, j := inicios[0], 1
-		for primero := true; ; primero = false {
+		siguiente := func(primero bool) *tarea {
 			fin := int64(-1)
 			for ; j < n; j++ {
 				<-buscado[j]
@@ -1181,18 +1187,48 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 			o := <-libres
 			if abortado.Load() {
 				libres <- o
-				return
+				return nil
 			}
 			ta := &tarea{ini: cur, fin: fin, primero: primero, o: o, hecho: make(chan struct{})}
-			go func() {
-				ta.final, ta.err = descomprimirTrozo(datos, ta.ini, ta.fin, ta.primero, ta.o, maxPorTrozo)
-				close(ta.hecho)
-			}()
-			orden <- ta
-			if fin < 0 {
+			cur = fin
+			return ta
+		}
+		for primero := true; ; primero = false {
+			ta := siguiente(primero)
+			if ta == nil {
 				return
 			}
-			cur = fin
+			if j <= dePar || ta.fin < 0 {
+				go func() {
+					ta.final, ta.err = descomprimirTrozo(datos, ta.ini, ta.fin, ta.primero, ta.o, maxPorTrozo)
+					close(ta.hecho)
+				}()
+				orden <- ta
+				if ta.fin < 0 {
+					return
+				}
+				continue
+			}
+			tb := siguiente(false)
+			if tb == nil {
+				ta.err = errDeflate // ya no hace falta
+				close(ta.hecho)
+				orden <- ta
+				return
+			}
+			go func() {
+				par := [2]*tarea{ta, tb}
+				descomprimirDos(datos, [2]int64{ta.ini, tb.ini}, [2]int64{ta.fin, tb.fin}, [2]*salidaTrozo{ta.o, tb.o}, maxPorTrozo,
+					func(k int, final bool, err error) {
+						par[k].final, par[k].err = final, err
+						close(par[k].hecho)
+					})
+			}()
+			orden <- ta
+			orden <- tb
+			if tb.fin < 0 {
+				return
+			}
 		}
 	}()
 	var vent [ventana]byte
@@ -1341,10 +1377,18 @@ func (o *salidaTrozo) largo() int { return len(o.pre) + len(o.post) - o.salto }
 func descomprimirTrozo(datos []byte, ini, fin int64, primero bool, o *salidaTrozo, tope int) (bool, error) {
 	e := poolInf.Get().(*estadoInf)
 	defer func() { e.f.l.b = nil; poolInf.Put(e) }()
-	f := &e.f
+	e.f.empezar(datos, ini)
+	o.reservar(datos, ini, fin, primero)
+	return e.f.trozo(o, fin, primero, tope)
+}
+
+func (f *inflador) empezar(datos []byte, ini int64) {
 	f.l = lectorBits{b: datos}
 	f.fijas = false
 	f.l.ponerEn(ini)
+}
+
+func (o *salidaTrozo) reservar(datos []byte, ini, fin int64, primero bool) {
 	// Reserva de una vez para la salida, contando con mucha compresión (los contenidos de página pasan de
 	// 5:1): crecer copia lo hecho, y la memoria reservada que no se llega a tocar no cuesta nada. El último
 	// trozo (fin < 0) llega hasta el final de los datos.
@@ -1367,7 +1411,22 @@ func descomprimirTrozo(datos []byte, ini, fin int64, primero bool, o *salidaTroz
 	o.pre = o.pre[:0]
 	o.post = o.post[:0]
 	o.salto = 0
-	enBytes := primero
+}
+
+// aBytes: si los últimos 32 KiB de pre no tienen marcas, los pasa a post, donde hay que seguir.
+func (o *salidaTrozo) aBytes() bool {
+	if len(o.pre) < ventana || !sinMarcas(o.pre[len(o.pre)-ventana:]) {
+		return false
+	}
+	for _, v := range o.pre[len(o.pre)-ventana:] {
+		o.post = append(o.post, byte(v))
+	}
+	o.salto = ventana
+	return true
+}
+
+// trozo sigue en o desde el comienzo de un bloque, con marcas o (enBytes) sin ellas.
+func (f *inflador) trozo(o *salidaTrozo, fin int64, enBytes bool, tope int) (bool, error) {
 	for {
 		if fin >= 0 {
 			p := f.l.bitActual()
@@ -1386,12 +1445,8 @@ func descomprimirTrozo(datos []byte, ini, fin int64, primero bool, o *salidaTroz
 			o.post, err = bloque(f, tipo, o.post, 0, true)
 		} else {
 			o.pre, err = bloque(f, tipo, o.pre, 0, false)
-			if err == nil && len(o.pre) >= ventana && sinMarcas(o.pre[len(o.pre)-ventana:]) {
-				for _, v := range o.pre[len(o.pre)-ventana:] {
-					o.post = append(o.post, byte(v))
-				}
-				o.salto = ventana
-				enBytes = true
+			if err == nil {
+				enBytes = o.aBytes()
 			}
 		}
 		if err != nil {
