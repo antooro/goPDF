@@ -449,6 +449,9 @@ func (rc *Recorte) cobertura() *Cobertura {
 	if rc == nil {
 		return nil
 	}
+	if c := rc.lista.Load(); c != nil {
+		return c
+	}
 	// Un recorte compartido puede pedirse desde varios hilos (ver interpar.go).
 	rc.muCov.Lock()
 	defer rc.muCov.Unlock()
@@ -461,6 +464,7 @@ func (rc *Recorte) cobertura() *Cobertura {
 	if rc.Cov == nil && rc.marco != nil {
 		rc.Cov = rc.marco.cobertura(rc.R)
 	}
+	rc.lista.Store(rc.Cov)
 	return rc.Cov
 }
 
@@ -520,6 +524,7 @@ func (it *Interprete) recortarTramos(parImpar bool) bool {
 		rc.tr = intersecar(base, nuevo, rc.repuesto, quitado)
 		rc.repuesto = base
 		rc.Cov = nil
+		rc.lista.Store(nil)
 		rc.R = rc.tr.caja()
 		return true
 	}

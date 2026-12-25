@@ -131,3 +131,45 @@ func TestTrueTypeRota(t *testing.T) {
 		}
 	}
 }
+
+// Glifos hechos de nueve veces el siguiente, en cadena: 9^n contornos. Y uno que se contiene a sí mismo.
+func TestGlifoDesmedido(t *testing.T) {
+	be := binary.BigEndian
+	pieza := func(d []byte, hijo int, mas bool) []byte {
+		fl := uint16(2)
+		if mas {
+			fl |= 0x20
+		}
+		return append(be.AppendUint16(be.AppendUint16(d, fl), uint16(hijo)), 0, 0)
+	}
+	fuente := func(niveles int, ultimo []byte) tablasTT {
+		var glyf []byte
+		loca := be.AppendUint32(nil, 0)
+		for k := 0; k <= niveles; k++ {
+			g := ultimo
+			if k < niveles {
+				g = append([]byte{0xFF, 0xFF}, make([]byte, 8)...)
+				for i := range 9 {
+					g = pieza(g, k+1, i < 8)
+				}
+			}
+			glyf = append(glyf, g...)
+			loca = be.AppendUint32(loca, uint32(len(glyf)))
+		}
+		head := make([]byte, 54)
+		head[51] = 1
+		return tablasTT{"glyf": glyf, "loca": loca, "head": head}
+	}
+	caja := append([]byte{0, 1}, make([]byte, 8)...)
+	caja = append(caja, 0, 3, 0, 0) // un contorno de cuatro puntos
+	propio := pieza(append([]byte{0xFF, 0xFF}, make([]byte, 8)...), 2, false)
+	for _, c := range []struct {
+		niveles int
+		ultimo  []byte
+		es      bool
+	}{{7, caja, true}, {3, caja, false}, {0, caja, false}, {2, propio, false}} {
+		if v := fuente(c.niveles, c.ultimo).desmedido(0); v != c.es {
+			t.Errorf("%d niveles: %v", c.niveles, v)
+		}
+	}
+}

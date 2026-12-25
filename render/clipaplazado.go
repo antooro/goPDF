@@ -214,6 +214,7 @@ func (rc *Recorte) aplazar(ps []Polilinea, lim IRect, parImpar bool, pp *pintura
 	lleno := len(rc.ops) >= maxOpsRecorte || rc.nPtos >= maxPtosRecorte
 	rc.mu.Unlock()
 	rc.Cov = nil
+	rc.lista.Store(nil)
 	// Caja que contiene el resultado: la de antes con la del trazado (en píxeles enteros, hacia fuera).
 	if x0 <= x1 && !math.IsNaN(x0+y0+x1+y1) {
 		caja := IRect{int(math.Floor(max(x0, -1e9))), int(math.Floor(max(y0, -1e9))),

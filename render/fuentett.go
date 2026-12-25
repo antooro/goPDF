@@ -364,3 +364,70 @@ func buscarCmap(b []byte, c uint32) int {
 	}
 	return 0
 }
+
+// maxPuntosGlifo: los de un glifo con todas sus piezas. Uno normal tiene cientos; los hay hechos para que unas pocas
+// piezas dentro de piezas dentro de piezas sean millones.
+const maxPuntosGlifo = 1 << 19
+
+// desmedido dice si el glifo g, con sus piezas, pasa de maxPuntosGlifo.
+func (t tablasTT) desmedido(g int) bool {
+	glyf, loca := t["glyf"], t["loca"]
+	if len(t["head"]) < 52 || len(glyf) == 0 {
+		return false
+	}
+	be := binary.BigEndian
+	largo := be.Uint16(t["head"][50:]) != 0
+	datos := func(g int) []byte {
+		var a, b int
+		if largo && 4*g+8 <= len(loca) {
+			a, b = int(be.Uint32(loca[4*g:])), int(be.Uint32(loca[4*g+4:]))
+		} else if !largo && 2*g+4 <= len(loca) {
+			a, b = 2*int(be.Uint16(loca[2*g:])), 2*int(be.Uint16(loca[2*g+2:]))
+		}
+		if a+10 > b || b > len(glyf) {
+			return nil
+		}
+		return glyf[a:b]
+	}
+	hechos := map[int]int{}
+	var puntos func(g, hondo int) int
+	puntos = func(g, hondo int) int {
+		if n, ok := hechos[g]; ok {
+			return n
+		}
+		d := datos(g)
+		if d == nil || hondo > 8 {
+			return 0
+		}
+		if nc := int(int16(be.Uint16(d))); nc >= 0 {
+			if nc == 0 || 10+2*nc > len(d) {
+				return 0
+			}
+			return int(be.Uint16(d[10+2*nc-2:])) + 1
+		}
+		hechos[g] = 0 // si se contiene a sí mismo, no se sigue
+		n := 0
+		for i := 10; i+4 <= len(d) && n <= maxPuntosGlifo; {
+			fl := be.Uint16(d[i:])
+			n += 1 + puntos(int(be.Uint16(d[i+2:])), hondo+1)
+			i += 6
+			if fl&1 != 0 { // desplazamientos de 16 bits
+				i += 2
+			}
+			switch {
+			case fl&8 != 0:
+				i += 2
+			case fl&0x40 != 0:
+				i += 4
+			case fl&0x80 != 0:
+				i += 8
+			}
+			if fl&0x20 == 0 { // no hay más piezas
+				break
+			}
+		}
+		hechos[g] = n
+		return n
+	}
+	return puntos(g, 0) > maxPuntosGlifo
+}

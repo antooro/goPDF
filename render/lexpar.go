@@ -508,7 +508,7 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 	// interpretación por trozos (ver interpar.go), aquí solo se lleva el estado y cada trozo se interpreta
 	// en otro hilo.
 	var ip *interPar
-	if !sinInterPar && !tiempos && it.prof == 0 && it.destPadre == nil && it.oculto == 0 && !it.recorteIntervalos() {
+	if !sinInterPar && !tiempos && it.prof == 0 && it.destPadre == nil && it.oculto == 0 {
 		it.pintarFondo() // los trozos se pintan desde otros hilos: el fondo, antes
 		ip = it.nuevoInterPar(n)
 		defer ip.cerrar() // por si se sale con un pánico: que no queden hilos esperando
@@ -568,11 +568,15 @@ func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 			ip.trozo(k, t, b, &ops, m, suelta)
 		}
 		m = it.ejecutarFichas(t, b, &ops, m)
-		if ip != nil && it.recorteIntervalos() {
-			// Desde este trozo, en secuencia (ver cortar).
-			ops, m = ip.cortar()
-			ip = nil
-			m = it.ejecutarFichas(t, b, &ops, m)
+		if ip != nil {
+			if it.recorteCortado {
+				// Desde este trozo, en secuencia (ver cortar).
+				ops, m = ip.cortar()
+				ip = nil
+				m = it.ejecutarFichas(t, b, &ops, m)
+			} else {
+				ip.recorrido()
+			}
 		}
 		pos = t.fin
 		suelta()

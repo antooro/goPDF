@@ -95,6 +95,11 @@ type trabajoTrozo struct {
 	// entonces está cortado, no se ensambla nunca (ver cortar).
 	aprobado chan struct{}
 	cortado  bool
+	// La pintura aplazada con la que acabó el trozo. Se pinta al ensamblarlo, salvo con dejarPend: entonces la
+	// sigue la pasada de estado (ver cortar).
+	pend       *pinturaPend
+	dejarPend  bool
+	pendActual bool // en el recorte con el que acabó
 	// suelta: el trozo ya no le hace falta a quien llama (son tres: la pasada de estado, el trabajador y
 	// el ensamblador; el último devuelve el búfer de fichas).
 	suelta func()
@@ -113,6 +118,7 @@ type interPar struct {
 	wg        sync.WaitGroup
 	cerrado   bool
 	ultimo    *trabajoTrozo // el último repartido, aún sin aprobar
+	previo    *trabajoTrozo // el de antes, si tampoco lo está
 }
 
 // nuevoInterPar prepara la interpretación por trozos de como mucho n trozos.
@@ -149,6 +155,9 @@ func (ip *interPar) trozo(k int, t *fichas, b []byte, ops *[64]operando, m int, 
 		ip.desde = k - 1 // el trazado se acabó en el trozo anterior y empezó otro
 	}
 	ip.reinicios = it.reinicios
+	if r := it.gs.Rec; r != nil && !r.compartido {
+		it.gs.recCortado = true
+	}
 	s := &instantanea{gs: it.gs, oculto: it.oculto, recPend: it.recPend, txt: it.txt, abierto: abierto,
 		ult: it.tr.ultima(), hay: it.tr.hay, cx: it.tr.cx, cy: it.tr.cy, sx: it.tr.sx, sy: it.tr.sy, m: m}
 	s.pila = append([]Estado(nil), it.pila...)
@@ -166,13 +175,17 @@ func (ip *interPar) trozo(k int, t *fichas, b []byte, ops *[64]operando, m int, 
 		compartirRecorte(s.pila[i].Rec)
 	}
 	marcaIP(k, "estado")
-	ip.aprobar()
+	completo := t.w || it.recPend != 0
+	if completo {
+		ip.previo = ip.ultimo // hasta saber si hay que cortar (ver recorrido)
+	} else {
+		ip.aprobar()
+	}
 	tb := &trabajoTrozo{k: k, t: t, b: b, ini: s, listo: make(chan struct{}), aprobado: make(chan struct{}), suelta: suelta}
 	ip.ultimo = tb
 	ip.orden <- tb
 	ip.trabajos <- tb
 	// La pasada de estado sigue desde la cola del trazado; con geometría si el trozo recorta.
-	completo := t.w || it.recPend != 0
 	nuevo := Trazado{ligero: !completo, hay: s.hay, cx: s.cx, cy: s.cy, sx: s.sx, sy: s.sy}
 	it.prefijo = nil
 	if abierto {
@@ -278,7 +291,7 @@ func ejecutarProtegido(h *Interprete, tb *trabajoTrozo) (ok bool) {
 	}()
 	ops := tb.ini.ops
 	h.ejecutarFichas(tb.t, tb.b, &ops, tb.ini.m)
-	h.vaciarPend()
+	tb.guardarPend(h)
 	return true
 }
 
@@ -342,15 +355,27 @@ func (ip *interPar) repetir(tb *trabajoTrozo) {
 		h := ip.desdeInstantanea(tb.ini, d)
 		ops := tb.ini.ops
 		h.ejecutarFichas(tb.t, tb.b, &ops, tb.ini.m)
-		h.vaciarPend()
-		return
-	}
-	for _, c := range tb.grab.cmds {
-		if c.cola != nil {
-			d.adoptarCola(c.cola)
-		} else {
-			d.directo(c.f)
+		tb.guardarPend(h)
+	} else {
+		for _, c := range tb.grab.cmds {
+			if c.cola != nil {
+				d.adoptarCola(c.cola)
+			} else {
+				d.directo(c.f)
+			}
 		}
+	}
+	if tb.pend != nil && !tb.dejarPend {
+		h := &Interprete{dest: d, pend: tb.pend}
+		h.vaciarPend()
+	}
+}
+
+func (tb *trabajoTrozo) guardarPend(h *Interprete) {
+	tb.pend, h.pend = h.pend, nil
+	tb.pendActual = tb.pend != nil && tb.pend.rc == h.gs.Rec
+	if tb.pend != nil {
+		tb.pend.rc.tramos() // suma los anillos de lo que ya se ha recortado (ver opRecorte.pp)
 	}
 }
 
@@ -381,21 +406,36 @@ func (ip *interPar) terminar(k int) {
 	}
 }
 
-// aprobar: la pasada de estado ha acabado de recorrer el último trozo repartido.
+// aprobar: los trozos repartidos hasta ahora se pueden ensamblar.
 func (ip *interPar) aprobar() {
+	ip.recorrido()
 	if tb := ip.ultimo; tb != nil {
 		close(tb.aprobado)
 		ip.ultimo = nil
 	}
 }
 
-// cortar se usa cuando la pasada de estado acaba de recorrer el último trozo repartido y ha quedado un
-// recorte de intervalos (ver recorteIntervalos): ese trozo no se ensambla, y la pasada de estado vuelve a
-// como estaba al empezarlo, ya como intérprete normal, para recorrerlo otra vez en secuencia y seguir así.
-// Devuelve los operandos pendientes al empezar el trozo.
+// recorrido: la pasada de estado ha acabado de recorrer el último trozo repartido sin que haga falta cortar.
+func (ip *interPar) recorrido() {
+	if tb := ip.previo; tb != nil {
+		close(tb.aprobado)
+		ip.previo = nil
+	}
+}
+
+// cortar se usa cuando la pasada de estado acaba de recorrer el último trozo repartido y en él se ha estrechado un
+// recorte que venía de antes, en el mismo nivel de q (ver Estado.recCortado). En secuencia, la pintura aplazada en ese
+// recorte (ver aplazarRelleno) sigue de un trozo a otro, y partirla en dos cambia los bordes. Así que ese trozo no se
+// ensambla: la pasada de estado vuelve a como estaba al empezarlo, ya como intérprete normal y con la pintura que dejó
+// aplazada el anterior, para recorrerlo otra vez en secuencia y seguir así. Devuelve los operandos pendientes al
+// empezar el trozo.
 func (ip *interPar) cortar() ([64]operando, int) {
 	tb := ip.ultimo
 	tb.cortado = true
+	previo := ip.previo
+	if previo != nil {
+		previo.dejarPend = true
+	}
 	ip.cerrar()
 	s := tb.ini
 	it := ip.it
@@ -403,6 +443,14 @@ func (ip *interPar) cortar() ([64]operando, int) {
 	it.gs = s.gs
 	it.pila = append([]Estado(nil), s.pila...)
 	it.marcas = append([]bool(nil), s.marcas...)
+	it.recorteCortado = false
+	it.recuperarRecortes()
+	if previo != nil && previo.pend != nil {
+		it.pend = previo.pend
+		if previo.pendActual {
+			it.pend.rc = it.gs.Rec
+		}
+	}
 	it.oculto, it.recPend, it.txt = s.oculto, s.recPend, s.txt
 	if r := s.txt.recorte; r != nil {
 		it.txt.recorte = &Trazado{Ops: append([]uint8(nil), r.Ops...), P: append([]float64(nil), r.P...), hay: r.hay}
@@ -421,19 +469,32 @@ func (ip *interPar) cortar() ([64]operando, int) {
 	return s.ops, s.m
 }
 
-// recorteIntervalos: hay un recorte de intervalos, en el estado o guardado. Con él puede haber pintura
-// aplazada (ver aplazarRelleno) que en secuencia sigue de un trozo al siguiente; partirla en dos cambia los
-// bordes, así que desde ahí no se interpreta por trozos.
-func (it *Interprete) recorteIntervalos() bool {
-	if r := it.gs.Rec; r != nil && r.tr != nil {
-		return true
+// recuperarRecortes cambia los recortes del estado por copias que ya no son de varios hilos, compartidas entre los
+// niveles de q igual que lo estarían en secuencia.
+func (it *Interprete) recuperarRecortes() {
+	copias := map[*Recorte]*Recorte{}
+	copia := func(rc *Recorte) *Recorte {
+		if rc == nil || !rc.multihilo {
+			return rc
+		}
+		c := copias[rc]
+		if c == nil {
+			c = &Recorte{R: rc.R, tr: rc.tr, marco: rc.marco, dentro: rc.dentro, dueño: it, compartido: true}
+			if rc.tr == nil && rc.marco == nil {
+				c.Cov = rc.Cov
+			}
+			copias[rc] = c
+		}
+		return c
 	}
 	for i := range it.pila {
-		if r := it.pila[i].Rec; r != nil && r.tr != nil {
-			return true
-		}
+		it.pila[i].Rec = copia(it.pila[i].Rec)
 	}
-	return false
+	it.gs.Rec = copia(it.gs.Rec)
+	if it.gs.recCortado {
+		it.gs.Rec.compartido = false
+		it.gs.recCortado = false
+	}
 }
 
 // cerrar deja de repartir y espera a que acaben los trabajadores y el ensamblador.

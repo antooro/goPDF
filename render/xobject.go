@@ -403,7 +403,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 }
 
 // minCanonico: lado mínimo en píxeles de la copia canónica de un grupo remuestreado.
-const minCanonico = 256
+const minCanonico = 24
 
 // maxReduccion: una copia que haya que reducir más que esto se reduce antes a la mitad, las veces que haga falta. Así
 // cuenta toda su área, con pocas muestras: tomándolas de la copia grande, lo que quedase entre ellas se perdería.

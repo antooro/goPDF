@@ -30,7 +30,8 @@ type Recorte struct {
 	ops   []opRecorte
 	nPtos int
 	mu    sync.Mutex
-	muCov sync.Mutex // para calcular Cov una sola vez
+	muCov sync.Mutex                // para calcular Cov una sola vez
+	lista atomic.Pointer[Cobertura] // Cov, ya calculada
 	// Un rectángulo con bordes a mitad de píxel: marco son sus intervalos, dentro los píxeles que cubre del
 	// todo y copia el mismo recorte con tr (ver marco.go).
 	marco  *tramos
@@ -64,16 +65,18 @@ func (c *Color) actualizar() {
 // Estado gráfico.
 type Estado struct {
 	recPropio bool // en la pila: el recorte no estaba compartido antes de este q
-	CTM       Matriz
-	Rec       *Recorte
-	Relleno   Color
-	Trazo     Color
-	Estilo    Estilo
-	AlfaR     float32
-	AlfaT     float32
-	Modo      Fusion
-	Mascara   *Cobertura
-	Texto     EstadoTexto
+	// recCortado: el recorte solo está compartido por haber empezado un trozo (ver interpar.go).
+	recCortado bool
+	CTM        Matriz
+	Rec        *Recorte
+	Relleno    Color
+	Trazo      Color
+	Estilo     Estilo
+	AlfaR      float32
+	AlfaT      float32
+	Modo       Fusion
+	Mascara    *Cobertura
+	Texto      EstadoTexto
 }
 
 // Interprete ejecuta un stream de contenido sobre un lienzo.
@@ -151,7 +154,8 @@ type Interprete struct {
 	// Interpretación por trozos (ver interpar.go). soloEstado: la pasada que solo lleva el estado, sin
 	// pintar. prefijo: las partes del trazado actual hechas en trozos anteriores, que se juntan con
 	// it.tr cuando hace falta su geometría.
-	soloEstado bool
+	soloEstado     bool
+	recorteCortado bool // se ha estrechado un recorte con recCortado
 	// colorFijo: dentro de un glifo Type 3 que empieza con d1 (solo da la forma), los colores no cuentan.
 	colorFijo bool
 	prefijo   []*parteTrazado
@@ -689,7 +693,8 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		}
 		if len(it.pila) < 4096 {
 			it.pila = append(it.pila, *gs)
-			it.pila[len(it.pila)-1].recPropio = marcado
+			it.pila[len(it.pila)-1].recPropio = marcado || gs.recCortado
+			gs.recCortado = false
 			// (Los guiones se comparten: nadie cambia una lista ya puesta, d y gs ponen otra.)
 		}
 	case "Q":
@@ -697,8 +702,12 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 			it.gs = it.pila[len(it.pila)-1]
 			it.pila = it.pila[:len(it.pila)-1]
 			// El recorte solo era de dos por este q: vuelve a ser de uno.
-			if rc := it.gs.Rec; it.gs.recPropio && rc != nil && !rc.multihilo {
-				rc.compartido = false
+			if rc := it.gs.Rec; it.gs.recPropio && rc != nil {
+				if rc.multihilo {
+					it.gs.recCortado = true
+				} else {
+					rc.compartido = false
+				}
 			}
 			it.gs.recPropio = false
 		}
@@ -923,8 +932,8 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if tiempos {
 		t2 = time.Now()
 	}
-	if col, ok := it.pinturaEncolable(&it.gs.Relleno, cajaLineas(l)); ok && !seSolapa && it.hueco == nil {
-		if it.dest.encolarLineas(l, lim, modo, col, it.gs.AlfaR) {
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && !seSolapa && it.hueco == nil {
+		if it.dest.encolarLineas(l, lim, modo, col, it.gs.AlfaR, rec) {
 			return
 		}
 	} else {
@@ -1128,8 +1137,8 @@ func (it *Interprete) trazar() {
 	if tiempos {
 		t1 = time.Now()
 	}
-	if col, ok := it.pinturaEncolable(&it.gs.Trazo, cajaLineas(l)); ok {
-		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1) {
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok {
+		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
 			return
 		}
 	} else {
@@ -1238,12 +1247,12 @@ func (it *Interprete) trazarAparte(lim, caja IRect) bool {
 	if sinTrazoAparte || len(it.tr.P) < 2*minTrazoAparte || it.recPend != 0 || it.gs.AlfaT <= 0 {
 		return false
 	}
-	col, ok := it.pinturaEncolable(&it.gs.Trazo, caja)
+	col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, caja, false)
 	if !ok {
 		return false
 	}
 	fut := &futuroTrazo{listo: make(chan struct{})}
-	if !it.dest.encolarFuturo(fut, lim, col, it.gs.AlfaT) {
+	if !it.dest.encolarFuturo(fut, lim, col, it.gs.AlfaT, rec) {
 		return false
 	}
 	tr := Trazado{Ops: it.tr.Ops, P: it.tr.P, cx: it.tr.cx, cy: it.tr.cy, sx: it.tr.sx, sy: it.tr.sy, hay: it.tr.hay}
@@ -1334,6 +1343,10 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 
 // recortar interseca el recorte con el trazado actual.
 func (it *Interprete) recortar(parImpar bool) {
+	if rc := it.gs.Rec; it.gs.recCortado && (rc.tr != nil || rc.marco != nil) {
+		it.recorteCortado = true
+	}
+	it.gs.recCortado = false
 	lim := it.limite()
 	if lim.Vacio() {
 		it.gs.Rec = &Recorte{R: IRect{}}
@@ -1492,8 +1505,12 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 			case pdf.Name:
 				n = b
 			case pdf.Array:
-				if len(b) > 0 {
-					n = d.Nombre(b[0])
+				// El primero que se conozca.
+				for _, x := range b {
+					n = d.Nombre(x)
+					if _, ok := nombresFusion[string(n)]; ok {
+						break
+					}
 				}
 			}
 			if m, ok := nombresFusion[string(n)]; ok {
@@ -1568,6 +1585,21 @@ func cajaLineas(l *Lineas) IRect {
 	r := l.Caja().Pixeles()
 	r.X1++
 	return r
+}
+
+// pinturaEnCola es pinturaEncolable con cualquier recorte: si no es rectangular (en caja), devuelve también su
+// cobertura. Con siempre, también si en caja no quita nada: los trazos de tinta parcial seguidos se componen juntos
+// (ver componerGrupo) y tienen que llevar el mismo.
+func (it *Interprete) pinturaEnCola(col *Color, caja IRect, siempre bool) (Solida, *Cobertura, bool) {
+	gs := &it.gs
+	if gs.Modo != FNormal || gs.Mascara != nil || col.Patron != nil || sinColor(col.Esp) {
+		return Solida{}, nil, false
+	}
+	s := Solida{col.r, col.g, col.b}
+	if gs.Rec.esRect() || !siempre && gs.Rec.libre(caja) {
+		return s, nil, true
+	}
+	return s, gs.Rec.cobertura(), true
 }
 
 // pinturaEncolable: color liso, modo normal, sin máscara y con recorte rectangular (o ninguno): se puede

@@ -26,6 +26,17 @@ func leerAUnicode(d *pdf.Doc, o any, cm *cmap) map[int]rune {
 		}
 	}
 	const maxAUnicode = 1 << 17
+	quedan := maxAUnicode // códigos por rangos, entre todos: aunque caigan en el mismo CID
+	// entero: el código v, de los bytes de cod, es uno solo para cm (si no, el rango no dice nada de esta fuente).
+	entero := func(cod string, v uint32) bool {
+		c := make([]byte, len(cod))
+		for i := len(c) - 1; i >= 0; i-- {
+			c[i] = byte(v)
+			v >>= 8
+		}
+		_, n := cm.siguiente(c)
+		return n == len(c)
+	}
 	seccion, enLista := "", false
 	var cad []string
 	k := uint32(0) // por dónde va la lista de un bfrange
@@ -51,8 +62,9 @@ func leerAUnicode(d *pdf.Doc, o any, cm *cmap) map[int]rune {
 						poner(cad[0], v, r)
 					}
 					k++
-				case r != 0:
-					for v := lo; v >= lo && v <= hi && len(t) < maxAUnicode; v++ {
+				case r != 0 && entero(cad[0], lo):
+					for v := lo; v >= lo && v <= hi && quedan > 0; v++ {
+						quedan--
 						poner(cad[0], v, r+rune(v-lo))
 					}
 				}

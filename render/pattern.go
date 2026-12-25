@@ -189,6 +189,13 @@ func (f *fuenteMedia) Fila(y, x0, x1 int, out []float32) {
 	}
 }
 
+// celdasCerca: las ocho celdas de [a, b) más cercanas a la que tiene el origen, o las que haya.
+func celdasCerca(a, b, origen float64) (float64, float64) {
+	o := min(max(math.Round(origen), a), b-1)
+	a = max(a, min(o-4, b-8))
+	return a, min(b, a+8)
+}
+
 // teselaPatron dibuja (o recupera) una celda del patrón.
 func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs, ys, sx, sy float64) *tesela {
 	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3])}
@@ -227,16 +234,16 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 	contenido := it.c.contenido(it.doc, p.St)
 	// Copias desplazadas por si la caja se sale de la celda.
 	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
-	i0 := int(math.Floor((bx0 - cb.X1) / xs))
-	i1 := int(math.Ceil((bx0 + xs - cb.X0) / xs))
-	j0 := int(math.Floor((by0 - cb.Y1) / ys))
-	j1 := int(math.Ceil((by0 + ys - cb.Y0) / ys))
-	if (i1-i0)*(j1-j0) > 64 {
-		i0, i1, j0, j1 = 0, 1, 0, 1
+	i0, i1 := math.Floor((bx0-cb.X1)/xs), math.Ceil((bx0+xs-cb.X0)/xs)
+	j0, j1 := math.Floor((by0-cb.Y1)/ys), math.Ceil((by0+ys-cb.Y0)/ys)
+	if !((i1-i0)*(j1-j0) <= 64) {
+		// Una caja mucho mayor que el paso: solo las celdas más cercanas al origen del patrón.
+		i0, i1 = celdasCerca(i0, i1, bx0/xs)
+		j0, j1 = celdasCerca(j0, j1, by0/ys)
 	}
 	for i := i0; i < i1; i++ {
 		for j := j0; j < j1; j++ {
-			ctm := Matriz{1, 0, 0, 1, float64(i) * xs, float64(j) * ys}.Mul(T)
+			ctm := Matriz{1, 0, 0, 1, i * xs, j * ys}.Mul(T)
 			gs := estadoInicial(ctm, nil)
 			if pt == 2 {
 				gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(col.r), float64(col.g), float64(col.b)}}
@@ -680,13 +687,12 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
 	// Zona visible en el espacio del patrón.
 	vis := Rect{float64(cov.R.X0), float64(cov.R.Y0), float64(cov.R.X1), float64(cov.R.Y1)}.Transformar(inv)
-	i0 := int(math.Floor((vis.X0 - cb.X1) / xs))
-	i1 := int(math.Ceil((vis.X1 - cb.X0) / xs))
-	j0 := int(math.Floor((vis.Y0 - cb.Y1) / ys))
-	j1 := int(math.Ceil((vis.Y1 - cb.Y0) / ys))
-	if (i1-i0)*(j1-j0) > 4096 || i1 < i0 || j1 < j0 {
+	fi0, fi1 := math.Floor((vis.X0-cb.X1)/xs), math.Ceil((vis.X1-cb.X0)/xs)
+	fj0, fj1 := math.Floor((vis.Y0-cb.Y1)/ys), math.Ceil((vis.Y1-cb.Y0)/ys)
+	if !((fi1-fi0)*(fj1-fj0) <= 4096) || fi1 < fi0 || fj1 < fj0 {
 		return
 	}
+	i0, i1, j0, j1 := int(fi0), int(fi1), int(fj0), int(fj1)
 	contenido := it.c.contenido(d, p.St)
 	pt, _ := pdf.Int(d.Resolver(p.Dict["PaintType"]))
 	// Si la zona es un rectángulo cubierto del todo (lo normal: "re f") y se pinta opaco y en modo normal,

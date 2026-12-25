@@ -13,11 +13,31 @@ func (rc *Recorte) libre(r IRect) bool {
 		return true
 	}
 	if rc.marco == nil {
-		return false
+		return rc.lleno(r)
 	}
 	r = r.Interseca(rc.R)
 	d := rc.dentro
 	return r.Vacio() || r.X0 >= d.X0 && r.Y0 >= d.Y0 && r.X1 <= d.X1 && r.Y1 <= d.Y1
+}
+
+// lleno dice si un recorte con cualquier forma cubre enteros los píxeles r.
+func (rc *Recorte) lleno(r IRect) bool {
+	if r = r.Interseca(rc.R); r.Vacio() {
+		return true
+	}
+	c := rc.cobertura() // puede estrechar rc.R (ver Recorte.ops): lo de fuera ya no está cubierto
+	if r.X0 < c.R.X0 || r.Y0 < c.R.Y0 || r.X1 > c.R.X1 || r.Y1 > c.R.Y1 {
+		return false
+	}
+	w := c.R.W()
+	for y := r.Y0; y < r.Y1; y++ {
+		for _, v := range c.A[(y-c.R.Y0)*w+r.X0-c.R.X0:][:r.W()] {
+			if v < 1 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // recortarMarco recorta con el trazado actual si es un rectángulo paralelo a los ejes y el recorte de ahora

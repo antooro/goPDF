@@ -319,9 +319,7 @@ func leerAnchosCID(d *pdf.Doc, w pdf.Array, out map[int]float64) {
 		}
 		c1, _ := pdf.Int(d.Resolver(w[i+1]))
 		v, _ := d.Num(w[i+2])
-		if c1-c0 > 65536 {
-			c1 = c0 + 65536
-		}
+		c0, c1 = max(c0, 0), min(c1, maxCID)
 		if quedan -= max(0, c1-c0); quedan < 0 {
 			return
 		}
@@ -331,6 +329,9 @@ func leerAnchosCID(d *pdf.Doc, w pdf.Array, out map[int]float64) {
 		i += 3
 	}
 }
+
+// maxCID: un CID tiene 16 bits.
+const maxCID = 65535
 
 // maxAnchosCID: caracteres que se rellenan por rangos como mucho, sumándolos todos. Hay 65536 CID.
 const maxAnchosCID = 1 << 21
@@ -357,7 +358,7 @@ func leerVerticalesCID(d *pdf.Doc, w pdf.Array) map[int][3]float64 {
 		}
 		c1, _ := pdf.Int(d.Resolver(w[i+1]))
 		v := d.Nums(w[i+2 : i+5])
-		c1 = min(c1, c0+65535)
+		c0, c1 = max(c0, 0), min(c1, maxCID)
 		if quedan -= max(0, c1-c0); quedan < 0 {
 			break
 		}
@@ -750,7 +751,8 @@ func (f *Tipo) glifoDe(code int) *glifo {
 				gid = f.gid[code]
 			}
 		}
-		if gid != 0 || !f.susti && f.gidCeroVale(code) {
+		propia := !f.susti && f.cmaps != nil && sf == f.sf
+		if (gid != 0 || !f.susti && f.gidCeroVale(code)) && !(propia && f.cmaps.tt.desmedido(int(gid))) {
 			var buf sfnt.Buffer
 			ppem := fixed.Int26_6(sf.UnitsPerEm()) << 6
 			segs, err := sf.LoadGlyph(&buf, gid, ppem, nil)
@@ -1174,7 +1176,7 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 				it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
 			}
 			// Como los rellenos: con pintura lisa el glifo va a la cola y no obliga a pintar lo encolado.
-		} else if col, ok := it.pinturaEncolable(&it.gs.Relleno, cajaLineas(l)); ok && it.dest.encolarLineas(l, lim, modoNoNulo, col, it.gs.AlfaR) {
+		} else if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && it.dest.encolarLineas(l, lim, modoNoNulo, col, it.gs.AlfaR, rec) {
 			// encolado
 		} else if cov := Rasterizar(l, lim, false); cov != nil {
 			cov = it.conRecorte(cov)

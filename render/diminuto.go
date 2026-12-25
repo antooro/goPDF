@@ -34,10 +34,10 @@ func (it *Interprete) rellenoDiminuto() bool {
 }
 
 // diminutoPintable: el estado permite pintar directamente con el color col (liso, sin fusión, sin
-// máscara, con un recorte rectangular).
+// máscara).
 func (it *Interprete) diminutoPintable(col *Color) bool {
 	gs := &it.gs
-	if it.dest.ko || gs.Modo != FNormal || gs.Mascara != nil || col.Patron != nil || !gs.Rec.esRect() && gs.Rec.marco == nil {
+	if it.dest.ko || gs.Modo != FNormal || gs.Mascara != nil || col.Patron != nil {
 		return false
 	}
 	return !sinColor(col.Esp)
@@ -128,14 +128,13 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	return true
 }
 
-// diminutoEnBorde pinta el polígono p, que ocupa los píxeles r, cuando toca el borde de un marco (ver
-// marco.go): su cobertura por la del recorte.
+// diminutoEnBorde pinta el polígono p, que ocupa los píxeles r, cuando toca el borde del recorte: su cobertura por la del recorte.
 func (it *Interprete) diminutoEnBorde(r IRect, p []float64, col Solida, alfa float32) bool {
-	lim := it.limite().Interseca(r)
+	rc := it.gs.Rec.cobertura()
+	lim := it.limite().Interseca(r).Interseca(rc.R)
 	if lim.Vacio() || alfa <= 0 {
 		return true
 	}
-	rc := it.gs.Rec.cobertura()
 	var cel [ladoDiminuto * ladoDiminuto]float32
 	var ta, tb [96]float64
 	if lim.W()*lim.H() > len(cel) {
