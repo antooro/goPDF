@@ -76,8 +76,7 @@ type colaFranjas struct {
 	coste  int // segmentos por filas tocadas más píxeles: para decidir cuándo vaciar y si en paralelo
 	// Índice por franjas (ver indexarFranjas): los elementos de la franja f son idx[ini[f]:ini[f+1]].
 	ini, idx []int32
-	aMedida  bool         // copia ajustada (ver compacta)
-	ta, tb   [128]float64 // memoria de trabajo de encolarPoligono
+	aMedida  bool // copia ajustada (ver compacta)
 }
 
 var sinCola = os.Getenv("GOPDF_SINCOLA") != ""
@@ -312,7 +311,7 @@ func (c *Lienzo) encolarPoligono(r IRect, p []float64, col Solida, alfa float32)
 		// Sus coberturas ya: ocupan mucho menos que los vértices, y con millones de polígonos lo que se nota es la
 		// memoria que se estrena.
 		var cel [4]float32
-		areasEnCeldas(p, r, &cel, q.ta[:], q.tb[:])
+		areasEnCeldas(p, r, &cel)
 		if w*h > 2 {
 			return c.encolarCeldas(r, cel[:], col, alfa)
 		}
@@ -948,7 +947,7 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			}
 			var cel [4]float32
 			if w <= 2 && r.H() <= 2 {
-				areasEnCeldas(p[:n], r, &cel, t.ta[:], t.tb[:])
+				areasEnCeldas(p[:n], r, &cel)
 				for y := y0; y < y1; y++ {
 					dst := c.P[4*((y-c.R.Y0)*W+(r.X0-c.R.X0)):]
 					componerSolidaCob(dst[:4*w], cel[(y-r.Y0)*w:][:w], e.col, e.alfa)

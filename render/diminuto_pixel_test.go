@@ -35,7 +35,7 @@ func TestPixelComoPoligono(t *testing.T) {
 // Las coberturas de 2 x 2 sacadas restando son las de recortar el polígono con cada píxel.
 func TestAreasEnCeldas(t *testing.T) {
 	r := rand.New(rand.NewSource(4))
-	var a, b, c, d [512]float64
+	var c, d [512]float64
 	for range 200000 {
 		w, h := 1+r.Intn(2), 1+r.Intn(2)
 		q := IRect{5, 9, 5 + w, 9 + h}
@@ -47,7 +47,7 @@ func TestAreasEnCeldas(t *testing.T) {
 			}
 		}
 		var cel [4]float32
-		areasEnCeldas(p, q, &cel, a[:], b[:])
+		areasEnCeldas(p, q, &cel)
 		for y := range h {
 			for x := range w {
 				v, _ := areaEnCelda(p, q, 5+x, 9+y, c[:], d[:])

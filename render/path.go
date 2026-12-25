@@ -314,6 +314,9 @@ func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) [
 	}
 	ddx := max(math.Abs(x0-2*x1+x2), math.Abs(x1-2*x2+x3))
 	ddy := max(math.Abs(y0-2*y1+y2), math.Abs(y1-2*y2+y3))
+	if lim := tol * 8 / 6; ddx*ddx+ddy*ddy <= lim*lim {
+		return append(cur, x3, y3) // casi recta: un solo segmento
+	}
 	dd := math.Hypot(ddx, ddy)
 	n := 1
 	if dd > 0 {

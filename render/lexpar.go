@@ -207,7 +207,7 @@ func trasPintar(b []byte, q, lim int) int {
 var umbralLexPar = 8 << 20
 
 // Tamaño de los trozos (las pruebas los hacen diminutos para tener miles de límites entre trozos).
-var trozoMin, trozoMax = 1 << 20, 4 << 20
+var trozoMin, trozoMax = 1 << 20, 1 << 20
 
 // sinMapaSep: leer todas las fichas de una en una (para comparar).
 var sinMapaSep = os.Getenv("GOPDF_SINMAPA") != ""
@@ -695,6 +695,11 @@ func (it *Interprete) ejecutarFichas(t *fichas, b []byte, ops *[64]operando, m i
 				ni = ne
 				continue
 			}
+			if rapido && soloNums[cod] != 0 && it.oculto == 0 && espiaOperador == nil {
+				it.operadorNums(soloNums[cod], nums[ni:ne])
+				ni = ne
+				continue
+			}
 			for k, x := range nums[ni:ne] {
 				ops[k] = operando{t: tNum, n: x}
 			}
@@ -730,6 +735,78 @@ var nombresOp = []string{"", "m", "l", "c", "v", "y", "h", "re",
 	"Tw", "Tz", "w", "W", "W*", "'", "\""}
 
 const codMaxTrazado = 7
+
+// Operadores frecuentes que, si solo llevan números, se hacen sin copiarlos a operandos (ver operadorNums).
+const (
+	numG = iota + 1
+	numRG
+	numK
+	numSC
+	numF
+	numBT
+	numTd
+	numTm
+	numTrazo = 16 // el color es el de trazo
+)
+
+var soloNums = func() (t [256]uint8) {
+	for n, v := range map[string]uint8{"g": numG, "rg": numRG, "k": numK, "sc": numSC, "scn": numSC, "G": numG | numTrazo,
+		"RG": numRG | numTrazo, "K": numK | numTrazo, "SC": numSC | numTrazo, "SCN": numSC | numTrazo, "f": numF, "F": numF,
+		"BT": numBT, "Td": numTd, "Tm": numTm} {
+		t[codigoTrazado(n)] = v
+	}
+	return
+}()
+
+// operadorNums hace lo mismo que operador con los números v, los últimos los suyos. Ninguno de estos necesita que esté
+// hecho lo pendiente (ver opSinPintura).
+func (it *Interprete) operadorNums(op uint8, v []float64) {
+	col := &it.gs.Relleno
+	if op&numTrazo != 0 {
+		col = &it.gs.Trazo
+	}
+	n := len(v)
+	switch op &^ numTrazo {
+	case numG:
+		if n >= 1 {
+			col.fijar(it.dispositivo(1), v[n-1:])
+		}
+	case numRG:
+		if n >= 3 {
+			col.fijar(it.dispositivo(3), v[n-3:])
+		}
+	case numK:
+		if n >= 4 {
+			col.fijar(it.dispositivo(4), v[n-4:])
+		}
+	case numSC:
+		if col.Esp != nil {
+			if k := col.Esp.N(); k > 0 && n >= k {
+				col.fijar(col.Esp, v[n-k:])
+			}
+		}
+	case numF:
+		it.rellenar(false)
+		it.finTrazado()
+	case numBT:
+		ta := &it.txt
+		ta.tm, ta.tlm = Identidad, Identidad
+		ta.dentro = true
+		ta.recorte = nil
+	case numTd:
+		if n >= 2 {
+			ta := &it.txt
+			ta.tlm = Matriz{1, 0, 0, 1, v[n-2], v[n-1]}.Mul(ta.tlm)
+			ta.tm = ta.tlm
+		}
+	case numTm:
+		if n >= 6 {
+			ta := &it.txt
+			ta.tlm = Matriz(v[n-6:])
+			ta.tm = ta.tlm
+		}
+	}
+}
 
 var (
 	nombreOp [256][]byte

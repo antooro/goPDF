@@ -95,9 +95,16 @@ func (t *fichas) buscarVivas() {
 	// (lo usa un v sin m delante): 1, falta la orden que lo fija; 2, se cerró y falta el comienzo del subtrazado.
 	punto := 2
 	var acabado, relleno, trazo, ancho, fuente, bt, tm, tlm bool
+	// muertas: las clases que ahora mismo ni están vivas ni cambian nada de lo de arriba. Son casi todos los operadores,
+	// y así se pasan con un solo salto.
+	const siempre = 1 << clNada
+	muertas := uint32(siempre)
 	for j := len(t.ops) - 1; j >= 0; j-- {
 		o := t.ops[j]
 		cod := uint8(o.cod)
+		if muertas>>claseDe[cod]&1 != 0 && j > 0 {
+			continue
+		}
 		nx, nn := uint8(o.cod>>8), int(o.cod>>16)
 		// entero: solo números, y los que necesita (con otra cosa puede no hacer nada).
 		entero := nx == 0 && nn >= int(numsDe[cod]) && nn <= 32
@@ -189,6 +196,34 @@ func (t *fichas) buscarVivas() {
 		// El primero se ejecuta siempre: puede llevar operandos del trozo anterior.
 		if vivo || j == 0 {
 			t.vivas = append(t.vivas, int32(j))
+		}
+		muertas = siempre
+		if punto == 0 {
+			muertas |= 1 << clTraza
+			if acabado {
+				muertas |= 1 << clAcaba
+			}
+		}
+		if relleno {
+			muertas |= 1<<clRelleno | 1<<clEspRell | 1<<clCompRell
+		}
+		if trazo {
+			muertas |= 1<<clTrazo | 1<<clEspTrazo | 1<<clCompTrazo
+		}
+		if ancho {
+			muertas |= 1 << clAncho
+		}
+		if fuente {
+			muertas |= 1 << clTf
+		}
+		if bt {
+			muertas |= 1<<clBT | 1<<clET
+		}
+		if tm {
+			muertas |= 1 << clMuestra
+			if tlm {
+				muertas |= 1<<clTm | 1<<clTd | 1<<clTsalto | 1<<clComilla
+			}
 		}
 	}
 	for a, z := 0, len(t.vivas)-1; a < z; a, z = a+1, z-1 {

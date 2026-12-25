@@ -535,6 +535,13 @@ func puntoDeTrazo(q []float64, x, y, hw, rd float64, remate int) []float64 {
 
 func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino bool, esc float64) {
 	pts := p.P
+	if fino && len(pts) == 4 && !p.Cerrada && e.Cap == 0 && l.directa != nil {
+		// Lo más corriente en un dibujo: un segmento suelto. Sin copiar nada.
+		dx, dy := pts[2]-pts[0], pts[3]-pts[1]
+		if ln := math.Hypot(dx, dy); ln > 0 && l.directa.segmento(m, pts[0], pts[1], pts[2], pts[3], -dy/ln*hw, dx/ln*hw, 2*hw*esc) {
+			return
+		}
+	}
 	// Quita puntos repetidos (en memoria de l, que se reutiliza: solo se usa aquí).
 	limpio := l.limpio[:0]
 	for i := 0; i+1 < len(pts); i += 2 {

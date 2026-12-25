@@ -18,9 +18,12 @@ import (
 const letrasMapa = 4096 // octetos por mapa
 
 type mapaSep struct {
-	base int // octeto del primer bit; el mapa vale para [base, base+letrasMapa)
 	m    [letrasMapa / 64]uint64
+	base int // octeto del primer bit; el mapa vale para [base, base+letrasMapa). Detrás de m: ver leerMapaRapido
 }
+
+// sinMapaNEON: leer siempre con leerMapa (para comparar).
+var sinMapaNEON = false
 
 // marcarResto es marcarSeparadores octeto a octeto. Lo que falta para completar el último grupo son separadores.
 func marcarResto(b []byte, out []uint64) {
@@ -89,8 +92,14 @@ func (s *mapaSep) leerSeguidas(b []byte, i, para int, t *fichas, finN, finX int)
 		// Sitio para todas las fichas que caben en un mapa: el bucle no llama a nada.
 		t.nums = slices.Grow(t.nums, letrasMapa/2+1)
 		t.ops = slices.Grow(t.ops, letrasMapa/2+1)
-		var sigue bool
-		if i, finN, finX, sigue = s.leerMapa(b, i, para, t, finN, finX); !sigue {
+		var sigue, hecho bool
+		if !sinMapaNEON {
+			i, finN, finX, sigue, hecho = s.leerMapaRapido(b, i, para, t, finN, finX)
+		}
+		if !hecho {
+			i, finN, finX, sigue = s.leerMapa(b, i, para, t, finN, finX)
+		}
+		if !sigue {
 			break
 		}
 	}

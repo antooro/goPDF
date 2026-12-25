@@ -257,6 +257,11 @@ func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
 	}()
 	if ejecutarProtegido(h, tb) {
 		grab.sellar()
+		if q := grab.q; q != nil {
+			// sellar se ha llevado una copia (ver compacta) o no había nada: el búfer, para el trozo siguiente.
+			grab.q = nil
+			devolverCola(q)
+		}
 		tb.grab = grab.grab
 		tb.suelta() // el ensamblador ya no necesita las fichas
 	} else {

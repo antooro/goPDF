@@ -30,8 +30,9 @@ type Recorte struct {
 	ops   []opRecorte
 	nPtos int
 	mu    sync.Mutex
-	muCov sync.Mutex                // para calcular Cov una sola vez
-	lista atomic.Pointer[Cobertura] // Cov, ya calculada
+	muCov sync.Mutex                  // para calcular Cov una sola vez
+	lista atomic.Pointer[Cobertura]   // Cov, ya calculada
+	filas atomic.Pointer[filasLlenas] // ver lleno
 	// Un rectángulo con bordes a mitad de píxel: marco son sus intervalos, dentro los píxeles que cubre del
 	// todo y copia el mismo recorte con tr (ver marco.go).
 	marco  *tramos
@@ -133,6 +134,7 @@ type Interprete struct {
 	// formaPunto: la del último trazo de longitud cero (ver trazoPunto).
 	formaPunto *formaPunto
 	numsColor  [32]float64 // componentes de sc, scn... (ver operadorColor)
+	polMin     [64]float64 // memoria de trabajo de rellenoMinimo
 	numsOp     [6]float64  // operandos numéricos del operador en curso (ver operador)
 	// Último espacio de color con nombre (cs/CS) y última fuente (Tf): en el contenido se repiten
 	// seguidos y así no se buscan otra vez en los recursos ni en las cachés compartidas.
@@ -890,6 +892,9 @@ func (it *Interprete) rellenar(parImpar bool) {
 			return
 		}
 		it.pintarFondo()
+	}
+	if !parImpar && it.hueco == nil && it.rellenoMinimo() {
+		return
 	}
 	if it.hueco == nil && it.rellenoAplazable() {
 		it.aplazarRelleno()

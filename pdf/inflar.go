@@ -1553,8 +1553,9 @@ func InflarRapido(datos []byte) ([]byte, error) {
 	return o.post, nil
 }
 
-// tamTrozoInflar: bytes comprimidos por trozo en InflarParalelo.
-var tamTrozoInflar = 4 << 20
+// tamTrozoInflar: bytes comprimidos por trozo en InflarParalelo. Con más, los búferes (que se estrenan enteros) son mayores
+// y no se va más deprisa; con menos, pesa buscar los comienzos.
+var tamTrozoInflar = 1 << 20
 
 // umbralParalelo: tamaño comprimido a partir del cual compensa descomprimir en paralelo.
 var umbralParalelo = 2 << 20

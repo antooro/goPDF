@@ -29,8 +29,17 @@ func (rc *Recorte) lleno(r IRect) bool {
 	if r.X0 < c.R.X0 || r.Y0 < c.R.Y0 || r.X1 > c.R.X1 || r.Y1 > c.R.Y1 {
 		return false
 	}
+	f := rc.filas.Load()
+	if f == nil || f.cov != c {
+		f = nuevasFilasLlenas(c)
+		rc.filas.Store(f)
+	}
 	w := c.R.W()
+	x0, x1 := int32(r.X0-c.R.X0), int32(r.X1-c.R.X0)
 	for y := r.Y0; y < r.Y1; y++ {
+		if q := f.x[y-c.R.Y0]; q[0] <= x0 && x1 <= q[1] {
+			continue
+		}
 		for _, v := range c.A[(y-c.R.Y0)*w+r.X0-c.R.X0:][:r.W()] {
 			if v < 1 {
 				return false
@@ -38,6 +47,32 @@ func (rc *Recorte) lleno(r IRect) bool {
 		}
 	}
 	return true
+}
+
+// filasLlenas guarda, por cada fila de cov, un tramo [x0, x1) cubierto entero: el más largo. Los recortes se preguntan
+// millones de veces por figuras de pocos píxeles, y casi todas caen en él.
+type filasLlenas struct {
+	cov *Cobertura
+	x   [][2]int32
+}
+
+func nuevasFilasLlenas(c *Cobertura) *filasLlenas {
+	w := c.R.W()
+	f := &filasLlenas{cov: c, x: make([][2]int32, c.R.H())}
+	for y := range f.x {
+		ini := 0
+		a := c.A[y*w:][:w]
+		for x := 0; x <= w; x++ {
+			if x < w && a[x] >= 1 {
+				continue
+			}
+			if int32(x-ini) > f.x[y][1]-f.x[y][0] {
+				f.x[y] = [2]int32{int32(ini), int32(x)}
+			}
+			ini = x + 1
+		}
+	}
+	return f
 }
 
 // recortarMarco recorta con el trazado actual si es un rectángulo paralelo a los ejes y el recorte de ahora

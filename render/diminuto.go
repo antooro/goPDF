@@ -33,6 +33,54 @@ func (it *Interprete) rellenoDiminuto() bool {
 	return it.pintarDiminuto(p, &gs.Relleno, gs.AlfaR)
 }
 
+// rellenoMinimo es rellenoDiminuto para lo más corriente (un solo subtrazado corto), en una sola pasada por los puntos:
+// los transforma, saca su caja y los aplana a la vez. Falso si no lo es, y no ha hecho nada.
+func (it *Interprete) rellenoMinimo() bool {
+	gs, tr := &it.gs, &it.tr
+	if len(tr.Ops) < 2 || len(tr.Ops) > 18 || tr.Ops[0] != opMover || !it.diminutoPintable(&gs.Relleno) {
+		return false
+	}
+	// Con un recorte tan pequeño como la figura, puede taparlo entero y entonces se aplaza (ver rellenoAplazable).
+	if rc := gs.Rec; rc != nil && min(rc.R.W(), rc.R.H()) <= ladoDiminuto+1 {
+		return false
+	}
+	m, P := gs.CTM, tr.P
+	lx, ly := m.Aplicar(P[0], P[1])
+	p := append(it.polMin[:0], lx, ly)
+	x0, y0, x1, y1 := lx, ly, lx, ly
+	i := 2
+	for k, op := range tr.Ops[1:] {
+		switch op {
+		case opLinea:
+			lx, ly = m.Aplicar(P[i], P[i+1])
+			i += 2
+			p = append(p, lx, ly)
+			x0, x1, y0, y1 = min(x0, lx), max(x1, lx), min(y0, ly), max(y1, ly)
+		case opCurva:
+			ax, ay := m.Aplicar(P[i], P[i+1])
+			bx, by := m.Aplicar(P[i+2], P[i+3])
+			cx, cy := m.Aplicar(P[i+4], P[i+5])
+			i += 6
+			x0, x1 = min(x0, ax, bx, cx), max(x1, ax, bx, cx)
+			y0, y1 = min(y0, ay, by, cy), max(y1, ay, by, cy)
+			if !(x1-x0 <= ladoDiminuto && y1-y0 <= ladoDiminuto) {
+				return false
+			}
+			p = aplanarCubica(p, lx, ly, ax, ay, bx, by, cx, cy, tolAplanado)
+			lx, ly = cx, cy
+		default: // otro subtrazado, o algo detrás del cierre: por el camino de siempre
+			if op != opCerrar || k+2 != len(tr.Ops) {
+				return false
+			}
+		}
+	}
+	if !(x1-x0 <= ladoDiminuto && y1-y0 <= ladoDiminuto) {
+		return false
+	}
+	it.vaciarPend()
+	return len(p) < 6 || it.pintarDiminuto(p, &gs.Relleno, gs.AlfaR)
+}
+
 // diminutoPintable: el estado permite pintar directamente con el color col (liso, sin fusión, sin
 // máscara).
 func (it *Interprete) diminutoPintable(col *Color) bool {
@@ -191,28 +239,42 @@ func areaEnCelda(p []float64, r IRect, cx, cy int, a, b []float64) (float32, boo
 }
 
 // areasEnCeldas deja en cel la cobertura del polígono p en cada píxel de r, que lo contiene y mide como mucho 2 x 2.
-// Recorta una vez por cada lado que parte a p y saca lo demás restando: el área con signo de las partes suma la del
-// entero.
-func areasEnCeldas(p []float64, r IRect, cel *[4]float32, a, b []float64) {
+//
+// Sin recortar el polígono: por el teorema de Green, el área de lo que queda a la izquierda de x = 0 es la integral de
+// min(x, 0) dy por el contorno, y se suma lado a lado; igual con lo de arriba y con el cuarto de arriba a la izquierda.
+// Lo demás sale restando. Las áreas van dobles y con signo.
+func areasEnCeldas(p []float64, r IRect, cel *[4]float32) {
 	w, h := r.W(), r.H()
-	total := areaDoble(p)
-	// Filas de arriba: su parte del total (arr) y la de su columna izquierda (arrI); izq, la columna izquierda entera.
-	arr, izq := total, total
-	pi := p
-	if w == 2 {
-		n := max(recortarPlano(p, a, 0, float64(r.X0+1), false), 0)
-		pi = a[:2*n]
-		izq = areaDoble(pi)
-	}
-	arrI := izq
-	if h == 2 {
-		n := max(recortarPlano(pi, b, 1, float64(r.Y0+1), false), 0)
-		arrI = areaDoble(b[:2*n])
-		arr = arrI
+	ox, oy := float64(r.X0+1), float64(r.Y0+1)
+	var total, izq, arr, arrI float64
+	n := len(p)
+	x0, y0 := p[n-2]-ox, p[n-1]-oy
+	for k := 0; k+1 < n; k += 2 {
+		x1, y1 := p[k]-ox, p[k+1]-oy
+		total += x0*y1 - x1*y0
 		if w == 2 {
-			n = max(recortarPlano(p, b, 1, float64(r.Y0+1), false), 0)
-			arr = areaDoble(b[:2*n])
+			izq += ladoBajoCero(x0, x1) * (y1 - y0)
 		}
+		if h == 2 {
+			arr -= ladoBajoCero(y0, y1) * (x1 - x0)
+			if w == 2 && (y0 < 0 || y1 < 0) {
+				// La parte del lado con y < 0.
+				ax, ay, bx, by := x0, y0, x1, y1
+				if ay > 0 {
+					ax, ay = ax+(bx-ax)*ay/(ay-by), 0
+				} else if by > 0 {
+					bx, by = ax+(bx-ax)*ay/(ay-by), 0
+				}
+				arrI += ladoBajoCero(ax, bx) * (by - ay)
+			}
+		}
+		x0, y0 = x1, y1
+	}
+	if w < 2 {
+		izq, arrI = total, arr
+	}
+	if h < 2 {
+		arr, arrI = total, izq
 	}
 	medio := func(v float64) float32 { return min(float32(math.Abs(v)/2), 1) }
 	cel[0] = medio(arrI)
@@ -225,6 +287,20 @@ func areasEnCeldas(p []float64, r IRect, cel *[4]float32, a, b []float64) {
 			cel[3] = medio(total - izq - arr + arrI)
 		}
 	}
+}
+
+// ladoBajoCero: el doble de la integral de min(v, 0) cuando v va de a a b en una longitud 1.
+func ladoBajoCero(a, b float64) float64 {
+	if a <= 0 && b <= 0 {
+		return a + b
+	}
+	if a >= 0 && b >= 0 {
+		return 0
+	}
+	if a < 0 {
+		return a * a / (a - b)
+	}
+	return b * b / (b - a)
 }
 
 // areaDoble: el doble del área con signo del polígono cerrado a.

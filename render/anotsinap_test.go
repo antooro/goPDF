@@ -51,6 +51,7 @@ func TestFusionDeAnotacion(t *testing.T) {
 	for _, aislada := range []bool{false, true} {
 		if aislada {
 			p.Recursos = pdf.Dict{"ExtGState": pdf.Dict{"X": pdf.Dict{"BM": pdf.Name("Screen")}}}
+			p.Dict["Group"] = pdf.Dict{"S": pdf.Name("Transparency")}
 		}
 		b := DibujarPagina(d, p, 100, 100, NuevasCaches())
 		if q := [3]byte(b[3*5050 : 3*5050+3]); q != [3]byte{0, 0, 255} {
@@ -59,19 +60,27 @@ func TestFusionDeAnotacion(t *testing.T) {
 	}
 }
 
-// La página es un grupo aislado: donde aún no hay nada, el color sale tal cual con cualquier modo de fusión.
+// Una página que dice ser un grupo (/Group) es uno aislado: donde aún no hay nada, el color sale tal cual con cualquier
+// modo de fusión. Si no lo dice, se funde con el blanco del papel.
 func TestFusionSobreNada(t *testing.T) {
-	d := pdfAnotaciones(t, "")
-	p, err := d.Pagina(1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.Recursos = pdf.Dict{"ExtGState": pdf.Dict{"D": pdf.Dict{"BM": pdf.Name("Difference")}}}
-	p.Dict["Contents"] = &pdf.Stream{Dict: pdf.Dict{}, Raw: []byte("/D gs 1 0 0 rg 0 0 50 100 re f 0 0 25 100 re f")}
-	b := DibujarPagina(d, p, 100, 100, NuevasCaches())
-	for x, q := range map[int][3]byte{12: {0, 0, 0}, 40: {255, 0, 0}, 75: {255, 255, 255}} {
-		if v := [3]byte(b[3*(5000+x) : 3*(5000+x)+3]); v != q {
-			t.Errorf("en x=%d sale %v y debe ser %v", x, v, q)
+	for _, grupo := range []bool{false, true} {
+		d := pdfAnotaciones(t, "")
+		p, err := d.Pagina(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Recursos = pdf.Dict{"ExtGState": pdf.Dict{"D": pdf.Dict{"BM": pdf.Name("Difference")}}}
+		p.Dict["Contents"] = &pdf.Stream{Dict: pdf.Dict{}, Raw: []byte("/D gs 1 0 0 rg 0 0 50 100 re f 0 0 25 100 re f")}
+		quiero := map[int][3]byte{12: {255, 255, 255}, 40: {0, 255, 255}, 75: {255, 255, 255}}
+		if grupo {
+			p.Dict["Group"] = pdf.Dict{"S": pdf.Name("Transparency")}
+			quiero = map[int][3]byte{12: {0, 0, 0}, 40: {255, 0, 0}, 75: {255, 255, 255}}
+		}
+		b := DibujarPagina(d, p, 100, 100, NuevasCaches())
+		for x, q := range quiero {
+			if v := [3]byte(b[3*(5000+x) : 3*(5000+x)+3]); v != q {
+				t.Errorf("grupo %v, en x=%d sale %v y debe ser %v", grupo, x, v, q)
+			}
 		}
 	}
 }
