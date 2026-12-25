@@ -556,13 +556,18 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 		cuentaLienzo.Add(1)
 		pixLienzo.Add(int64(r.W() * r.H()))
 	}
+	conBordes := c.bordes && !c.ko && mascara != nil && mascara.rec != nil && mascara.rec.fb != nil && modo == FNormal
 	paralelo(r.Y0, r.Y1, r.W()*r.H(), func(ya, yb int) {
+		var arreglos []arregloBorde
 		for y := ya; y < yb; y++ {
 			dst := c.P[4*((y-c.R.Y0)*c.R.W()+(r.X0-c.R.X0)):]
 			src := g.P[4*((y-g.R.Y0)*g.R.W()+(r.X0-g.R.X0)):]
 			var mk []float32
 			if mascara != nil {
 				mk = mascara.A[(y-mascara.R.Y0)*mascara.R.W()+(r.X0-mascara.R.X0):]
+			}
+			if conBordes {
+				arreglos = c.antesDeBorde(mascara.rec, y, r.X0, mk[:r.W()], alfa, src, nil, arreglos[:0])
 			}
 			for x := 0; x < r.W(); x++ {
 				s := src[4*x : 4*x+4 : 4*x+4]
@@ -596,6 +601,7 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 				inv := 1 / ag
 				mezclar(d, [3]float32{s[0] * inv, s[1] * inv, s[2] * inv}, a, modo)
 			}
+			sumarArreglos(arreglos)
 		}
 	})
 }

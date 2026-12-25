@@ -620,6 +620,7 @@ func (it *Interprete) mascaraConRecorte() *Cobertura {
 	}
 	cov := rc.cobertura()
 	res := &Cobertura{R: cov.R, A: append([]float32(nil), cov.A...)}
+	defer func() { res.rec = cov }()
 	if it.gs.Mascara != nil {
 		res = multiplicar(res, it.gs.Mascara)
 		if res == nil {

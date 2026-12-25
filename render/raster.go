@@ -24,6 +24,7 @@ type Cobertura struct {
 func (c *Cobertura) retener() {
 	if c != nil {
 		c.retenida = true
+		c.rec.retener()
 	}
 }
 

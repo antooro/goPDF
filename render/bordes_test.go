@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"math"
 	"testing"
 
@@ -37,6 +38,38 @@ func TestCapasEnBordeDeRecorte(t *testing.T) {
 	}
 	if partes < 20 {
 		t.Fatalf("el recorte solo tiene %d píxeles a medias", partes)
+	}
+}
+
+// Muchas tiras, cada una menor que un píxel, sobre un fondo opaco con el mismo recorte: el borde es la mezcla de lo que
+// sale sin recorte y lo que había. También con sh, que pinta con la cobertura del recorte tal cual.
+func TestTirasEnBordeDeRecorte(t *testing.T) {
+	const rec = "3.3 2.2 m 17.1 4.6 l 12.7 18.4 l h W n "
+	sh := pdf.Dict{"Shading": pdf.Dict{"S": pdf.Dict{"ShadingType": 2, "ColorSpace": pdf.Name("DeviceRGB"),
+		"Coords": pdf.Array{0, 0, 20, 0}, "Extend": pdf.Array{true, true},
+		"Function": pdf.Dict{"FunctionType": 2, "Domain": pdf.Array{0, 1}, "C0": pdf.Array{1.0, 0.0, 0.0}, "C1": pdf.Array{0.0, 0.0, 1.0}, "N": 1}}}}
+	tiras := "0 1 0 rg 0 0 20 20 re f 0 0 1 rg "
+	for y := range 20 {
+		tiras += fmt.Sprintf("0 %d.1 20 0.7 re f ", y)
+	}
+	for nombre, dibujo := range map[string]string{"tiras": tiras, "sh": "0 1 0 rg 0 0 20 20 re f /S sh "} {
+		con := lienzoCon(20, 20, "q "+rec+dibujo+"Q", sh)
+		sin := lienzoCon(20, 20, dibujo, sh)
+		k := lienzoCon(20, 20, "q "+rec+"0 g 0 0 20 20 re f Q", nil)
+		suma, n := 0.0, 0
+		for i := 0; i < len(con.P); i += 4 {
+			a := 1 - float64(k.P[i])
+			if a < 0.01 || a > 0.99 {
+				continue
+			}
+			for j := range 3 {
+				suma += math.Abs(float64(con.P[i+j]) - (a*float64(sin.P[i+j]) + 1 - a))
+				n++
+			}
+		}
+		if n < 60 || suma/float64(n) > 4e-3 {
+			t.Errorf("%s: se aparta %.4f de media en %d valores", nombre, suma/float64(n), n)
+		}
 	}
 }
 

@@ -15,12 +15,15 @@ import (
 // hacia k·c + (1-k)·B.
 //
 // Se hace corrigiendo lo que sale de componer como siempre con la cobertura a·k, D + a·k·(c-D): falta a·(1-k)·(B-D), que
-// no depende del color. Así vale para cualquier forma de componer en modo Normal. Lo que solo cubre una parte del píxel
-// se queda como siempre: muchas veces es el mismo borde del recorte (la caja de un campo, su fondo y su marco), y no se
-// sabe qué parte de lo suyo cae dentro.
+// no depende del color. Así vale para cualquier forma de componer en modo Normal, y si lo que se pinta solo cubre u del
+// píxel, a es la opacidad por u. Salvo que su borde sea el mismo del recorte: entonces lo suyo cae todo dentro, y se
+// queda como siempre. En un recorte rectangular casi siempre es eso (la caja de un campo, su fondo y su marco).
 
 // sinBordes: componer los bordes de los recortes como siempre (para comparar).
 var sinBordes = os.Getenv("GOPDF_SINBORDES") != ""
+
+// mismoBorde: lo que pueden diferir dos coberturas parciales para tenerlas por la del mismo borde.
+const mismoBorde = 1.0 / 64
 
 // maxPadres: cuántos recortes de fuera se miran (ver fondoInicial).
 const maxPadres = 8
@@ -33,12 +36,18 @@ type fondoBorde struct {
 	x     []int32 // columnas, relativas a la caja del recorte
 	b     [][4]float32
 	visto []bool
+	recto bool // un rectángulo derecho
 }
 
 // arregloBorde: lo que hay que sumar a un píxel tras componer.
 type arregloBorde struct {
 	p *[4]float32
 	v [4]float32
+}
+
+// comoMascara da la cobertura de un recorte para pintar con ella tal cual.
+func (rec *Cobertura) comoMascara() *Cobertura {
+	return &Cobertura{R: rec.R, A: rec.A, Fil: rec.Fil, retenida: rec.retenida, rec: rec}
 }
 
 func (rec *Cobertura) bordes() *fondoBorde {
@@ -54,10 +63,32 @@ func (rec *Cobertura) bordes() *fondoBorde {
 			}
 			f.ini[y+1] = int32(len(f.x))
 		}
+		f.recto = esRectangulo(rec, f)
 		f.b = make([][4]float32, len(f.x))
 		f.visto = make([]bool, len(f.x))
 	})
 	return f
+}
+
+// esRectangulo dice si rec, con los píxeles de borde f, es un rectángulo derecho: todos están en su contorno.
+func esRectangulo(rec *Cobertura, f *fondoBorde) bool {
+	w, h := rec.R.W(), rec.R.H()
+	x0, x1, y0, y1 := w, -1, h, -1
+	for y := range h {
+		for x, k := range rec.A[y*w:][:w] {
+			if k > 0 {
+				x0, x1, y0, y1 = min(x0, x), max(x1, x), min(y0, y), y
+			}
+		}
+	}
+	for y := range h {
+		for _, x := range f.x[f.ini[y]:f.ini[y+1]] {
+			if y != y0 && y != y1 && int(x) != x0 && int(x) != x1 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // antesDeBorde apunta en l los arreglos de la fila y desde la columna x0, que se va a componer en modo Normal con la
@@ -82,11 +113,15 @@ func (c *Lienzo) antesDeBorde(rec *Cobertura, y, x0 int, cv []float32, alfa floa
 			continue
 		}
 		k := ks[f.x[i]]
-		entero := cv[x] >= k*(1-1e-3)
+		// u: lo que cubre lo que se pinta, sin el recorte.
+		u := min(cv[x]/k, 1)
 		a := alfa
+		v := u // y lo mismo contando la opacidad de la fuente, que puede ser un grupo ya suavizado
 		if src != nil {
 			a *= src[4*x+3]
+			v *= src[4*x+3]
 		}
+		mismo := u < 1-1e-3 && f.recto || v < 1-1e-3 && v-k < mismoBorde && k-v < mismoBorde
 		if mk != nil {
 			a *= mk[x]
 		}
@@ -99,10 +134,10 @@ func (c *Lienzo) antesDeBorde(rec *Cobertura, y, x0 int, cv []float32, alfa floa
 			f.b[i] = f.fondoInicial(*p, k, int(f.x[i])+rec.R.X0, y)
 		}
 		b := &f.b[i]
-		if !entero || *b == *p {
+		if mismo || *b == *p {
 			continue
 		}
-		q := min(a, 1) * (1 - k)
+		q := min(a, 1) * u * (1 - k)
 		l = append(l, arregloBorde{p, [4]float32{q * (b[0] - p[0]), q * (b[1] - p[1]), q * (b[2] - p[2]), q * (b[3] - p[3])}})
 	}
 	return l

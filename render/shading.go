@@ -76,7 +76,7 @@ func (it *Interprete) sombreado(nombre pdf.Name) {
 	}
 	var cov *Cobertura
 	if !it.gs.Rec.esRect() {
-		cov = it.gs.Rec.cobertura()
+		cov = it.gs.Rec.cobertura().comoMascara()
 	}
 	it.pintarSombreado(sh, it.gs.CTM, lim, cov, it.gs.AlfaR, false)
 }
@@ -101,6 +101,10 @@ func (it *Interprete) pintarSombreado(sh *Sombreado, ctm Matriz, lim IRect, cov 
 	case 4, 5, 6, 7:
 		l := it.mallaEnLienzo(sh, ctm, lim)
 		if l == nil {
+			return
+		}
+		if cov != nil && it.gs.Mascara == nil {
+			it.dest.ComponerLienzo(l, alfa, it.gs.Modo, cov, lim)
 			return
 		}
 		if cov != nil {

@@ -453,7 +453,12 @@ func (t *trabajoFranja) componerGrupo(c *Lienzo, ya int, col Solida, q *colaFran
 		y := ya + k
 		dst := c.P[4*((y-c.R.Y0)*W+x0):]
 		q.recortar(e, u, c.R.X0+x0, y)
+		t.arreglos = t.arreglos[:0]
+		if e.rec != 0 && c.bordes {
+			t.arreglos = c.antesDeBorde(q.recs[e.rec-1], y, c.R.X0+x0, u, 1, nil, nil, t.arreglos)
+		}
 		componerSolidaCob(dst[:4*(x1-x0)], u, col, 1)
+		sumarArreglos(t.arreglos)
 		clear(s)
 		clear(cc)
 		clear(u)

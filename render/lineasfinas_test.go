@@ -42,7 +42,9 @@ func TestFinoEnvolvente(t *testing.T) {
 	}
 	antes := error()
 	corregirSolapes(ps, cov)
-	if e := error(); e > 0.01 || e > antes/2 {
+	e := error()
+	t.Logf("error medio %.4f; con la densidad sola, %.4f", e, antes)
+	if e > 0.01 || e > antes/2 {
 		t.Errorf("error medio %.4f (con la densidad sola, %.4f)", e, antes)
 	}
 }

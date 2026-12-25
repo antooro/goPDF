@@ -18,9 +18,12 @@ const (
 	// maxSinSolape: parte cubierta entre suma de lo que cubre cada pieza a partir de la que no hay solape.
 	maxSinSolape = 0.97
 
-	lineasPixel = 2
-	bandaLineas = 16   // filas de píxeles que hace cada hilo de una vez
-	parecido    = 0.05 // desviación típica, relativa, de lo que se tiene por densidad parecida
+	lineasPixel  = 2
+	bandaLineas  = 16    // filas de píxeles que hace cada hilo de una vez
+	lineasAfinar = 8     // por píxel, donde la media de los vecinos no vale (ver afinarPixeles)
+	minParecidos = 2.5   // vecinos de densidad parecida, contando el propio píxel, para fiarse de su media
+	maxError     = 0.015 // y error típico de esa media
+	parecido     = 0.05  // desviación típica, relativa, de lo que se tiene por densidad parecida
 )
 
 // corteLinea es un corte de una línea con un borde: su x en coma fija y, en el bit bajo, si el borde suma una vuelta.
@@ -86,6 +89,7 @@ func corregirSolapes(ps []Polilinea, dens *Cobertura) {
 			}
 		}
 	})
+	afinar := make([]bool, w*h)
 	paralelo(0, h, 9*w*h, func(ya, yb int) {
 		for y := ya; y < yb; y++ {
 			for x := range w {
@@ -95,7 +99,7 @@ func corregirSolapes(ps []Polilinea, dens *Cobertura) {
 					continue
 				}
 				k := 1 / (parecido * (a + 0.1))
-				num, den := float32(0), float32(0)
+				num, den, cuad := float32(0), float32(0), float32(0)
 				for yy := max(y-1, 0); yy <= min(y+1, h-1); yy++ {
 					for j := yy*w + max(x-1, 0); j <= yy*w+min(x+1, w-1); j++ {
 						if d := (area[j] - a) * k; d < 4 && d > -4 {
@@ -104,14 +108,220 @@ func corregirSolapes(ps []Polilinea, dens *Cobertura) {
 								p = float32(math.Exp(-float64(d*d) / 2))
 							}
 							num += p * desvio[j]
+							cuad += p * desvio[j] * desvio[j]
 							den += p
 						}
 					}
 				}
-				dens.A[i] = max(0, min(dens.A[i]+num/den, 1))
+				m := num / den
+				// Pocos vecinos parecidos, o que no dicen lo mismo: ahí la media no vale.
+				if den < minParecidos || cuad/den-m*m > maxError*maxError*den {
+					afinar[i] = true
+					continue
+				}
+				dens.A[i] = max(0, min(dens.A[i]+m, 1))
 			}
 		}
 	})
+	afinarPixeles(ps, dens, afinar)
+}
+
+// tramosFila son los tramos de píxeles marcados de una fila. sig dice, para cada píxel, el tramo que lo contiene o, si no
+// está marcado, el siguiente (el número de tramos si no queda ninguno).
+type tramosFila struct {
+	ini []int32
+	sig []int32
+}
+
+// afinarPixeles corrige los píxeles marcados, cada uno por su cuenta, con lineasAfinar líneas. De los demás solo hace falta
+// saber cuántas vueltas dan los bordes que quedan a la izquierda, y casi todos cruzan la fila entera: se cuentan una vez.
+func afinarPixeles(ps []Polilinea, dens *Cobertura, marcado []bool) {
+	const L = lineasAfinar
+	r := dens.R
+	w, h := r.W(), r.H()
+	// Coma fija, como en corregirSolapes.
+	escala := 1.0
+	for float64(w+1)*escala*2 < 1<<31 {
+		escala *= 2
+	}
+	inv := float32(1 / escala)
+	var sig atomic.Int64
+	var wg sync.WaitGroup
+	nb := (h + bandaLineas - 1) / bandaLineas
+	for range min(runtime.NumCPU(), nb) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var filas [bandaLineas]tramosFila
+			var cortes [bandaLineas * L][][]corteLinea // por línea y tramo
+			var base [bandaLineas * L][]int32          // vueltas que se suman al entrar en cada tramo, por línea
+			var aux []corteLinea
+			var baseFila [bandaLineas][]int32 // y las de toda la fila
+			for {
+				b := int(sig.Add(1)) - 1
+				if b >= nb {
+					return
+				}
+				ya, yb := b*bandaLineas, min((b+1)*bandaLineas, h)
+				hay := false
+				for y := ya; y < yb; y++ {
+					f := &filas[y-ya]
+					f.ini = f.ini[:0]
+					if f.sig == nil {
+						f.sig = make([]int32, w+1)
+					}
+					m := marcado[y*w:][:w]
+					for x := range m {
+						if m[x] && (x == 0 || !m[x-1]) {
+							f.ini = append(f.ini, int32(x))
+						}
+					}
+					n := int32(len(f.ini))
+					f.sig[w] = n
+					for x := w - 1; x >= 0; x-- {
+						f.sig[x] = n
+						if m[x] {
+							f.sig[x] = n - 1
+							if x == 0 || !m[x-1] {
+								n--
+							}
+						}
+					}
+					hay = hay || len(f.ini) > 0
+					baseFila[y-ya] = aCero(baseFila[y-ya], len(f.ini)+1)
+					for k := (y - ya) * L; k < (y-ya+1)*L; k++ {
+						base[k] = aCero(base[k], len(f.ini)+1)
+						for len(cortes[k]) < len(f.ini) {
+							cortes[k] = append(cortes[k], nil)
+						}
+						for t := range cortes[k] {
+							cortes[k][t] = cortes[k][t][:0]
+						}
+					}
+				}
+				if !hay {
+					continue
+				}
+				ox, oy, xmax := float64(r.X0), float64(r.Y0+ya), float64(w)
+				alto := float64(yb - ya)
+				for _, p := range ps {
+					n := len(p.P) / 2
+					if n < 2 {
+						continue
+					}
+					ax, ay := p.P[2*n-2]-ox, p.P[2*n-1]-oy
+					for i := range n {
+						bx, by := p.P[2*i]-ox, p.P[2*i+1]-oy
+						x0, y0, x1, y1, d := ax, ay, bx, by, int32(1)
+						ax, ay = bx, by
+						if p.Sueltas && i&1 == 0 {
+							continue
+						}
+						if y1 < y0 {
+							x0, y0, x1, y1, d = x1, y1, x0, y0, -1
+						}
+						if y1 <= 0 || y0 >= alto || y0 == y1 {
+							continue
+						}
+						m := (x1 - x0) / (y1 - y0)
+						for y := max(0, int(y0)); y < yb-ya && float64(y) < y1; y++ {
+							f := &filas[y]
+							if len(f.ini) == 0 {
+								continue
+							}
+							xa := max(0, min(x0+m*(float64(y)-y0), xmax))
+							xb := max(0, min(x0+m*(float64(y+1)-y0), xmax))
+							entera := y0 <= float64(y) && y1 >= float64(y+1)
+							if entera {
+								ia, ib := int(min(xa, xb)), int(max(xa, xb))
+								t := f.sig[ia]
+								if t == f.sig[ib] && (int(t) == len(f.ini) || ib < int(f.ini[t])) {
+									baseFila[y][t] += d
+									continue
+								}
+							}
+							ka, kb := 0, L
+							if y0 > float64(y) {
+								ka = int(math.Ceil((y0-float64(y))*L - 0.5))
+							}
+							if y1 < float64(y+1) {
+								kb = min(L, int(math.Ceil((y1-float64(y))*L-0.5)))
+							}
+							for k := ka; k < kb; k++ {
+								x := max(0, min(x0+m*(float64(y)+(float64(k)+0.5)/L-y0), xmax))
+								t := f.sig[int(x)]
+								if int(t) == len(f.ini) {
+									continue
+								}
+								if x < float64(f.ini[t]) {
+									base[y*L+k][t] += d
+								} else {
+									cortes[y*L+k][t] = append(cortes[y*L+k][t], corteLinea(x*escala)<<1|corteLinea(d+1)>>1)
+								}
+							}
+						}
+					}
+				}
+				for y := ya; y < yb; y++ {
+					f := &filas[y-ya]
+					if len(f.ini) == 0 {
+						continue
+					}
+					m := marcado[y*w:][:w]
+					fila := dens.A[y*w:][:w]
+					union, suma := make([]float32, w+1), make([]float32, w+1)
+					for k := (y - ya) * L; k < (y-ya+1)*L; k++ {
+						v := int32(0)
+						for t, ini := range f.ini {
+							v += baseFila[y-ya][t] + base[k][t]
+							fin := ini
+							for int(fin) < w && m[fin] {
+								fin++
+							}
+							c := cortes[k][t]
+							if len(aux) < len(c) {
+								aux = make([]corteLinea, 2*len(c))
+							}
+							c = ordenarCortes(c, aux)
+							ant := float32(ini)
+							for i := 0; i <= len(c); i++ {
+								x, d := float32(fin), int32(0)
+								if i < len(c) {
+									x, d = float32(c[i]>>1)*inv, int32(c[i]&1)*2-1
+								}
+								if v != 0 && x > ant {
+									n := float32(max(v, -v))
+									for j := int(ant); ant < x; j++ {
+										q := min(x, float32(j+1))
+										union[j] += q - ant
+										suma[j] += n * (q - ant)
+										ant = q
+									}
+								}
+								ant = x
+								v += d
+							}
+						}
+					}
+					for x := range m {
+						if m[x] {
+							fila[x] = max(0, min(fila[x]+union[x]/L-1+float32(math.Exp(-float64(suma[x])/L)), 1))
+						}
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func aCero(s []int32, n int) []int32 {
+	if cap(s) < n {
+		return make([]int32, n)
+	}
+	s = s[:n]
+	clear(s)
+	return s
 }
 
 // cortarLineas deja en cortes, sin ordenar, dónde cruzan los bordes de ps las líneas de las filas [ya, yb) de r.
