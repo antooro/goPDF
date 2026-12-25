@@ -66,10 +66,13 @@ type tesela struct {
 
 	mu   sync.Mutex
 	alin map[claveAlineada]*teselaAlineada
+
+	unaFina sync.Once
+	fina    *tesela // filtrada (ver filtrar)
 }
 
-// fuentePatron devuelve la fuente de color de un patrón, o nil si hay que dibujarlo directamente.
-func (it *Interprete) fuentePatron(p *Patron, col *Color) Fuente {
+// fuentePatron devuelve la fuente de color de un patrón para pintar dentro de r, o nil si hay que dibujarlo directamente.
+func (it *Interprete) fuentePatron(p *Patron, col *Color, r IRect) Fuente {
 	D := p.M.Mul(p.Base)
 	if !D.Finita() {
 		return nil
@@ -129,6 +132,12 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color) Fuente {
 	}
 	f := &fuenteTesela{t: t, inv: inv, bx0: bx0, by0: by0, xs: xs, ys: ys}
 	f.alinear()
+	if l := math.Sqrt(math.Abs(inv.Det()) / (xs * ys) * float64(t.w) * float64(t.h)); f.al == nil && l > 1.5 {
+		f.n = muestrasTesela(l)
+		if r.W()*r.H() > t.w*t.h/4 {
+			f.filtrada = f.filtrar()
+		}
+	}
 	return f
 }
 
@@ -285,7 +294,7 @@ func (it *Interprete) mejorDirecto(p *Patron, r IRect) bool {
 	xs, _ := it.doc.Num(p.Dict["XStep"])
 	ys, _ := it.doc.Num(p.Dict["YStep"])
 	sx, sy := math.Hypot(D[0], D[1])*math.Abs(xs), math.Hypot(D[2], D[3])*math.Abs(ys)
-	if !(sx*sy > texelesTesela/16) || rejillaEntera(D, sx, sy) {
+	if !(sx*sy > maxEnTesela) || rejillaEntera(D, sx, sy) {
 		return false
 	}
 	// r y el cupo dependen de lo que pinta la página entera, no de una banda.
@@ -303,7 +312,10 @@ func (it *Interprete) mejorDirecto(p *Patron, r IRect) bool {
 const maxDirectas = 24
 
 // texelesTesela: lo que ocupa como mucho una tesela dibujada con más de dos texeles por píxel.
-const texelesTesela = 1 << 19
+const texelesTesela = 1 << 20
+
+// maxEnTesela: píxeles de la celda más grande que cabe en una tesela con mucho detalle.
+const maxEnTesela = 1 << 15
 
 // rejillaEntera: la celda no está girada y mide un número entero de píxeles.
 func rejillaEntera(D Matriz, sx, sy float64) bool {
@@ -336,6 +348,10 @@ type fuenteTesela struct {
 	al       *teselaAlineada
 	ai0, aj0 int // elemento de al del píxel (0, 0)
 	ajPaso   int // +1 o -1: sentido de las filas de al al bajar una fila de píxeles
+
+	// Rejilla sin alinear: muestras por eje de cada píxel, y la tesela ya filtrada con ellas (ver filaFina).
+	n        int
+	filtrada *tesela
 }
 
 // teselaAlineada guarda, para una tesela dibujada a doble resolución, la media de cada bloque de 2x2
@@ -455,6 +471,10 @@ func (f *fuenteTesela) Fila(y, x0, x1 int, out []float32) {
 	// largo de la fila.
 	m := f.inv
 	dfu, dfv := m[0]/f.xs, m[1]/f.ys
+	if f.n > 0 {
+		f.filaFina(y, x0, x1, out)
+		return
+	}
 	// Con más de dos texeles por píxel hacen falta más muestras para promediarlos todos.
 	sub := subMuestras[:]
 	if math.Hypot(m[0]/f.xs*W, m[1]/f.ys*H) > 2.5 || math.Hypot(m[2]/f.xs*W, m[3]/f.ys*H) > 2.5 {
@@ -531,6 +551,130 @@ func (f *fuenteTesela) Fila(y, x0, x1 int, out []float32) {
 		}
 		o[0], o[1], o[2], o[3] = o[0]/o[3], o[1]/o[3], o[2]/o[3], min(a, 1)
 	}
+}
+
+// muestrasTesela: por eje, para los texeles que abarca un píxel. Tienen que ser los mismos: así, si la celda cae justo
+// sobre los píxeles, cada muestra da en el centro de un texel y no se emborrona nada; y si está girada cuentan todos.
+func muestrasTesela(l float64) int { return min(max(int(math.Round(l)), 2), 8) }
+
+// muestraTesela suma en s la media de n x n muestras interpoladas desde (u, v), en texeles, con pasos (du, dv) y (eu, ev).
+func (t *tesela) muestraTesela(u, v, du, dv, eu, ev float64, n int) (s [4]float32) {
+	tw, th, px := t.w, t.h, t.px
+	for j := range n {
+		su, sv := u+float64(j)*eu, v+float64(j)*ev
+		for range n {
+			fu, fv := math.Floor(su), math.Floor(sv)
+			ax, ay := float32(su-fu), float32(sv-fv)
+			a, b := int(fu), int(fv)
+			for a < 0 {
+				a += tw
+			}
+			for a >= tw {
+				a -= tw
+			}
+			for b < 0 {
+				b += th
+			}
+			for b >= th {
+				b -= th
+			}
+			a1, b1 := a+1, b+1
+			if a1 == tw {
+				a1 = 0
+			}
+			if b1 == th {
+				b1 = 0
+			}
+			p, q := px[4*b*tw:][:4*tw], px[4*b1*tw:][:4*tw]
+			p0, p1, q0, q1 := p[4*a:][:4], p[4*a1:][:4], q[4*a:][:4], q[4*a1:][:4]
+			w11 := ax * ay
+			w10, w01 := ax-w11, ay-w11
+			w00 := 1 - ax - w01
+			s[0] += p0[0]*w00 + p1[0]*w10 + q0[0]*w01 + q1[0]*w11
+			s[1] += p0[1]*w00 + p1[1]*w10 + q0[1]*w01 + q1[1]*w11
+			s[2] += p0[2]*w00 + p1[2]*w10 + q0[2]*w01 + q1[2]*w11
+			s[3] += p0[3]*w00 + p1[3]*w10 + q0[3]*w01 + q1[3]*w11
+			su += du
+			sv += dv
+		}
+	}
+	inv := 1 / float32(n*n)
+	for k := range s {
+		s[k] *= inv
+	}
+	return s
+}
+
+// filaFina es Fila para una rejilla que no cae sobre los píxeles. Si f.filtrada, con una sola muestra de la tesela ya
+// filtrada (ver filtrar).
+func (f *fuenteTesela) filaFina(y, x0, x1 int, out []float32) {
+	t, m, n := f.t, f.inv, f.n
+	W, H := float64(t.w), float64(t.h)
+	du, dv := m[0]/f.xs*W/float64(n), m[1]/f.ys*H/float64(n)
+	eu, ev := m[2]/f.xs*W/float64(n), m[3]/f.ys*H/float64(n)
+	c, medio := 0.5/float64(n), 0.5
+	if f.filtrada != nil {
+		if n%2 == 0 {
+			medio = 1
+		}
+		t, n, c = f.filtrada, 1, 0.5
+	}
+	out = out[:4*(x1-x0)]
+	for x := x0; x < x1; x++ {
+		u, v := m.Aplicar(float64(x)+c, float64(y)+c)
+		u, v = (u-f.bx0)/f.xs, (v-f.by0)/f.ys
+		s := t.muestraTesela((u-math.Floor(u))*W-medio, (v-math.Floor(v))*H-medio, du, dv, eu, ev, n)
+		o := out[4*(x-x0):][:4]
+		if a := s[3]; a > 1e-6 {
+			o[0], o[1], o[2], o[3] = s[0]/a, s[1]/a, s[2]/a, min(a, 1)
+		} else {
+			o[3] = 0
+		}
+	}
+}
+
+// filtrar da la tesela con la media de las muestras de un píxel centrado en cada texel o, si n es par, en su esquina: es
+// donde caen los centros de los píxeles cuando la rejilla coincide, y ahí no hay que interpolar. Son las mismas para todos
+// los píxeles, así que sale a cuenta si se van a pintar más píxeles que texeles tiene.
+func (f *fuenteTesela) filtrar() *tesela {
+	t, m, n := f.t, f.inv, f.n
+	t.unaFina.Do(func() {
+		W, H := float64(t.w), float64(t.h)
+		du, dv := m[0]/f.xs*W/float64(n), m[1]/f.ys*H/float64(n)
+		eu, ev := m[2]/f.xs*W/float64(n), m[3]/f.ys*H/float64(n)
+		c := float64(n-1) / 2
+		medio := 0.0
+		if n%2 == 0 {
+			medio = 0.5
+		}
+		// La tesela con un margen que la repite, para no mirar los bordes en cada muestra.
+		mg := int(math.Ceil(c*max(math.Abs(du)+math.Abs(eu), math.Abs(dv)+math.Abs(ev)))) + 2
+		aw, ah := t.w+2*mg, t.h+2*mg
+		amp := tomarPix(4*aw*ah, false)
+		for y := range ah {
+			fila := t.px[4*modEntero(int64(y-mg), t.h)*t.w:][:4*t.w]
+			o := amp[4*y*aw:][:4*aw]
+			for x := modEntero(int64(-mg), t.w); len(o) > 0; x = 0 {
+				o = o[copy(o, fila[4*x:]):]
+			}
+		}
+		r := &tesela{w: t.w, h: t.h, px: make([]float32, len(t.px))}
+		paralelo(0, t.h, t.w*t.h*n*n/4, func(ya, yb int) {
+			for y := ya; y < yb; y++ {
+				fila := r.px[4*y*t.w:][:4*t.w]
+				for k := range n * n {
+					ki, kj := float64(k%n)-c, float64(k/n)-c
+					u, v := float64(mg)+medio+ki*du+kj*eu, float64(y+mg)+medio+ki*dv+kj*ev
+					bilineal(fila, amp, aw, u, v, 1, 0, 0, 1/float32(n*n))
+				}
+			}
+		})
+		(&Lienzo{P: amp}).Liberar()
+		t.mu.Lock()
+		t.fina = r
+		t.mu.Unlock()
+	})
+	return t.fina
 }
 
 var subMuestras = [4][2]float64{{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}}
@@ -777,6 +921,9 @@ func (t *tesela) bytes() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	n := cap(t.px)
+	if t.fina != nil {
+		n += cap(t.fina.px)
+	}
 	for _, a := range t.alin {
 		if a != nil {
 			n += cap(a.px)
