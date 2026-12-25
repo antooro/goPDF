@@ -46,7 +46,9 @@ func TestImagenBits(t *testing.T) {
 		return DibujarPagina(d, p, lado, lado, NuevasCaches())
 	}
 	jb := "/Filter /JBIG2Decode /DecodeParms << /JBIG2Globals 8 0 R >> /BitsPerComponent 1 "
-	for _, cm := range []string{"100 0 0 100 0 0", "93.7 0 0 81.3 2.1 7.9", "-90 0 0 90 95 5", "60 30 -30 60 35 5"} {
+	defer func(n int) { minFilasBits = n }(minFilasBits)
+	minFilasBits = 1 << 30
+	for _, cm := range []string{"100 0 0 100 0 0", "93.7 0 0 81.3 2.1 7.9", "-93.7 0 0 -81.3 97 95", "410 0 0 -390 -120 260", "-90 0 0 90 95 5", "60 30 -30 60 35 5"} {
 		for _, lado := range []int{30, 170, 190, 400} {
 			for _, c := range []struct{ uno, ocho string }{
 				{"/ColorSpace /DeviceGray", "/ColorSpace /DeviceGray"},
@@ -58,6 +60,16 @@ func TestImagenBits(t *testing.T) {
 				{"/ImageMask true /Decode [1 0]", ""},
 			} {
 				a := dibujar("/BitsPerComponent 1 "+c.uno, crudos, lado, cm)
+				minFilasBits = 1
+				if b := dibujar("/BitsPerComponent 1 "+c.uno, crudos, lado, cm); !bytes.Equal(a, b) {
+					t.Errorf("%s a %d, %s: por filas no sale como entera", cm, lado, c.uno)
+				}
+				if a, b := dibujar("/BitsPerComponent 1 "+c.uno, crudos[:paso*h/3], lado, cm), 1<<30; true {
+					minFilasBits = b
+					if b := dibujar("/BitsPerComponent 1 "+c.uno, crudos[:paso*h/3], lado, cm); !bytes.Equal(a, b) {
+						t.Errorf("%s a %d, %s: cortada, por filas no sale como entera", cm, lado, c.uno)
+					}
+				}
 				if b := dibujar(jb+c.uno, pagina, lado, cm); !bytes.Equal(a, b) {
 					t.Errorf("%s a %d, %s: JBIG2 no sale como los bits crudos", cm, lado, c.uno)
 				}

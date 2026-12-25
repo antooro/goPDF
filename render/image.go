@@ -31,6 +31,7 @@ type imagenDec struct {
 	suave      bool // pide /Interpolate
 	opaca      bool // toda: el alfa de cada elemento es 1
 	cx, cy     *cortesEje
+	bits       *filasBits // en vez de px (ver rejilla.porFilas)
 }
 
 // imagen dibuja un Image XObject con la CTM actual.
@@ -75,6 +76,7 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 			g = ge
 		}
 	}
+	g.porFilas = true
 	img := it.decodificarImagen(s, g)
 	if img == nil {
 		return
@@ -256,13 +258,25 @@ func (f *fuenteImagen) filaExacta(y, x0, x1 int, out []float32) {
 	if im.invY {
 		j = im.h - 1 - j
 	}
+	var fila []float32
+	if im.bits != nil {
+		b := im.bits.coger(im)
+		defer im.bits.libres.Put(b)
+		fila = b.fila(im, j)
+	} else {
+		fila = im.px[4*j*im.w : 4*(j+1)*im.w]
+	}
+	if !im.invX && !im.mascara && x0 >= f.x0 && x1 <= f.x0+im.w {
+		copy(out, fila[4*(x0-f.x0):4*(x1-f.x0)])
+		return
+	}
 	for x := x0; x < x1; x++ {
 		i := min(max(x-f.x0, 0), im.w-1)
 		if im.invX {
 			i = im.w - 1 - i
 		}
 		o := out[4*(x-x0) : 4*(x-x0)+4 : 4*(x-x0)+4]
-		copy(o, im.px[4*(j*im.w+i):4*(j*im.w+i)+4])
+		copy(o, fila[4*i:4*i+4])
 		if im.mascara {
 			o[0], o[1], o[2] = f.col[0], f.col[1], f.col[2]
 		}
@@ -278,6 +292,19 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 	py := float64(y) + 0.5
 	W, H := float64(im.w), float64(im.h)
 	recta := f.inv[1] == 0 // toda la fila cae a la misma altura de la imagen
+	// px son las filas de la imagen desde la j0: todas, o las dos que hacen falta.
+	px, j0 := im.px, 0
+	if im.bits != nil {
+		if recta {
+			_, v := f.inv.Aplicar(float64(x0)+0.5, py)
+			j0 = int(min(max(math.Floor((1-v)*H-0.5), 0), H-2))
+			b := im.bits.coger(im)
+			defer im.bits.libres.Put(b)
+			px = b.dos(im, j0)
+		} else {
+			px = im.bits.entera(im)
+		}
+	}
 	var fila0, fila1 []float32
 	var wy0, wy1 float32
 	xa, xb := x1, x1
@@ -290,7 +317,7 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 		if a, b = tramoDentro(v0, dv, 0, H-1, a, b); a < b {
 			o := out[4*a : 4*b]
 			clear(o)
-			bilineal(o, im.px, im.w, u0, v0, du, dv, a, 1)
+			bilineal(o, px, im.w, u0, v0-float64(j0), du, dv, a, 1)
 			for i := 3; i < len(o); i += 4 {
 				o[i] = 1
 			}
@@ -313,7 +340,7 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 			wy1 = float32(nitido(fy-float64(iy), f.ky))
 			wy0 = 1 - wy1
 			y0, y1 := min(max(iy, 0), im.h-1), min(max(iy+1, 0), im.h-1)
-			fila0, fila1 = im.px[4*y0*im.w:4*(y0+1)*im.w], im.px[4*y1*im.w:4*(y1+1)*im.w]
+			fila0, fila1 = px[4*(y0-j0)*im.w:4*(y0-j0+1)*im.w], px[4*(y1-j0)*im.w:4*(y1-j0+1)*im.w]
 		}
 		ix := int(math.Floor(fx))
 		wx1 := float32(nitido(fx-float64(ix), f.kx))
@@ -351,24 +378,13 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 
 // decodificarImagen lee la imagen reduciéndola como dice g.
 func (it *Interprete) decodificarImagen(s *pdf.Stream, g rejilla) *imagenDec {
+	c := it.c
 	k := imgClave{s, g}
-	it.c.mu.Lock()
-	img, ok := it.c.imagenes[k]
-	if ok && img != nil {
-		img.pag = it.c.pag
-	}
-	it.c.mu.Unlock()
-	if ok {
-		return img
-	}
-	img = it.decodificar(s, s.Dict, g, nil)
-	it.c.mu.Lock()
-	if img != nil {
-		img.pag = it.c.pag
-	}
-	it.c.imagenes[k] = img
-	it.c.mu.Unlock()
-	return img
+	return unaVez(c, c.imagenes, k, func() *imagenDec { return it.decodificar(s, s.Dict, g, nil) }, func(img *imagenDec) {
+		if img != nil {
+			img.pag = c.pag
+		}
+	})
 }
 
 func (it *Interprete) entero(dic pdf.Dict, largo, corto pdf.Name) int {
@@ -385,6 +401,8 @@ var minReducirParalelo = 32 << 20
 
 // decodificar lee una imagen (de XObject o en línea). datos, si no es nil, son los bytes en línea.
 func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recursos pdf.Dict) *imagenDec {
+	porFilasBits := g.porFilas
+	g.porFilas = false // las máscaras, no
 	d := it.doc
 	get := func(largo, corto pdf.Name) any {
 		if v, ok := dic[largo]; ok {
@@ -563,8 +581,13 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	cx, cy := img.cx, img.cy
 	ow, oh := cx.n(), cy.n()
-	img.w, img.h, img.px = ow, oh, make([]float32, 4*ow*oh)
 	bytesFila := (w*n*bpc + 7) / 8
+	porFilasBits = porFilasBits && ow*oh >= minFilasBits && oh > 1 && bpc == 1 && n == 1 && jp == nil && s != nil && bytesFila*h <= maxOctetosBits &&
+		d.Str(dic["SMask"]) == nil && d.Str(dic["Mask"]) == nil
+	img.w, img.h = ow, oh
+	if !porFilasBits {
+		img.px = make([]float32, 4*ow*oh)
+	}
 	br := bufio.NewReaderSize(r, 1<<20)
 	fila := make([]byte, bytesFila)
 	// Atajo: 8 bits RGB o gris sin Decode raro y sin reducir de más: se acumulan bytes enteros.
@@ -658,7 +681,11 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			if bitsJB == nil {
 				bitsJB = leerBits(br, bytesFila*h)
 			}
-			reducirBits(img, bitsJB, bytesFila, w, h, val)
+			if porFilasBits {
+				img.bits = &filasBits{datos: bitsJB, paso: bytesFila, w: w, h: min(h, len(bitsJB)/bytesFila), val: val, cortes: nuevosCortesBits(cx)}
+			} else {
+				reducirBits(img, bitsJB, bytesFila, w, h, val)
+			}
 			leidasBits = len(bitsJB) / bytesFila
 		}
 		hecha = true

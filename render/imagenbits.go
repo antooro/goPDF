@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"io"
 	"math/bits"
+	"sync"
 )
 
 // Imágenes de un bit por muestra (escaneos en CCITT o JBIG2, máscaras): cada píxel de salida solo necesita saber
@@ -75,11 +76,16 @@ func (r *reductorBits) sumar(f []byte, p uint64) {
 
 // volcar deja lo sumado en la fila de salida oy y empieza otra.
 func (r *reductorBits) volcar(oy int) {
+	ow := len(r.acc)
+	r.volcarEn(r.img.px[4*oy*ow : 4*(oy+1)*ow])
+}
+
+// volcarEn deja lo sumado en o, que está a cero.
+func (r *reductorBits) volcarEn(o []float32) {
 	if r.filas == 0 {
 		return
 	}
-	cx, val, ow := r.img.cx, &r.val, len(r.acc)
-	o := r.img.px[4*oy*ow : 4*(oy+1)*ow]
+	cx, val := r.img.cx, &r.val
 	for x := range r.acc {
 		t := uint64(cx.peso(x)) * r.filas
 		if t == 0 {
@@ -124,6 +130,96 @@ func reducirBits(img *imagenDec, datos []byte, paso, w, h int, val [2]muestraBit
 			r.volcar(oy)
 		}
 	})
+}
+
+// minFilasBits: las imágenes con menos píxeles se guardan enteras.
+var minFilasBits = 1 << 18
+
+// filasBits saca los píxeles de una imagen de un bit fila a fila, según se piden. En la página de un escaneo ampliada
+// son cientos de MB que solo se leerían una vez.
+type filasBits struct {
+	datos      []byte
+	paso, w, h int // h: las filas que hay
+	val        [2]muestraBit
+	cortes     []corteBit
+	libres     sync.Pool // *filaDeBits
+	una        sync.Once
+	px         []float32 // la imagen entera, si ha hecho falta
+}
+
+// filaDeBits es lo que necesita un hilo para leer filas. Guarda las últimas: al ampliar se piden varias veces seguidas.
+type filaDeBits struct {
+	f  *filasBits
+	r  *reductorBits
+	px []float32 // dos filas seguidas
+	j  [2]int    // cuáles son; -1, ninguna
+}
+
+// coger da un lector, que hay que devolver a libres.
+func (f *filasBits) coger(img *imagenDec) *filaDeBits {
+	if b, _ := f.libres.Get().(*filaDeBits); b != nil {
+		return b
+	}
+	return &filaDeBits{f: f, r: nuevoReductorBits(img, f.w, f.val, f.cortes), px: make([]float32, 8*img.w), j: [2]int{-1, -1}}
+}
+
+// entera da todos los píxeles, para una imagen girada.
+func (f *filasBits) entera(img *imagenDec) []float32 {
+	f.una.Do(func() {
+		t := &imagenDec{w: img.w, h: img.h, cx: img.cx, cy: img.cy, px: make([]float32, 4*img.w*img.h)}
+		reducirBits(t, f.datos, f.paso, f.w, f.h, f.val)
+		f.px = t.px
+	})
+	return f.px
+}
+
+func (b *filaDeBits) fila(img *imagenDec, j int) []float32 {
+	b.leer(img, j, 0)
+	return b.px[:4*img.w]
+}
+
+// dos da las filas j y j+1, seguidas.
+func (b *filaDeBits) dos(img *imagenDec, j int) []float32 {
+	if b.j[1] == j {
+		copy(b.px, b.px[4*img.w:])
+		b.j[0] = j
+	}
+	b.leer(img, j, 0)
+	b.leer(img, j+1, 1)
+	return b.px
+}
+
+// leer deja la fila j en el sitio k.
+func (b *filaDeBits) leer(img *imagenDec, j, k int) {
+	if b.j[k] == j {
+		return
+	}
+	b.j[k] = j
+	f, o := b.f, b.px[4*k*img.w:4*(k+1)*img.w]
+	if img.w == f.w && !img.exacta && img.cy.e[j+1]-img.cy.e[j] == unCorte {
+		// Sin reducir: cada bit es un píxel.
+		if j >= f.h {
+			clear(o)
+			return
+		}
+		var val [2][4]float32
+		for i, m := range f.val {
+			if m.a > 0 {
+				val[i] = [4]float32{float32(m.r), float32(m.g), float32(m.b), float32(m.a)}
+			}
+		}
+		fila := f.datos[j*f.paso:][:f.paso]
+		for x := range f.w {
+			*(*[4]float32)(o[4*x:]) = val[fila[x>>3]>>(7-x&7)&1]
+		}
+		return
+	}
+	clear(o)
+	ini, fin := img.cy.e[j], img.cy.e[j+1]
+	for y := int(ini / unCorte); y < f.h && int64(y)*unCorte < fin; y++ {
+		b.r.sumar(f.datos[y*f.paso:(y+1)*f.paso], uint64(min(int64(y+1)*unCorte, fin)-max(int64(y)*unCorte, ini)))
+	}
+	b.r.volcarEn(o)
 }
 
 // reducirBitsSeguido es reducirBits leyendo las filas de una en una, para las que no caben en memoria. Devuelve

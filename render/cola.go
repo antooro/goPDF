@@ -1023,7 +1023,7 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 		hh := y1 - y0
 		st := w + 2
 		if cap(t.acc) < st*hh {
-			t.acc = make([]float32, st*hh)
+			t.acc = make([]float32, max(st*hh, 2*cap(t.acc)))
 		}
 		acc := t.acc[:st*hh]
 		if cap(t.rng) < 2*hh {
@@ -1034,7 +1034,7 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			rng[2*k], rng[2*k+1] = 1<<30, -1
 		}
 		if cap(t.cov) < w*hh {
-			t.cov = make([]float32, w*hh)
+			t.cov = make([]float32, max(w*hh, 2*cap(t.cov)))
 		}
 		cov := t.cov[:w*hh]
 		acumular(q.segs[e.s0:e.s1], acc, rng, r.X0, y0, w, hh, 0, hh)

@@ -415,7 +415,7 @@ func (t *tramos) cobertura(r IRect) *Cobertura {
 		return nil
 	}
 	w := r.W()
-	cov := &Cobertura{R: r, A: make([]float32, w*r.H()), llenas: make([][2]int32, r.H())}
+	cov := &Cobertura{R: r, A: pedirCov(w * r.H()), llenas: make([][2]int32, r.H())}
 	paralelo(r.Y0, r.Y1, w*r.H(), func(ya, yb int) {
 		for y := ya; y < yb; y++ {
 			fila := cov.A[(y-r.Y0)*w:][:w]

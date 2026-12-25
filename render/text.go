@@ -134,21 +134,10 @@ func fuenteGoPara(base string) *sfnt.Font {
 
 func (c *Caches) fuente(d *pdf.Doc, o any) *Tipo {
 	k, cachear := claveObj(o)
-	if cachear {
-		c.mu.Lock()
-		f, ok := c.fuentes[k]
-		c.mu.Unlock()
-		if ok {
-			return f
-		}
+	if !cachear {
+		return leerFuente(d, d.Dic(o))
 	}
-	f := leerFuente(d, d.Dic(o))
-	if cachear {
-		c.mu.Lock()
-		c.fuentes[k] = f
-		c.mu.Unlock()
-	}
-	return f
+	return unaVez(c, c.fuentes, k, func() *Tipo { return leerFuente(d, d.Dic(o)) }, func(*Tipo) {})
 }
 
 func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
@@ -1225,7 +1214,12 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	if lim.Vacio() {
 		return
 	}
-	if tr.Caja(m).Pixeles().Interseca(lim).Vacio() && modo < 4 {
+	caja := tr.Caja(m)
+	if modo == 1 || modo == 2 { // el trazo sale de la letra: medio grosor, y más en las esquinas a inglete
+		e := it.gs.Estilo.Ancho/2*it.gs.CTM.EscalaMax()*max(1, it.gs.Estilo.Inglete) + 1
+		caja = Rect{caja.X0 - e, caja.Y0 - e, caja.X1 + e, caja.Y1 + e}
+	}
+	if caja.Pixeles().Interseca(lim).Vacio() && modo < 4 {
 		return
 	}
 	relleno := (modo == 0 || modo == 2 || modo == 4 || modo == 6) && !it.soloEstado

@@ -223,6 +223,17 @@ func (it *Interprete) devolverMemoria() {
 	poolMemoria.Put(m)
 }
 
+// soltarMarcos devuelve la cobertura de los recortes rectangulares de it. Solo cuando ya no queda nada por pintar con
+// ellos: lo hace cada banda al acabar.
+func (it *Interprete) soltarMarcos() {
+	for i, m := range it.marcos {
+		if m != nil && m.cov != nil {
+			m.cov.Soltar()
+			it.marcos[i] = nil
+		}
+	}
+}
+
 func estadoInicial(ctm Matriz, rec *Recorte) Estado {
 	return Estado{
 		CTM:     ctm,

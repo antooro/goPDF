@@ -22,6 +22,9 @@ type Caches struct {
 	mallas     map[mallaClave]*Lienzo
 	degradados map[claveDegradado]*tablaDegradado
 
+	// Lo que se está haciendo ahora, por su clave; el canal se cierra al acabar (ver unaVez).
+	haciendo map[any]chan struct{}
+
 	estadoCapas *estadoCapas
 
 	pag uint32 // páginas empezadas (ver nuevaPagina)
@@ -79,6 +82,9 @@ func (c *Caches) nuevaPagina() {
 	for _, v := range c.imagenes {
 		if v != nil {
 			suma(v.pag, 4*cap(v.px))
+			if v.bits != nil {
+				suma(v.pag, len(v.bits.datos)/4)
+			}
 		}
 	}
 	for _, v := range c.teselas {
@@ -127,20 +133,54 @@ func NuevasCaches() *Caches {
 	}
 }
 
+// unaVez devuelve m[k] y, si no está, lo hace y lo guarda. Si otro hilo (otra banda) lo está haciendo, espera a que
+// acabe: si no, una foto que cruza varias bandas se decodificaría en todos los hilos a la vez. hacer no puede acabar
+// pidiendo la misma clave. usar se llama siempre con c.mu cogido.
+func unaVez[K comparable, V any](c *Caches, m map[K]V, k K, hacer func() V, usar func(V)) V {
+	c.mu.Lock()
+	for {
+		if v, ok := m[k]; ok {
+			usar(v)
+			c.mu.Unlock()
+			return v
+		}
+		fin := c.haciendo[k]
+		if fin == nil {
+			break
+		}
+		c.mu.Unlock()
+		<-fin
+		c.mu.Lock()
+	}
+	fin := make(chan struct{})
+	if c.haciendo == nil {
+		c.haciendo = map[any]chan struct{}{}
+	}
+	c.haciendo[k] = fin
+	c.mu.Unlock()
+	var v V
+	hecho := false
+	defer func() {
+		c.mu.Lock()
+		if hecho { // si no, hacer ha fallado: que lo intente quien esperaba
+			usar(v)
+			m[k] = v
+		}
+		delete(c.haciendo, k)
+		c.mu.Unlock()
+		close(fin)
+	}()
+	v = hacer()
+	hecho = true
+	return v
+}
+
 // contenido devuelve los bytes descomprimidos de un stream de contenido (formularios, patrones).
 func (c *Caches) contenido(d *pdf.Doc, s *pdf.Stream) []byte {
-	c.mu.Lock()
-	if v, ok := c.contenidos[s]; ok {
-		v.pag = c.pag
-		c.mu.Unlock()
-		return v.b
-	}
-	c.mu.Unlock()
-	b, _ := pdf.Decodificar(s, d)
-	c.mu.Lock()
-	c.contenidos[s] = &contenidoDec{usada{c.pag}, b}
-	c.mu.Unlock()
-	return b
+	return unaVez(c, c.contenidos, s, func() *contenidoDec {
+		b, _ := pdf.Decodificar(s, d)
+		return &contenidoDec{b: b}
+	}, func(v *contenidoDec) { v.pag = c.pag }).b
 }
 
 // clave para objetos PDF: la referencia si la hay, si no el propio valor (punteros y mapas son comparables

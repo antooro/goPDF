@@ -23,6 +23,9 @@ type rejilla struct {
 	ax, bx, ay, by float64
 	// Por bloques, y con una máscara más fina que la imagen: muestras por lado que como mucho se notan en ella.
 	mx, my int
+	// porFilas: quien la pide solo la va a pintar. Si es de un bit no hace falta tenerla entera en píxeles: las filas se
+	// sacan al pintarlas (ver filasBits).
+	porFilas bool
 }
 
 // ladoExacta: lado mínimo en píxeles para reducir de forma exacta. Cada posición de la imagen necesita su propia
