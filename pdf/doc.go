@@ -119,6 +119,17 @@ func (d *Doc) Cerrar() {
 	}
 }
 
+// EnSegundoPlano hace f en otro hilo mientras se sigue con lo demás; Cerrar espera a que acabe. Si f falla, no pasa nada: es
+// trabajo adelantado, y quien lo necesite lo hará.
+func (d *Doc) EnSegundoPlano(f func()) {
+	d.enCurso.Add(1)
+	go func() {
+		defer d.enCurso.Done()
+		defer func() { _ = recover() }()
+		f()
+	}()
+}
+
 func (d *Doc) ponerEntrada(num int, e entrada) {
 	if num < 0 || num > 1<<28 {
 		return

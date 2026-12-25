@@ -44,6 +44,7 @@ const (
 	elemFuturo        // un trazo que se hace en otro hilo
 	elemPunto         // una forma repetida (ver pintarPunto)
 	elemPixel         // un solo píxel, con la cobertura ya en alfa
+	elemGlifo         // una letra sin aplanar, en cola.glifos (s0): cada franja que la toca saca sus segmentos
 	elemPar           // dos píxeles seguidos (en fila o en columna), con sus coberturas en s0 y s1
 )
 
@@ -73,10 +74,45 @@ type colaFranjas struct {
 	puntos []*formaPunto
 	futs   []*futuroTrazo
 	recs   []*Cobertura
+	glifos []glifoCola
 	coste  int // segmentos por filas tocadas más píxeles: para decidir cuándo vaciar y si en paralelo
 	// Índice por franjas (ver indexarFranjas): los elementos de la franja f son idx[ini[f]:ini[f+1]].
 	ini, idx []int32
 	aMedida  bool // copia ajustada (ver compacta)
+}
+
+// glifoCola: una letra, con lo que la lleva a píxeles. Su trazado es el de la fuente, y no cambia.
+type glifoCola struct {
+	tr *Trazado
+	m  Matriz
+}
+
+// maxAltoGlifo: filas de una letra que se guarda sin aplanar. Las más altas tocarían
+// muchas, y cada una repetiría el trabajo.
+const maxAltoGlifo = 48
+
+// encolarGlifo guarda el relleno de una letra. caja son los píxeles que puede tocar. Falso si no se puede (y no ha hecho
+// nada).
+func (c *Lienzo) encolarGlifo(tr *Trazado, m Matriz, caja, lim IRect, col Solida, alfa float32, rec *Cobertura) bool {
+	r := caja.Interseca(lim).Interseca(c.R)
+	if sinCola || c.ko || alfa <= 0 || len(tr.P) > maxSegsCola || r.H() > maxAltoGlifo {
+		return false
+	}
+	if rec != nil {
+		r = r.Interseca(rec.R)
+	}
+	if r.Vacio() {
+		return true
+	}
+	q := c.cola()
+	nr := q.recorteCola(rec)
+	q.glifos = append(conSitio(q.glifos, 1), glifoCola{tr, m})
+	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), tipo: elemGlifo, s0: int32(len(q.glifos) - 1), modo: modoNoNulo, col: col, alfa: alfa, grupo: -1, rec: nr})
+	q.coste += len(tr.P)*(1+r.H()/16) + r.W()*r.H()
+	if q.coste > maxCosteCola || len(q.recs) >= 1<<15 {
+		c.vaciarColaAsinc()
+	}
+	return true
 }
 
 var sinCola = os.Getenv("GOPDF_SINCOLA") != ""
@@ -128,7 +164,7 @@ func apuntarTipico(a *atomic.Int64, n int) {
 // compacta copia una cola casi vacía a otra de su medida, para que quien graba siga con el búfer grande en vez de
 // dejarlo ocupado hasta que se pinte. nil si la cola aprovecha bien el suyo o es pequeña.
 func (q *colaFranjas) compacta() *colaFranjas {
-	usado := 8*len(q.segs) + 4*len(q.cel) + int(unsafe.Sizeof(elemCola{}))*len(q.elems)
+	usado := 8*len(q.segs) + 4*len(q.cel) + int(unsafe.Sizeof(glifoCola{}))*len(q.glifos) + int(unsafe.Sizeof(elemCola{}))*len(q.elems)
 	if b := q.bytes(); b < 1<<20 || usado > b/4 {
 		return nil
 	}
@@ -140,6 +176,7 @@ func (q *colaFranjas) compacta() *colaFranjas {
 		puntos:  append([]*formaPunto(nil), q.puntos...),
 		futs:    append([]*futuroTrazo(nil), q.futs...),
 		recs:    append([]*Cobertura(nil), q.recs...),
+		glifos:  append([]glifoCola(nil), q.glifos...),
 		aMedida: true,
 	}
 }
@@ -161,11 +198,11 @@ func devolverCola(q *colaFranjas) {
 const maxBytesColasLibres = 768 << 20
 
 func (q *colaFranjas) bytes() int {
-	return 8*cap(q.segs) + 4*cap(q.cel) + int(unsafe.Sizeof(elemCola{}))*cap(q.elems)
+	return 8*cap(q.segs) + 4*cap(q.cel) + int(unsafe.Sizeof(glifoCola{}))*cap(q.glifos) + int(unsafe.Sizeof(elemCola{}))*cap(q.elems)
 }
 
 // soltar vacía l sin que su memoria siga sujetando lo que apuntaba.
-func soltar[T any](l []*T) []*T {
+func soltar[T any](l []T) []T {
 	clear(l)
 	return l[:0]
 }
@@ -254,7 +291,7 @@ func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa
 // franja justo antes de lo que va encima, en la misma pasada y con la franja aún en la caché, en vez de en
 // una pasada propia por todo el lienzo. Falso si no se puede encolar (y la cola queda vacía).
 func (c *Lienzo) encolarLleno(col Solida) bool {
-	if sinCola || c.ko || c.grab != nil || c.serie || c.R.Vacio() {
+	if sinCola || c.ko || c.grab != nil || c.R.Vacio() {
 		c.vaciarCola()
 		return false
 	}
@@ -391,13 +428,25 @@ type trabajoFranja struct {
 	// vértices: 16 → 256, caben. Aquí y no en la pila: no hace falta ponerla a cero en cada elemento.
 	ta, tb [512]float64
 	tramos []int32 // ver tramosFranja
-	paso   Lienzo  // el de paso de la franja, con los píxeles en pix (ver pintarColas)
+	// Para aplanar las letras (ver elemGlifo).
+	lineas Lineas
+	polis  []Polilinea
+	puntos []float64
+	paso   Lienzo // el de paso de la franja, con los píxeles en pix (ver pintarColas)
 	pix    []float32
 	// Grupo de trazos de tinta parcial (ver componerGrupo), en las filas de la franja y el ancho del lienzo:
 	// suma de coberturas con tinta, suma de coberturas, y 1 - producto de (1 - cobertura con tinta).
 	gS, gC, gU []float32
 	gR         []int32 // columnas tocadas por fila (relativas a c.R.X0)
 	gY0, gY1   int     // filas tocadas (relativas a la franja)
+}
+
+// aplanarGlifo da los segmentos del relleno de una letra, hasta la próxima llamada.
+func (t *trabajoFranja) aplanarGlifo(g *glifoCola) []float64 {
+	l := t.lineas.Reiniciar()
+	t.polis, t.puntos = g.tr.aplanarOps(g.tr.Ops, g.tr.P, g.m, tolGlifo(g.m), t.polis[:0], t.puntos[:0])
+	LineasRelleno(t.polis, l)
+	return l.S
 }
 
 // sumarGrupo añade a la cobertura del grupo la fila y de un miembro: cov desde la columna x, con tinta alfa.
@@ -535,6 +584,10 @@ func (c *Lienzo) vaciarYConvertir(out []byte) {
 		}
 	}
 	c.esperarVuelo()
+	if c.grab == nil && c.serie && !c.pendiente() {
+		conv(c, c.R.Y0, c.R.Y1, nil)
+		return
+	}
 	if c.grab != nil || !c.pendiente() {
 		paralelo(c.R.Y0, c.R.Y1, w*c.R.H(), func(ya, yb int) { conv(c, ya, yb, nil) })
 		return
@@ -629,6 +682,7 @@ func (c *Lienzo) sellar() {
 			c.grab.cmds = append(c.grab.cmds, cmdGrab{cola: p})
 			q.segs, q.cel, q.elems = q.segs[:0], q.cel[:0], q.elems[:0]
 			q.coste, q.puntos, q.futs, q.recs = 0, soltar(q.puntos), soltar(q.futs), soltar(q.recs)
+			q.glifos = soltar(q.glifos)
 			return
 		}
 		c.grab.cmds = append(c.grab.cmds, cmdGrab{cola: q})
@@ -666,6 +720,9 @@ func (c *Lienzo) esperarVuelo() {
 	}
 }
 
+// altoFranjaBanda: filas de las franjas en que se pinta una banda (ver dibujarPorBandas).
+const altoFranjaBanda = 16
+
 // pintarColas pinta las colas qs, en orden, en el lienzo y las deja vacías. Si tras no es nil, se llama con
 // las filas de cada franja (del lienzo entero) en cuanto está pintada. Entonces, si lo primero es un fondo
 // (ver encolarLleno), el fondo solo se pinta en el lienzo, fila a fila, entre la primera y la última columna
@@ -688,7 +745,9 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int,
 	h := c.R.H()
 	n := runtime.NumCPU()
 	alto := 16
-	if (coste < 1<<16 && tras == nil) || n == 1 || c.serie {
+	if c.serie && tras != nil {
+		alto = altoFranjaBanda // en este hilo, pero sin salir de la caché
+	} else if (coste < 1<<16 && tras == nil) || n == 1 || c.serie {
 		alto = h // poco trabajo: todo en este hilo, de una vez
 	} else if h/alto < 4*n {
 		alto = max(1, h/(4*n))
@@ -746,8 +805,10 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int,
 		}
 		poolFranja.Put(t)
 	}
-	if nf == 1 {
-		franja(0)
+	if nf == 1 || c.serie {
+		for f := range nf {
+			franja(f)
+		}
 	} else {
 		var sig atomic.Int64
 		var wg sync.WaitGroup
@@ -776,6 +837,7 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int,
 		q.futs = soltar(q.futs)
 		q.puntos = soltar(q.puntos)
 		q.recs = soltar(q.recs)
+		q.glifos = soltar(q.glifos)
 		q.segs = q.segs[:0]
 		q.cel = q.cel[:0]
 		q.elems = q.elems[:0]
@@ -1037,7 +1099,13 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			t.cov = make([]float32, max(w*hh, 2*cap(t.cov)))
 		}
 		cov := t.cov[:w*hh]
-		acumular(q.segs[e.s0:e.s1], acc, rng, r.X0, y0, w, hh, 0, hh)
+		segs := q.segs
+		if e.tipo == elemGlifo {
+			segs = t.aplanarGlifo(&q.glifos[e.s0])
+		} else {
+			segs = segs[e.s0:e.s1]
+		}
+		acumular(segs, acc, rng, r.X0, y0, w, hh, 0, hh)
 		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo))
 		if e.grupo >= 0 {
 			// Miembro de un grupo: su cobertura se suma a la del grupo, que se compone de una vez al acabar.

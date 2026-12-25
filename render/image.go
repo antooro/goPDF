@@ -244,7 +244,8 @@ type fuenteImagen struct {
 	// Esquina de los píxeles de una imagen exacta.
 	x0, y0 int
 	// Píxeles por muestra en cada eje si se ven nítidas; 1, si se interpola.
-	kx, ky float64
+	kx, ky  float64
+	nitidas sync.Pool // *filasNitidas
 }
 
 // nitido pasa el peso t de la muestra siguiente, el de interpolar, a la parte del píxel que cae en ella cuando cada
@@ -287,6 +288,9 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 	im := f.img
 	if im.exacta {
 		f.filaExacta(y, x0, x1, out)
+		return
+	}
+	if f.filaNitida(y, x0, x1, out) {
 		return
 	}
 	py := float64(y) + 0.5

@@ -116,6 +116,10 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	if recursos == nil {
 		recursos = pdf.Dict{}
 	}
+	if n := tamContenido(d, p); n >= 0 && n <= maxContenidoBandas {
+		// Con un contenido grande, no: la memoria de las fuentes se adelantaría a la de su búfer (ver flujo).
+		c.adelantarFuentes(d, recursos)
+	}
 	if out := dibujarPorBandas(d, p, wpx, hpx, m, borde, recursos, c); out != nil {
 		return out
 	}
@@ -339,6 +343,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 			it.fondo = l
 		}
 		it.enBandas = &control
+		it.colaParaQuienLlama = true
 		it.Ejecutar(contenido)
 		it.pintarFondo()
 		if p.Dict["Annots"] != nil {
@@ -351,10 +356,10 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 			ia.enBandas = &control
 			ia.anotaciones(p)
 		}
-		l.vaciarCola()
+		// Lo que sigue en la cola se pinta por franjas en un lienzo de paso: si es todo, buf ni se toca.
+		l.vaciarYConvertir(out[3*wpx*y0 : 3*wpx*y1])
 		it.soltarMarcos()
 		it.devolverMemoria()
-		convertirRGB(l.P, out[3*wpx*y0:3*wpx*y1])
 		return true
 	}
 	// Un búfer se devuelve al almacén solo si ninguna banda se abandonó (una abandonada puede dejar

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -138,6 +139,54 @@ func (c *Caches) fuente(d *pdf.Doc, o any) *Tipo {
 		return leerFuente(d, d.Dic(o))
 	}
 	return unaVez(c, c.fuentes, k, func() *Tipo { return leerFuente(d, d.Dic(o)) }, func(*Tipo) {})
+}
+
+// Fuentes que se adelantan como mucho (ver adelantarFuentes), y octetos comprimidos de la más grande.
+const (
+	maxFuentesAdelantadas = 16
+	maxBytesFuente        = 4 << 20
+)
+
+// adelantarFuentes empieza a leer, cada una en su hilo, las fuentes incrustadas de una página mientras se descomprime y
+// se interpreta su contenido, que esperará a la que le haga falta si aún no está. Si hay muchas, ninguna: puede que la
+// página use dos.
+func (c *Caches) adelantarFuentes(d *pdf.Doc, recursos pdf.Dict) {
+	fs := d.Dic(recursos["Font"])
+	if len(fs) < 2 || len(fs) > maxFuentesAdelantadas || runtime.NumCPU() < 2 {
+		return
+	}
+	for _, o := range fs {
+		k, cachear := claveObj(o)
+		if !cachear {
+			continue
+		}
+		c.mu.Lock()
+		_, ya := c.fuentes[k]
+		c.mu.Unlock()
+		if ya {
+			continue
+		}
+		d.EnSegundoPlano(func() {
+			if incrustada(d, d.Dic(o)) {
+				c.fuente(d, o)
+			}
+		})
+	}
+}
+
+// incrustada dice si la fuente trae su programa y es de un tamaño normal.
+func incrustada(d *pdf.Doc, fd pdf.Dict) bool {
+	if a, ok := d.Resolver(fd["DescendantFonts"]).(pdf.Array); ok && len(a) > 0 {
+		fd = d.Dic(a[0])
+	}
+	desc := d.Dic(fd["FontDescriptor"])
+	for _, k := range []pdf.Name{"FontFile", "FontFile2", "FontFile3"} {
+		if s, ok := d.Resolver(desc[k]).(*pdf.Stream); ok {
+			n, _ := pdf.Int(d.Resolver(s.Dict["Length"]))
+			return n > 0 && n <= maxBytesFuente
+		}
+	}
+	return false
 }
 
 func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
@@ -1232,6 +1281,14 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 			l := NuevasLineas()
 			Trazar(transformarTrazado(tr, m.Mul(inv)), it.gs.CTM, it.gs.Estilo, l, lim)
 			covT = Rasterizar(l, lim, false)
+		}
+	}
+	if relleno && covT == nil {
+		// Sin aplanarla aquí: lo hace cada núcleo al pintar.
+		r := caja.Pixeles()
+		r.X1++
+		if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, r, false); ok && it.dest.encolarGlifo(tr, m, r, lim, col, it.gs.AlfaR, rec) {
+			relleno = false
 		}
 	}
 	if relleno {
