@@ -623,7 +623,13 @@ func (f *fuenteTesela) filaFina(y, x0, x1 int, out []float32) {
 	for x := x0; x < x1; x++ {
 		u, v := m.Aplicar(float64(x)+c, float64(y)+c)
 		u, v = (u-f.bx0)/f.xs, (v-f.by0)/f.ys
-		s := t.muestraTesela((u-math.Floor(u))*W-medio, (v-math.Floor(v))*H-medio, du, dv, eu, ev, n)
+		u, v = (u-math.Floor(u))*W-medio, (v-math.Floor(v))*H-medio
+		var s [4]float32
+		if f.filtrada != nil {
+			s = t.muestraCubica(u, v)
+		} else {
+			s = t.muestraTesela(u, v, du, dv, eu, ev, n)
+		}
 		o := out[4*(x-x0):][:4]
 		if a := s[3]; a > 1e-6 {
 			o[0], o[1], o[2], o[3] = s[0]/a, s[1]/a, s[2]/a, min(a, 1)
@@ -670,11 +676,82 @@ func (f *fuenteTesela) filtrar() *tesela {
 			}
 		})
 		(&Lienzo{P: amp}).Liberar()
+		// Interpolar entre dos texeles, a una fracción q de uno, emborrona como una varianza de q(1-q) texeles². Las
+		// muestras son las mismas en todos: se quita de una vez, restando esa parte de la segunda derivada.
+		var bu, bv float64
+		for k := range n * n {
+			ki, kj := float64(k%n)-c, float64(k/n)-c
+			u, v := medio+ki*du+kj*eu, medio+ki*dv+kj*ev
+			u, v = u-math.Floor(u), v-math.Floor(v)
+			bu, bv = bu+u*(1-u), bv+v*(1-v)
+		}
+		r.enfocar(float32(bu/float64(2*n*n)), float32(bv/float64(2*n*n)))
 		t.mu.Lock()
 		t.fina = r
 		t.mu.Unlock()
 	})
 	return t.fina
+}
+
+// enfocar resta de cada texel ku veces la segunda diferencia en horizontal y kv en vertical, con la tesela repetida.
+func (t *tesela) enfocar(ku, kv float32) {
+	if ku < 1e-4 && kv < 1e-4 {
+		return
+	}
+	px := make([]float32, len(t.px))
+	st := 4 * t.w
+	paralelo(0, t.h, t.w*t.h, func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			p, o := t.px[y*st:][:st], px[y*st:][:st]
+			a, b := t.px[modEntero(int64(y-1), t.h)*st:][:st], t.px[modEntero(int64(y+1), t.h)*st:][:st]
+			k0 := 1 + 2*ku + 2*kv
+			for i := range o {
+				iz, de := i-4, i+4
+				if iz < 0 {
+					iz += st
+				}
+				if de >= st {
+					de -= st
+				}
+				o[i] = max(0, k0*p[i]-ku*(p[iz]+p[de])-kv*(a[i]+b[i]))
+			}
+		}
+	})
+	t.px = px
+}
+
+// cubica: los pesos de Catmull-Rom para una fracción q. No emborrona, como sí hace la interpolación lineal.
+func cubica(q float32) [4]float32 {
+	return [4]float32{q * (-0.5 + q*(1-0.5*q)), 1 + q*q*(-2.5+1.5*q), q * (0.5 + q*(2-1.5*q)), q * q * (-0.5 + 0.5*q)}
+}
+
+// muestraCubica lee la tesela, repetida, en (u, v) texeles.
+func (t *tesela) muestraCubica(u, v float64) (s [4]float32) {
+	fu, fv := math.Floor(u), math.Floor(v)
+	cu, cv := cubica(float32(u-fu)), cubica(float32(v-fv))
+	a := modEntero(int64(fu)-1, t.w)
+	var col [4]int
+	for i := range col {
+		col[i] = 4 * a
+		if a++; a == t.w {
+			a = 0
+		}
+	}
+	b := modEntero(int64(fv)-1, t.h)
+	for j := range cv {
+		fila := t.px[4*b*t.w:][:4*t.w]
+		for i, x := range col {
+			p, k := fila[x:][:4], cu[i]*cv[j]
+			s[0], s[1], s[2], s[3] = s[0]+k*p[0], s[1]+k*p[1], s[2]+k*p[2], s[3]+k*p[3]
+		}
+		if b++; b == t.h {
+			b = 0
+		}
+	}
+	for i := range s {
+		s[i] = max(s[i], 0)
+	}
+	return s
 }
 
 var subMuestras = [4][2]float64{{0.25, 0.25}, {0.75, 0.25}, {0.25, 0.75}, {0.75, 0.75}}
