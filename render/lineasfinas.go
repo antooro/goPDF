@@ -1,7 +1,9 @@
 package render
 
 import (
+	"fmt"
 	"math"
+	"os"
 	"runtime"
 	"slices"
 	"sync"
@@ -35,6 +37,9 @@ type corteLinea uint32
 func corregirSolapes(ps []Polilinea, dens *Cobertura) {
 	r := dens.R
 	w, h := r.W(), r.H()
+	if muchosCortes(ps, r) && corregirDensos(ps, dens) {
+		return
+	}
 	// Coma fija: los bits que deja libres el ancho.
 	escala := float32(1)
 	for float64(w+1)*float64(escala)*2 < 1<<31 {
@@ -57,7 +62,7 @@ func corregirSolapes(ps []Polilinea, dens *Cobertura) {
 					return
 				}
 				ya, yb := b*bandaLineas, min((b+1)*bandaLineas, h)
-				cortarLineas(ps, r, ya, yb, escala, cortes)
+				cortarLineas(ps, r, ya, (yb-ya)*lineasPixel, lineasPixel, escala, cortes)
 				for y := ya; y < yb; y++ {
 					clear(union)
 					clear(suma)
@@ -324,21 +329,188 @@ func aCero(s []int32, n int) []int32 {
 	return s
 }
 
-// cortarLineas deja en cortes, sin ordenar, dónde cruzan los bordes de ps las líneas de las filas [ya, yb) de r.
-func cortarLineas(ps []Polilinea, r IRect, ya, yb int, escala float32, cortes [][]corteLinea) {
+const (
+	muchos     = 64 // cortes por píxel y línea a partir de los que se mide en menos líneas (ver corregirDensos)
+	cadaFilas  = 4
+	radioDenso = 4 // vecinos que cuentan, en filas y columnas
+	anchoDenso = 2
+	maxDudosos = 0.05
+	bitsDigito = 12
+)
+
+// muchosCortes dice si cada línea tiene de media más de muchos cortes por píxel.
+func muchosCortes(ps []Polilinea, r IRect) bool {
+	y0, y1 := float64(r.Y0), float64(r.Y1)
+	largo, tope := 0.0, muchos*float64(r.W())*float64(r.H())
+	for _, p := range ps {
+		n := len(p.P) / 2
+		for i := 1; i < n; i++ {
+			if p.Sueltas && i&1 == 0 {
+				continue
+			}
+			largo += math.Abs(max(y0, min(p.P[2*i+1], y1)) - max(y0, min(p.P[2*i-1], y1)))
+		}
+		if largo > tope {
+			return true
+		}
+	}
+	return false
+}
+
+// corregirDensos es corregirSolapes con tantas piezas que cada línea ya cruza muchísimas en cada píxel: lo que mide da
+// muy poco ruido y cambia despacio de un píxel a otro. Basta una línea cada cadaFilas filas, y los vecinos de densidad
+// parecida. Si en bastantes píxeles esos vecinos no dicen lo mismo (un filo, y no un amontonamiento al azar), no toca nada
+// y devuelve false.
+func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
+	r := dens.R
+	w, h := r.W(), r.H()
+	// Los cortes, en 2·bitsDigito bits: se ordenan en dos pasadas.
+	escala := float32(1)
+	for float64(w+1)*float64(escala)*2 < 1<<(2*bitsDigito-1) {
+		escala *= 2
+	}
+	nl := (h + cadaFilas - 1) / cadaFilas
+	desvio := make([]float32, w*nl)
+	const porBanda = 8
+	nb := (nl + porBanda - 1) / porBanda
+	var sig atomic.Int64
+	var wg sync.WaitGroup
+	for range min(runtime.NumCPU(), nb) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cortes := make([][]corteLinea, porBanda)
+			var aux []corteLinea
+			union, suma := make([]float32, w+1), make([]float32, w+1)
+			for {
+				b := int(sig.Add(1)) - 1
+				if b >= nb {
+					return
+				}
+				la, lb := b*porBanda, min((b+1)*porBanda, nl)
+				cortarLineas(ps, r, la*cadaFilas, lb-la, 1/float64(cadaFilas), escala, cortes)
+				for l := la; l < lb; l++ {
+					clear(union)
+					clear(suma)
+					c := cortes[l-la]
+					if len(aux) < len(c) {
+						aux = make([]corteLinea, len(c)+len(c)/4)
+					}
+					unirLinea(ordenarEnDos(c, aux), escala, union, suma)
+					for x, s := range suma[:w] {
+						if s > 0 {
+							desvio[l*w+x] = union[x] - 1 + float32(math.Exp(-float64(s)))
+						}
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	area := make([]float32, w*h)
+	paralelo(0, h, w*h, func(ya, yb int) {
+		for i := ya * w; i < yb*w; i++ {
+			if a := dens.A[i]; a > 0 {
+				area[i] = float32(-math.Log1p(-float64(min(a, 1-1e-6))))
+			}
+		}
+	})
+	corregida := make([]float32, w*h)
+	copy(corregida, dens.A)
+	var pintados, dudosos atomic.Int64
+	paralelo(0, h, 9*w*h, func(ya, yb int) {
+		pint, dud := 0, 0
+		defer func() {
+			pintados.Add(int64(pint))
+			dudosos.Add(int64(dud))
+		}()
+		for y := ya; y < yb; y++ {
+			la, lb := max(0, (y-radioDenso+cadaFilas-1)/cadaFilas), min(nl-1, (y+radioDenso)/cadaFilas)
+			for x := range w {
+				i := y*w + x
+				a := area[i]
+				if a <= 0 || dens.A[i] >= 1 {
+					continue
+				}
+				k := 1 / (parecido * (a + 0.1))
+				num, den, cuad := float32(0), float32(0), float32(0)
+				for l := la; l <= lb; l++ {
+					// La línea pasa por el medio de sus filas.
+					fila := min(l*cadaFilas+cadaFilas/2, h-1)
+					for xx := max(x-anchoDenso, 0); xx <= min(x+anchoDenso, w-1); xx++ {
+						d := (area[fila*w+xx] - a) * k
+						p := float32(math.Exp(-float64(d*d)/2)) + 1e-6
+						e := desvio[l*w+xx]
+						num += p * e
+						cuad += p * e * e
+						den += p
+					}
+				}
+				m := num / den
+				pint++
+				if den < minParecidos || cuad/den-m*m > maxError*maxError*den {
+					dud++
+				}
+				corregida[i] = max(0, min(dens.A[i]+m, 1))
+			}
+		}
+	})
+	if tiempos {
+		fmt.Fprintln(os.Stderr, "  densos: dudosos", dudosos.Load(), "de", pintados.Load())
+	}
+	if float64(dudosos.Load()) > maxDudosos*float64(pintados.Load()) {
+		return false
+	}
+	copy(dens.A, corregida)
+	return true
+}
+
+// ordenarEnDos ordena c, de menos de 2·bitsDigito bits, por dígitos. aux tiene al menos su tamaño.
+func ordenarEnDos(c, aux []corteLinea) []corteLinea {
+	if len(c) < 512 {
+		slices.Sort(c)
+		return c
+	}
+	const n = 1 << bitsDigito
+	var na, nb [n]int32
+	for _, v := range c {
+		na[v&(n-1)]++
+		nb[v>>bitsDigito&(n-1)]++
+	}
+	ta, tb := int32(0), int32(0)
+	for i := range na {
+		na[i], ta = ta, ta+na[i]
+		nb[i], tb = tb, tb+nb[i]
+	}
+	aux = aux[:len(c)]
+	for _, v := range c {
+		i := v & (n - 1)
+		aux[na[i]] = v
+		na[i]++
+	}
+	for _, v := range aux {
+		i := v >> bitsDigito & (n - 1)
+		c[nb[i]] = v
+		nb[i]++
+	}
+	return c
+}
+
+// cortarLineas deja en cortes, sin ordenar, dónde cruzan los bordes de ps las total primeras líneas desde la fila ya de
+// r, con porFila en cada una.
+func cortarLineas(ps []Polilinea, r IRect, ya, total int, porFila float64, escala float32, cortes [][]corteLinea) {
 	for i := range cortes {
 		cortes[i] = cortes[i][:0]
 	}
-	total := (yb - ya) * lineasPixel
 	ox, oy, xmax := float64(r.X0), float64(r.Y0+ya), float64(r.W())
 	for _, p := range ps {
 		n := len(p.P) / 2
 		if n < 2 {
 			continue
 		}
-		ax, ay := p.P[2*n-2]-ox, (p.P[2*n-1]-oy)*lineasPixel-0.5
+		ax, ay := p.P[2*n-2]-ox, (p.P[2*n-1]-oy)*porFila-0.5
 		for i := range n {
-			bx, by := p.P[2*i]-ox, (p.P[2*i+1]-oy)*lineasPixel-0.5
+			bx, by := p.P[2*i]-ox, (p.P[2*i+1]-oy)*porFila-0.5
 			if p.Sueltas && i&1 == 0 {
 				ax, ay = bx, by
 				continue

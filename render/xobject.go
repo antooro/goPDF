@@ -191,29 +191,11 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 // Con menos, un grupo hecho de otros (fractales) se emborrona un poco en cada nivel; con más no mejora.
 const factorCanonico = 2 * math.Sqrt2
 
-// maxRemuestreado: un grupo de más píxeles de lado se dibuja en su sitio: sale nítido y no se repetirá mucho. Salvo que
-// dentro haya grupos que a su vez funden (ver fusionAnidada).
+// maxRemuestreado: un grupo de más píxeles de lado se dibuja en su sitio: sale nítido y no se repetirá mucho.
 const maxRemuestreado = 300
 
 // maxCanonica: píxeles de una copia canónica, como mucho.
 const maxCanonica = 1 << 22
-
-// fusionAnidada: alguno de los formularios de recursos es un grupo que funde los suyos. Lo que da un modo de fusión no
-// es lineal: aplicado a detalle ya promediado sale otro color, más oscuro con Difference. Con varios niveles se nota si
-// unos se funden a la resolución del dispositivo y otros a la de su copia, así que todos van a la de las copias.
-func (it *Interprete) fusionAnidada(recursos pdf.Dict) bool {
-	d := it.doc
-	for _, x := range d.Dic(recursos["XObject"]) {
-		s := d.Str(x)
-		if s == nil || d.Nombre(s.Dict["Subtype"]) != "Form" || d.Dic(s.Dict["Group"]) == nil {
-			continue
-		}
-		if usaFusion(d, d.Dic(s.Dict["Resources"]), map[*pdf.Stream]bool{}) {
-			return true
-		}
-	}
-	return false
-}
 
 // mascaraSuave dibuja la máscara de un /SMask de ExtGState con la CTM actual.
 
@@ -272,30 +254,32 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 	h.formulario(g, nil)
 	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
 	cov := &Cobertura{R: lim, A: make([]float32, lim.W()*lim.H())}
-	ant, antTr := float32(-1), float32(0) // el último valor y lo que da en /TR: suele haber muchos seguidos iguales
-	for i := range cov.A {
-		p := l.P[4*i : 4*i+4]
-		var v float32
-		if lum {
-			// Grupo compuesto sobre el fondo BC.
-			a := p[3]
-			r := p[0] + bc[0]*(1-a)
-			gg := p[1] + bc[1]*(1-a)
-			b := p[2] + bc[2]*(1-a)
-			v = 0.3*r + 0.59*gg + 0.11*b
-		} else {
-			v = p[3]
-		}
-		if tr != nil {
-			if v != ant {
-				var o [1]float64
-				tr.Eval([]float64{float64(v)}, o[:])
-				ant, antTr = v, float32(o[0])
+	paralelo(0, lim.H(), lim.W()*lim.H(), func(ya, yb int) {
+		ant, antTr := float32(-1), float32(0) // el último valor y lo que da en /TR: suele haber muchos seguidos iguales
+		for i := ya * lim.W(); i < yb*lim.W(); i++ {
+			p := l.P[4*i : 4*i+4]
+			var v float32
+			if lum {
+				// Grupo compuesto sobre el fondo BC.
+				a := p[3]
+				r := p[0] + bc[0]*(1-a)
+				gg := p[1] + bc[1]*(1-a)
+				b := p[2] + bc[2]*(1-a)
+				v = 0.3*r + 0.59*gg + 0.11*b
+			} else {
+				v = p[3]
 			}
-			v = antTr
+			if tr != nil {
+				if v != ant {
+					var o [1]float64
+					tr.Eval([]float64{float64(v)}, o[:])
+					ant, antTr = v, float32(o[0])
+				}
+				v = antTr
+			}
+			cov.A[i] = v
 		}
-		cov.A[i] = v
-	}
+	})
 	l.Liberar()
 	return cov
 }
@@ -354,7 +338,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 	}
 	r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
 	dev := r.Transformar(ctm)
-	if (dev.X1-dev.X0 > maxRemuestreado || dev.Y1-dev.Y0 > maxRemuestreado) && (it.sobre > 0 || !it.fusionAnidada(recursos)) {
+	if dev.X1-dev.X0 > maxRemuestreado || dev.Y1-dev.Y0 > maxRemuestreado {
 		return false
 	}
 	inv, ok := ctm.Inversa()
@@ -477,7 +461,7 @@ func remuestrear(dst, src *Lienzo, m Matriz, n int) {
 	ox := 0.5 + float64(src.R.X0)
 	oy := 0.5 + float64(src.R.Y0)
 	du, dv := m[0], m[1]
-	paralelo(dst.R.Y0, dst.R.Y1, w*dst.R.H(), func(ya, yb int) {
+	paralelo(dst.R.Y0, dst.R.Y1, w*dst.R.H()*len(offs), func(ya, yb int) {
 		for y := ya; y < yb; y++ {
 			fila := dst.P[4*(y-dst.R.Y0)*w : 4*(y-dst.R.Y0+1)*w]
 			clear(fila)
@@ -491,7 +475,10 @@ func remuestrear(dst, src *Lienzo, m Matriz, n int) {
 				if xa < xb {
 					bilineal(fila[4*xa:4*xb], src.P, sw, u0, v0, du, dv, xa, peso)
 				}
-				for x := 0; x < w; x++ {
+				// Y a los lados, los que tienen alguno.
+				ba, bb := tramoDentro(u0, du, -1, float64(sw), 0, w)
+				ba, bb = tramoDentro(v0, dv, -1, float64(sh), ba, bb)
+				for x := ba; x < bb; x++ {
 					if x == xa && xa < xb {
 						x = xb - 1
 						continue

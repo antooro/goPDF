@@ -64,6 +64,7 @@ type tesela struct {
 	usada
 	w, h  int
 	px    []float32 // RGBA premultiplicado
+	paso  int       // de la filtrada: a cuántos texeles está cada uno del siguiente (ver filtrar)
 	media [4]float32
 
 	mu   sync.Mutex
@@ -136,7 +137,7 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color, r IRect) Fuente {
 	f.alinear()
 	if l := math.Sqrt(math.Abs(inv.Det()) / (xs * ys) * float64(t.w) * float64(t.h)); f.al == nil && l > 1.5 {
 		f.n = muestrasTesela(l)
-		if r.W()*r.H() > t.w*t.h/4 || it.enBandas != nil { // r es lo de la banda, y todas tienen que hacer lo mismo
+		if r.W()*r.H() > t.w*t.h/16 || it.enBandas != nil { // r es lo de la banda, y todas tienen que hacer lo mismo
 			f.filtrada = f.filtrar()
 		}
 	}
@@ -236,7 +237,7 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 }
 
 func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs, ys, sx, sy float64) *tesela {
-	f := escalaTesela(sx, sy)
+	f := escalaTesela(sx, sy, rejillaEntera(p.M.Mul(p.Base), sx, sy))
 	w := int(math.Ceil(sx * f))
 	h := int(math.Ceil(sy * f))
 	const minimo = 8
@@ -277,15 +278,16 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 		}
 	}
 	t := &tesela{w: w, h: h, px: l.P}
-	var s [4]float64
-	for i := 0; i < len(l.P); i += 4 {
-		for c := 0; c < 4; c++ {
-			s[c] += float64(l.P[i+c])
+	if sx < 1 || sy < 1 { // es lo único que se usa (ver fuentePatron)
+		var s [4]float64
+		for i := 0; i < len(l.P); i += 4 {
+			for c := range s {
+				s[c] += float64(l.P[i+c])
+			}
 		}
-	}
-	n := float64(w * h)
-	for c := 0; c < 4; c++ {
-		t.media[c] = float32(s[c] / n)
+		for c := range s {
+			t.media[c] = float32(s[c] / float64(w*h))
+		}
 	}
 	return t
 }
@@ -340,11 +342,17 @@ func rejillaEntera(D Matriz, sx, sy float64) bool {
 // escalaTesela: texeles por píxel con que se dibuja una celda de sx x sy píxeles. Hasta ocho, mientras no pase de
 // texelesTesela: con dos queda borrosa si hay que remuestrearla, y aunque la rejilla caiga justo sobre los píxeles (ver
 // alinear) lo que se funde dentro de la celda se funde ya promediado. Las grandes, con dos o con uno.
-func escalaTesela(sx, sy float64) float64 {
-	for _, f := range []float64{8, 4} {
-		if sx*sy*f*f <= texelesTesela {
-			return f
-		}
+//
+// Si la rejilla no cae sobre los píxeles, siete en vez de ocho: hay que filtrarla (ver filtrar), que cuesta como la cuarta
+// potencia, y no se nota.
+func escalaTesela(sx, sy float64, entera bool) float64 {
+	switch {
+	case sx*sy*64 <= texelesTesela && !entera:
+		return 7
+	case sx*sy*64 <= texelesTesela:
+		return 8
+	case sx*sy*16 <= texelesTesela:
+		return 4
 	}
 	if sx*sy*4 > 1<<21 {
 		return 1
@@ -668,28 +676,31 @@ func (f *fuenteTesela) filtrar() *tesela {
 			medio = 0.5
 		}
 		// La tesela con un margen que la repite, para no mirar los bordes en cada muestra.
-		mg := int(math.Ceil(c*max(math.Abs(du)+math.Abs(eu), math.Abs(dv)+math.Abs(ev)))) + 2
+		mg := int(math.Ceil(c*max(math.Abs(du)+math.Abs(eu), math.Abs(dv)+math.Abs(ev)))) + 3
 		aw, ah := t.w+2*mg, t.h+2*mg
 		amp := tomarPix(4*aw*ah, false)
-		for y := range ah {
-			fila := t.px[4*modEntero(int64(y-mg), t.h)*t.w:][:4*t.w]
-			o := amp[4*y*aw:][:4*aw]
-			for x := modEntero(int64(-mg), t.w); len(o) > 0; x = 0 {
-				o = o[copy(o, fila[4*x:]):]
-			}
-		}
-		r := &tesela{w: t.w, h: t.h, px: make([]float32, len(t.px))}
-		paralelo(0, t.h, t.w*t.h*n*n/4, func(ya, yb int) {
+		paralelo(0, ah, aw*ah, func(ya, yb int) {
 			for y := ya; y < yb; y++ {
-				fila := r.px[4*y*t.w:][:4*t.w]
-				for k := range n * n {
-					ki, kj := float64(k%n)-c, float64(k/n)-c
-					u, v := float64(mg)+medio+ki*du+kj*eu, float64(y+mg)+medio+ki*dv+kj*ev
-					bilineal(fila, amp, aw, u, v, 1, 0, 0, 1/float32(n*n))
+				fila := t.px[4*modEntero(int64(y-mg), t.h)*t.w:][:4*t.w]
+				o := amp[4*y*aw:][:4*aw]
+				for x := modEntero(int64(-mg), t.w); len(o) > 0; x = 0 {
+					o = o[copy(o, fila[4*x:]):]
 				}
 			}
 		})
-		(&Lienzo{P: amp}).Liberar()
+		// Todas las muestras, interpoladas, son una sola suma con pesos de los texeles de alrededor.
+		pesos := map[[2]int]float32{}
+		for k := range n * n {
+			ki, kj := float64(k%n)-c, float64(k/n)-c
+			u, v := medio+ki*du+kj*eu, medio+ki*dv+kj*ev
+			fu, fv := math.Floor(u), math.Floor(v)
+			i, j, x, y := int(fu), int(fv), float32(u-fu), float32(v-fv)
+			q := 1 / float32(n*n)
+			pesos[[2]int{j, i}] += (1 - x) * (1 - y) * q
+			pesos[[2]int{j, i + 1}] += x * (1 - y) * q
+			pesos[[2]int{j + 1, i}] += (1 - x) * y * q
+			pesos[[2]int{j + 1, i + 1}] += x * y * q
+		}
 		// Interpolar entre dos texeles, a una fracción q de uno, emborrona como una varianza de q(1-q) texeles². Las
 		// muestras son las mismas en todos: se quita de una vez, restando esa parte de la segunda derivada.
 		var bu, bv float64
@@ -699,39 +710,37 @@ func (f *fuenteTesela) filtrar() *tesela {
 			u, v = u-math.Floor(u), v-math.Floor(v)
 			bu, bv = bu+u*(1-u), bv+v*(1-v)
 		}
-		r.enfocar(float32(bu/float64(2*n*n)), float32(bv/float64(2*n*n)))
+		if ku, kv := float32(bu/float64(2*n*n)), float32(bv/float64(2*n*n)); ku >= 1e-4 || kv >= 1e-4 {
+			sin := pesos
+			pesos = make(map[[2]int]float32, 2*len(sin))
+			for p, q := range sin {
+				pesos[p] += q * (1 + 2*ku + 2*kv)
+				pesos[[2]int{p[0], p[1] - 1}] -= q * ku
+				pesos[[2]int{p[0], p[1] + 1}] -= q * ku
+				pesos[[2]int{p[0] - 1, p[1]}] -= q * kv
+				pesos[[2]int{p[0] + 1, p[1]}] -= q * kv
+			}
+		}
+		tomas := make([]toma, 0, len(pesos))
+		for p, q := range pesos {
+			if q != 0 {
+				tomas = append(tomas, toma{16 * (p[0]*aw + p[1]), q})
+			}
+		}
+		// Siempre en el mismo orden: el redondeo no puede depender del de un mapa.
+		slices.SortFunc(tomas, func(a, b toma) int { return a.dist - b.dist })
+		r := &tesela{w: t.w, h: t.h, px: make([]float32, len(t.px))}
+		paralelo(0, t.h, t.w*t.h*len(tomas)/8, func(ya, yb int) {
+			for y := ya; y < yb; y++ {
+				convolucionar(r.px[4*y*t.w:][:4*t.w], amp, 4*((y+mg)*aw+mg), tomas)
+			}
+		})
+		(&Lienzo{P: amp}).Liberar()
 		t.mu.Lock()
 		t.fina = r
 		t.mu.Unlock()
 	})
 	return t.fina
-}
-
-// enfocar resta de cada texel ku veces la segunda diferencia en horizontal y kv en vertical, con la tesela repetida.
-func (t *tesela) enfocar(ku, kv float32) {
-	if ku < 1e-4 && kv < 1e-4 {
-		return
-	}
-	px := make([]float32, len(t.px))
-	st := 4 * t.w
-	paralelo(0, t.h, t.w*t.h, func(ya, yb int) {
-		for y := ya; y < yb; y++ {
-			p, o := t.px[y*st:][:st], px[y*st:][:st]
-			a, b := t.px[modEntero(int64(y-1), t.h)*st:][:st], t.px[modEntero(int64(y+1), t.h)*st:][:st]
-			k0 := 1 + 2*ku + 2*kv
-			for i := range o {
-				iz, de := i-4, i+4
-				if iz < 0 {
-					iz += st
-				}
-				if de >= st {
-					de -= st
-				}
-				o[i] = max(0, k0*p[i]-ku*(p[iz]+p[de])-kv*(a[i]+b[i]))
-			}
-		}
-	})
-	t.px = px
 }
 
 // cubica: los pesos de Catmull-Rom para una fracción q. No emborrona, como sí hace la interpolación lineal.

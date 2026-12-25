@@ -360,6 +360,9 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 	if cov != nil && cov.Fil != nil {
 		trabajo = min(trabajo, cov.Util())
 	}
+	if f, ok := p.Fuente.(*fuenteTesela); ok && f.n > 0 {
+		trabajo *= 4 // cada píxel lee varios texeles
+	}
 	if tiempos {
 		cuentaComponer.Add(1)
 		pixComponer.Add(int64(trabajo))

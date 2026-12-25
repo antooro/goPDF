@@ -46,6 +46,36 @@ func (l *ladoRelleno) buscar(x, y int) int {
 
 // apuntarLado guarda los píxeles que cov cubre en parte dentro de r, antes de pintarlos.
 func (c *Lienzo) apuntarLado(cov *Cobertura, r IRect) *ladoRelleno {
+	const alto = 32
+	n := (r.H() + alto - 1) / alto
+	if n < 2 || c.serie || r.W()*r.H() < umbralParalelo {
+		return c.apuntarFilas(cov, r)
+	}
+	// Por franjas, que luego se juntan.
+	partes := make([]*ladoRelleno, n)
+	paralelo(0, n, r.W()*r.H(), func(a, b int) {
+		for i := a; i < b; i++ {
+			y := r.Y0 + i*alto
+			partes[i] = c.apuntarFilas(cov, IRect{r.X0, y, r.X1, min(y+alto, r.Y1)})
+		}
+	})
+	t := 0
+	for _, p := range partes {
+		t += len(p.x)
+	}
+	l := &ladoRelleno{y0: r.Y0, ini: make([]int32, 1, r.H()+1), x: make([]int32, 0, t), a: make([]float32, 0, t),
+		g: make([][2]float32, 0, t), b: make([][4]float32, 0, t)}
+	for _, p := range partes {
+		k := int32(len(l.x))
+		for _, i := range p.ini[1:] {
+			l.ini = append(l.ini, k+i)
+		}
+		l.x, l.a, l.g, l.b = append(l.x, p.x...), append(l.a, p.a...), append(l.g, p.g...), append(l.b, p.b...)
+	}
+	return l
+}
+
+func (c *Lienzo) apuntarFilas(cov *Cobertura, r IRect) *ladoRelleno {
 	l := &ladoRelleno{y0: r.Y0, ini: make([]int32, r.H()+1)}
 	w := cov.R.W()
 	for y := r.Y0; y < r.Y1; y++ {
