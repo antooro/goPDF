@@ -42,7 +42,7 @@ func inflarHasta(datos []byte, n int) []byte {
 			ini = 16
 		}
 		o := salidaTrozo{post: make([]byte, 0, n+1024)}
-		if _, err := descomprimirTrozo(datos, ini, -1, true, &o, 2*n+1<<20); err != nil || len(o.post) < n {
+		if _, err := descomprimirTrozo(datos, ini, -1, true, &o, 2*n+1<<20); err != nil && err != errMucho || len(o.post) < n {
 			return nil
 		}
 		return o.post[:n:n]

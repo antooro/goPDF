@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"slices"
 	"sort"
+	"sync/atomic"
 
 	"golang.org/x/image/font/sfnt"
 )
@@ -43,11 +44,11 @@ func leerTablasTT(b []byte) tablasTT {
 }
 
 // abrirTrueType lee una fuente sfnt incrustada, rehaciéndola si hace falta. Devuelve también sus cmap.
-func abrirTrueType(b []byte) (*sfnt.Font, *cmapsTT) {
+func abrirTrueType(b []byte, pasos *atomic.Int64) (*sfnt.Font, *cmapsTT) {
 	f, err := sfnt.Parse(b)
 	t := leerTablasTT(b)
 	cmaps := leerCmapsTT(t["cmap"])
-	if h := t.montar(); h != nil {
+	if h := t.montar(pasos); h != nil {
 		if r := rehacerTT(h, true); r != nil {
 			if f, err := sfnt.Parse(r); err == nil {
 				cmaps.tt, cmaps.montada = h, true

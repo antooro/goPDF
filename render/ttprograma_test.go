@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math/rand"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fuenteTT hace unas tablas con un glifo cuadrado de lado 100 y el programa dado, a 1000 unidades.
@@ -35,7 +37,7 @@ func TestProgramaTT(t *testing.T) {
 	fpgm := []byte{0xB0, 0, 0x2C, 0x00, 0xB0, 0, 0x3E, 0x2D}
 	prog := []byte{0xB3, 3, 0, 2, 0, 0x2B, 0x2B, 0x30}
 	largo := append(fpgm, bytes.Repeat([]byte{0x18}, minMontadora)...)
-	h := fuenteTT(largo, []byte{0x18}, prog, 3).montar()
+	h := fuenteTT(largo, []byte{0x18}, prog, 3).montar(nil)
 	if h == nil {
 		t.Fatal("no la reconoce")
 	}
@@ -48,7 +50,7 @@ func TestProgramaTT(t *testing.T) {
 			t.Errorf("punto %d: %v", i, z.act[i])
 		}
 	}
-	if fuenteTT(fpgm, nil, prog, 3).montar() != nil {
+	if fuenteTT(fpgm, nil, prog, 3).montar(nil) != nil {
 		t.Error("una fuente normal")
 	}
 }
@@ -82,6 +84,56 @@ func TestProgramaTTAzar(t *testing.T) {
 		c.ejecutar(alea(24), 0)
 	}
 	for range 40 {
-		fuenteTT(append(alea(20), make([]byte, minMontadora)...), alea(20), alea(30), 5).montar()
+		fuenteTT(append(alea(20), make([]byte, minMontadora)...), alea(20), alea(30), 5).montar(nil)
+	}
+}
+
+// Programas que no acaban: cada uno tiene que quedarse sin pasos, haga lo que haga en cada vuelta.
+func TestProgramaTTSinFin(t *testing.T) {
+	sinFin := func(c ...byte) []byte { // c, y un salto al principio
+		d := -(len(c) + 3)
+		return append(c, 0xB8, byte(d>>8), byte(d), 0x1C)
+	}
+	progs := map[string][]byte{
+		"nada":      sinFin(),
+		"shz vacía": sinFin(append([]byte{0xB0, 0, 0x13, 0xB0, 0, 0x11, 0xB0, 1}, bytes.Repeat([]byte{0x37}, 40)...)...),
+		"npush":     sinFin(append(append([]byte{0x40, 255}, make([]byte, 255)...), 0x22)...),
+		"iup":       sinFin(0x30),
+		"flip":      sinFin(0xB0, 0, 0xB8, 0x7F, 0xFF, 0x81),
+		"delta":     sinFin(0xB7, 1, 1, 1, 1, 1, 1, 1, 1, 0xB0, 4, 0x5D),
+	}
+	const n = 32000
+	for nom, p := range progs {
+		for _, gl := range []zonaTT{{}, {act: make([]vecTT, n), ori: make([]vecTT, n), toca: make([]uint8, n), curva: make([]bool, n), fin: make([]int, n)}} {
+			m := abrirMaquinaTT(fuenteTT([]byte{0x18}, nil, nil, 1)).copia()
+			m.gl, m.e = gl, m.prep
+			hecho := make(chan error, 1)
+			t0 := time.Now()
+			go func() { hecho <- m.ejecutar(p, 0) }()
+			select {
+			case err := <-hecho:
+				if err == nil {
+					t.Errorf("%s: sin error", nom)
+				}
+				t.Log(nom, len(gl.act), time.Since(t0))
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%s, %d puntos: no acaba", nom, len(gl.act))
+			}
+		}
+	}
+}
+
+// Entre todas las fuentes de un documento también hay un tope.
+func TestProgramaTTMuchas(t *testing.T) {
+	fpgm := bytes.Repeat([]byte{0x18}, minMontadora)
+	var dados atomic.Int64
+	dados.Store(maxPasosDoc + 1)
+	f := fuenteTT(fpgm, nil, []byte{0x18}, 3)
+	if f.montar(&dados) != nil {
+		t.Error("sigue sin pasos")
+	}
+	dados.Store(0)
+	if f.montar(&dados) == nil || dados.Load() == 0 {
+		t.Error("no los cuenta")
 	}
 }

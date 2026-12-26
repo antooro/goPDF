@@ -118,6 +118,9 @@ func protegido(f func()) (err error) {
 	return nil
 }
 
+// maxSegmentos: ceros, por ejemplo, son segmentos vacíos de 11 octetos, uno tras otro.
+const maxSegmentos = 1 << 18
+
 func (q *deco) flujo(d []byte) {
 	if bytes.HasPrefix(d, []byte("\x97JB2\r\n\x1a\n")) && len(d) > 13 { // un fichero entero, que no debería ser
 		if d[8]&2 == 0 {
@@ -127,7 +130,7 @@ func (q *deco) flujo(d []byte) {
 	}
 	l := &lector{d: d}
 	var ultimo error
-	for len(l.resto()) >= 11 {
+	for n := 0; len(l.resto()) >= 11 && n < maxSegmentos; n++ {
 		s := leerCabecera(l)
 		resto := l.resto()
 		if s.largo == 0xFFFFFFFF {

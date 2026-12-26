@@ -1307,7 +1307,10 @@ func (f *funcionPS) lote(L int) *lotePS {
 func (f *funcionPS) Eval(in, out []float64) {
 	ins := make([][]float64, f.nIn)
 	for k := range ins {
-		ins[k] = []float64{in[k]}
+		ins[k] = []float64{0} // su dominio puede tener más entradas que las que le dan
+		if k < len(in) {
+			ins[k][0] = in[k]
+		}
 	}
 	outs := make([][]float64, f.nOut)
 	for k := range outs {
@@ -1323,6 +1326,12 @@ func (f *funcionPS) Eval(in, out []float64) {
 func (f *funcionPS) EvalLote(ins, outs [][]float64, n int) {
 	if n == 0 {
 		return
+	}
+	if len(ins) < f.nIn {
+		ins = append(make([][]float64, 0, f.nIn), ins...)
+		for ceros := make([]float64, n); len(ins) < f.nIn; {
+			ins = append(ins, ceros)
+		}
 	}
 	l := f.lote(n)
 	defer f.lotes.Put(l)

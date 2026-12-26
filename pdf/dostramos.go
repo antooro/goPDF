@@ -38,6 +38,7 @@ type medioTrozo struct {
 func (m *medioTrozo) empezar(datos []byte, ini, fin int64, o *salidaTrozo, tope int) {
 	m.e, m.o, m.fin, m.tope = poolInf.Get().(*estadoInf), o, fin, tope
 	m.e.f.empezar(datos, ini)
+	m.e.f.tope = tope
 	o.reservar(datos, ini, fin, false)
 }
 
@@ -108,6 +109,10 @@ func (m *medioTrozo) finBloque() bool {
 func (m *medioTrozo) lento() bool {
 	f := &m.e.f
 	if len(m.out)-m.n < 4096 {
+		if m.n > m.tope {
+			m.err = errMucho
+			return false
+		}
 		m.out = crecer(m.out[:m.n], 4096)
 		m.out = m.out[:cap(m.out)]
 	}

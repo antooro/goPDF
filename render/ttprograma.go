@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"sync/atomic"
 )
 
 // Programas de las fuentes TrueType.
@@ -21,8 +22,10 @@ var errTT = errors.New("programa TrueType no válido")
 
 const (
 	maxPasosGlifo  = 1 << 20
-	maxPasosFuente = 1 << 27 // entre todos los glifos
+	maxPasosFuente = 1 << 27 // entre todos los glifos de una
+	maxPasosDoc    = 1 << 29 // entre todas las fuentes de un documento
 	maxPilaTT      = 1 << 14
+	maxGlyf        = 1 << 28
 	minMontadora   = 16 << 10 // octetos de fpgm
 )
 
@@ -197,6 +200,7 @@ func (m *maquinaTT) glifo(g, hondo int) (z zonaTT, fan [4]vecTT, err error) {
 		if z, prog, err = puntosTT(d, nc); err != nil {
 			return z, fan, err
 		}
+		m.gastar(4 * len(z.act)) // muchos glifos pueden ser los mismos octetos
 	} else {
 		mas := true
 		i := 10
@@ -428,12 +432,16 @@ func escribirTT(out []byte, z *zonaTT, dx float64) []byte {
 }
 
 // montar devuelve las tablas con los glifos ya ejecutados si la fuente es de las que los monta su programa, o nil.
-func (t tablasTT) montar() tablasTT {
-	if len(t["fpgm"]) < minMontadora {
+// dados son los pasos que llevan todas las del documento, que puede traer miles (nil: no se cuentan).
+func (t tablasTT) montar(dados *atomic.Int64) tablasTT {
+	if len(t["fpgm"]) < minMontadora || dados != nil && dados.Load() > maxPasosDoc {
 		return nil
 	}
 	m := abrirMaquinaTT(t)
 	if m == nil {
+		if dados != nil {
+			dados.Add(maxPasosGlifo)
+		}
 		return nil
 	}
 	be := binary.BigEndian
@@ -449,12 +457,16 @@ func (t tablasTT) montar() tablasTT {
 	}
 	hechos := make([][]byte, len(hay))
 	paralelo(0, len(hay), umbralParalelo, func(a, b int) {
-		quedan := maxPasosFuente / len(hay) * (b - a)
-		for k := a; k < b && quedan > 0; k++ {
+		pasos := maxPasosFuente / len(hay) * (b - a)
+		for k := a; k < b && pasos > 0 && (dados == nil || dados.Load() <= maxPasosDoc); k++ {
 			g := hay[k]
 			c := m.copia()
 			z, fan, err := c.glifo(g, 0)
-			quedan -= maxPasosGlifo - c.pasos + len(m.crep.act) + len(m.cvt)/8 + 4*len(m.mem)
+			n := maxPasosGlifo - c.pasos + len(m.crep.act) + len(m.cvt)/8 + 4*len(m.mem)
+			pasos -= n
+			if dados != nil {
+				dados.Add(int64(n))
+			}
 			if err == nil && len(z.fin) > 0 {
 				hechos[k] = escribirTT(nil, &z, -fan[0].x) // desde el origen que deja
 			}
@@ -471,6 +483,9 @@ func (t tablasTT) montar() tablasTT {
 		d := hechos[k]
 		if k++; d == nil {
 			d = t.datosGlifo(g)
+		}
+		if len(glyf)+len(d) > maxGlyf {
+			return nil // muchos glifos en los mismos octetos: por separado no caben
 		}
 		glyf = append(glyf, d...)
 		glyf = append(glyf, make([]byte, -len(glyf)&3)...)
@@ -626,6 +641,7 @@ func (m *maquinaTT) ejecutar(p []byte, hondo int) error {
 			if o == 0x40 {
 				d = d[1:]
 			}
+			m.gastar(len(d) / 8)
 			for _, b := range d {
 				m.mete(int(b))
 			}
@@ -634,6 +650,7 @@ func (m *maquinaTT) ejecutar(p []byte, hondo int) error {
 			if o == 0x41 {
 				d = d[1:]
 			}
+			m.gastar(len(d) / 16)
 			for ; len(d) >= 2; d = d[2:] {
 				m.mete(int(int16(binary.BigEndian.Uint16(d))))
 			}
@@ -1028,8 +1045,9 @@ func (m *maquinaTT) ejecutar(p []byte, hondo int) error {
 				}
 			}
 		case o == 0x81 || o == 0x82: // FLIPRGON, FLIPRGOFF
-			b, a := m.saca(), m.saca()
-			for ; a >= 0 && a <= b && a < len(m.gl.curva); a++ {
+			b, a := min(m.saca(), len(m.gl.curva)-1), max(m.saca(), 0)
+			m.gastar(b - a)
+			for ; a <= b; a++ {
 				m.gl.curva[a] = o == 0x81
 			}
 		case o == 0x86 || o == 0x87: // SDPVTL
@@ -1077,6 +1095,10 @@ func (m *maquinaTT) ejecutar(p []byte, hondo int) error {
 }
 
 func absI(v int) int { return max(v, -v) }
+
+// gastar apunta el trabajo de una instrucción que recorre n cosas. Nunca devuelve pasos: un programa que los ganara no
+// acabaría nunca. Y recorrer nada también cuesta (un contorno vacío, por ejemplo: puede haber miles).
+func (m *maquinaTT) gastar(n int) { m.pasos -= max(n, 1) }
 
 // vueltas gasta el contador de repeticiones: cuántos puntos saca de la pila la instrucción.
 func (m *maquinaTT) vueltas() int {
@@ -1241,12 +1263,12 @@ func (m *maquinaTT) desplazar(o byte) {
 		}
 		b = z2.fin[c] + 1
 	} else if z2 == &m.gl {
-		b -= 4 // sin los fantasmas
+		b = max(b-4, 0) // sin los fantasmas; en prep no hay ni eso
 	}
 	if !ok {
 		return
 	}
-	m.pasos -= b - a
+	m.gastar(b - a)
 	for i := a; i < b; i++ {
 		if z != z2 || i != r {
 			m.llevar(z2, i, d, o < 0x36)
@@ -1283,6 +1305,7 @@ func (m *maquinaTT) delta(o byte) {
 	e := &m.e
 	salto := map[byte]int{0x5D: 0, 0x71: 16, 0x72: 32, 0x73: 0, 0x74: 16, 0x75: 32}[o]
 	n := min(m.saca(), len(m.pila)/2)
+	m.gastar(n)
 	for range n {
 		a, arg := m.saca(), m.saca()
 		if m.ppem != e.base+salto+arg>>4&15 {
@@ -1322,7 +1345,7 @@ func (m *maquinaTT) iup(eje int) {
 				break
 			}
 		}
-		m.pasos -= n
+		m.gastar(n)
 		if pri < 0 {
 			ini = fin + 1
 			continue

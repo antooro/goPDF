@@ -47,7 +47,7 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	if v, ok := pdf.Int(d.Resolver(s.Dict["WMode"])); ok {
 		c.vertical = v == 1
 	}
-	b, _ := pdf.Decodificar(s, d)
+	b, _ := pdf.DecodificarAcotado(s, d)
 	c.leer(b)
 	c.rangos = sinSolapes(c.rangos)
 	return c

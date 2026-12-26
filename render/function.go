@@ -86,7 +86,7 @@ func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
 		if st == nil {
 			return nil
 		}
-		b, err := pdf.Decodificar(st, d)
+		b, err := pdf.DecodificarAcotado(st, d)
 		if err != nil {
 			return nil
 		}
@@ -232,7 +232,7 @@ func leerMuestreada(d *pdf.Doc, st *pdf.Stream, dom, rng []float64) Funcion {
 	if len(dec) < 2*n {
 		dec = rng
 	}
-	datos, err := pdf.Decodificar(st, d)
+	datos, err := pdf.DecodificarAcotado(st, d)
 	if err != nil {
 		return nil
 	}

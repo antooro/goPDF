@@ -18,7 +18,7 @@ func leerJBIG2(d *pdf.Doc, s *pdf.Stream, w, h int) []byte {
 	if _, prm := d.UltimoFiltro(s); prm != nil {
 		if g := d.Str(prm["JBIG2Globals"]); g != nil {
 			if r, err := d.Lector(g); err == nil {
-				comunes, _ = io.ReadAll(r)
+				comunes, _ = io.ReadAll(io.LimitReader(r, int64(g.Tope())))
 			}
 		}
 	}

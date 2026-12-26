@@ -225,7 +225,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			f.sf, f.prog, f.cmaps = fuenteIncrustada(d, fdesc)
 			switch m := d.Resolver(cid["CIDToGIDMap"]).(type) {
 			case *pdf.Stream:
-				b, _ := pdf.Decodificar(m, d)
+				b, _ := pdf.DecodificarAcotado(m, d)
 				f.cidGid = make([]uint16, len(b)/2)
 				for i := range f.cidGid {
 					f.cidGid[i] = uint16(b[2*i])<<8 | uint16(b[2*i+1])
@@ -325,7 +325,7 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, 
 		if s == nil {
 			continue
 		}
-		b, err := pdf.Decodificar(s, d)
+		b, err := pdf.DecodificarAcotado(s, d)
 		if err != nil || len(b) == 0 {
 			continue
 		}
@@ -334,7 +334,7 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, 
 		if bytes.HasPrefix(b, []byte("%!")) || b[0] == 0x80 {
 			p, err = leerType1(b)
 		} else {
-			if f, cm := abrirTrueType(b); f != nil {
+			if f, cm := abrirTrueType(b, &d.PasosFuentes); f != nil {
 				return f, nil, cm
 			}
 			if cff := leerTablasTT(b)["CFF "]; cff != nil { // OpenType que sfnt no entiende: su CFF

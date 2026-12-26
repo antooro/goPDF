@@ -13,7 +13,7 @@ func leerAUnicode(d *pdf.Doc, o any, cm *cmap) map[int]rune {
 	if !ok {
 		return nil
 	}
-	b, _ := pdf.Decodificar(s, d)
+	b, _ := pdf.DecodificarAcotado(s, d)
 	t := map[int]rune{}
 	poner := func(cod string, v uint32, r rune) {
 		c := make([]byte, len(cod))

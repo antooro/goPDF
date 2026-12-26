@@ -81,7 +81,7 @@ func abrirSis(llano string) *fuenteSis {
 	}
 	var f *fuenteSis
 	if b, err := os.ReadFile(ruta); err == nil {
-		if sf, cm := abrirTrueType(b); sf != nil {
+		if sf, cm := abrirTrueType(b, nil); sf != nil {
 			f = &fuenteSis{sf, cm}
 		}
 	}
@@ -114,7 +114,7 @@ func abrirEstandar(llano string, k int) *fuenteSis {
 		cara := c.nombre + c.caras[k]
 		f, ya := s.leidas[cara]
 		if !ya {
-			if sf, cm := abrirTrueType(leerCara("/System/Library/Fonts/"+c.nombre+".ttc", cara)); sf != nil {
+			if sf, cm := abrirTrueType(leerCara("/System/Library/Fonts/"+c.nombre+".ttc", cara), nil); sf != nil {
 				f = &fuenteSis{sf, cm}
 			}
 			s.leidas[cara] = f

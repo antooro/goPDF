@@ -141,7 +141,7 @@ func espacioICC(d *pdf.Doc, s *pdf.Stream, n int) EspacioColor {
 		return e
 	}
 	var e EspacioColor
-	if b, _ := pdf.Decodificar(s, d); len(b) > 132 {
+	if b, _ := pdf.DecodificarAcotado(s, d); len(b) > 132 {
 		if p := leerICC(b, n); p != nil {
 			e = p.simple()
 		}

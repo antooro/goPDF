@@ -44,8 +44,11 @@ type Doc struct {
 	cif      *cifrado       // nil si no está cifrado
 	buscados atomic.Int32   // ver buscarObj
 	mirados  atomic.Int64   // octetos leídos por leerDirecto (ver topeMirados)
-	paginas  *arbol
-	Aparte   sync.Map // lo que quiera guardar por objeto quien dibuja
+
+	// PasosFuentes: los que llevan dados los programas de sus fuentes TrueType. Los cuenta quien los ejecuta.
+	PasosFuentes atomic.Int64
+	paginas      *arbol
+	Aparte       sync.Map // lo que quiera guardar por objeto quien dibuja
 	// Tras PrecargarObjStms: object streams por número de objeto.
 	precarga sync.Once
 	stmDir   []*objStm
@@ -293,7 +296,7 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 	if !ok {
 		return nil, errors.New("xref stream: no es un stream")
 	}
-	datos, err := Decodificar(s, nil)
+	datos, err := DecodificarAcotado(s, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -757,7 +760,7 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 	copia := *s
 	s = &copia
 	s.Dict = dic
-	datos, err := Decodificar(s, d)
+	datos, err := DecodificarAcotado(s, d)
 	if err != nil {
 		st.err = err
 		return

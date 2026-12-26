@@ -395,7 +395,7 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 			case pdf.String:
 				tabla = []byte(t)
 			case *pdf.Stream:
-				tabla, _ = pdf.Decodificar(t, d)
+				tabla, _ = pdf.DecodificarAcotado(t, d)
 			}
 			return &esIndexado{base: base, hival: hi, tabla: tabla}
 		case "Separation":

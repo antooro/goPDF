@@ -73,7 +73,7 @@ func TestTrueTypeRecortada(t *testing.T) {
 		if _, err := sfnt.Parse(b); err == nil {
 			t.Errorf("%s: sfnt ya la lee; la prueba no prueba nada", nombre)
 		}
-		f, _ := abrirTrueType(b)
+		f, _ := abrirTrueType(b, nil)
 		if f == nil {
 			t.Errorf("%s: no se abre", nombre)
 			continue
@@ -115,7 +115,7 @@ func TestTrueTypeRota(t *testing.T) {
 			b[r.Intn(1+r.Intn(len(b)))] = byte(r.Intn(256))
 		}
 		b = b[:len(b)-r.Intn(2)*r.Intn(len(b))]
-		f, c := abrirTrueType(b)
+		f, c := abrirTrueType(b, nil)
 		if c != nil {
 			for code := 0; code < 256; code++ {
 				c.simbolo(code)

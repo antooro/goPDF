@@ -3,6 +3,7 @@ package pdf
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"math/bits"
 	"runtime"
 	"sync"
@@ -358,6 +359,7 @@ type inflador struct {
 	fijas    bool
 	copias   int // de cada 1<<15 símbolos, cuántos se espera que sean copias, por el largo de sus códigos
 	descanso int // cuántos bloques más van sin tabla de tramos, porque en uno no servía
+	tope     int // si no es 0: con más de esto en la salida se para, con errMucho, y se puede seguir (ver cuerpo)
 	tramos   tablaTramos
 }
 
@@ -517,6 +519,13 @@ func bloque[T uint16 | byte](f *inflador, tipo int, out []T, inicio int, sinVent
 		}
 		return out, nil
 	}
+	return cuerpo(f, out, sinVentana)
+}
+
+// cuerpo lee los símbolos de un bloque comprimido, desde el principio o desde donde se paró con errMucho: un solo bloque de
+// 1 MB puede dar 1 GB, y no se puede esperar a que acabe para ver que no cabe.
+func cuerpo[T uint16 | byte](f *inflador, out []T, sinVentana bool) ([]T, error) {
+	l := &f.l
 	if f.descanso > 0 {
 		f.descanso--
 	} else if f.copias >= minCopias && len(l.b)-l.pos > minTramos {
@@ -595,6 +604,9 @@ func porTramos[T uint16 | byte](f *inflador, out []T, sinVentana bool) ([]T, err
 			l.buf, l.nbit, l.pos = buf, nbit, pos
 		}
 		if o+300 > len(out) {
+			if f.tope > 0 && o > f.tope {
+				return out[:o], errMucho
+			}
 			out = crecer(out[:o], 300)
 			out = out[:cap(out)]
 		}
@@ -712,6 +724,10 @@ func huffman[T uint16 | byte](f *inflador, out []T, sinVentana bool) ([]T, error
 	}
 	for {
 		if o+300 > len(out) {
+			if f.tope > 0 && o > f.tope {
+				guardar()
+				return out[:o], errMucho
+			}
 			out = crecer(out[:o], 300)
 			out = out[:cap(out)]
 		}
@@ -1023,7 +1039,11 @@ func buscarBloque(datos []byte, desde, hasta int64) int64 {
 			continue
 		}
 		prueba = prueba[:0]
+		f.tope = maxPrueba
 		prueba, err = bloque(f, 2, prueba, 0, false)
+		if err == errMucho {
+			return bit // si no fuera un bloque, habría fallado mucho antes
+		}
 		if err != nil || len(prueba) < 1024 {
 			continue
 		}
@@ -1033,7 +1053,7 @@ func buscarBloque(datos []byte, desde, hasta int64) int64 {
 			continue
 		}
 		if tipo2 != 0 {
-			if prueba, err = bloque(f, tipo2, prueba, 0, false); err != nil {
+			if prueba, err = bloque(f, tipo2, prueba, 0, false); err != nil && err != errMucho {
 				continue
 			}
 		}
@@ -1384,7 +1404,7 @@ func descomprimirTrozo(datos []byte, ini, fin int64, primero bool, o *salidaTroz
 
 func (f *inflador) empezar(datos []byte, ini int64) {
 	f.l = lectorBits{b: datos}
-	f.fijas = false
+	f.fijas, f.tope = false, 0
 	f.l.ponerEn(ini)
 }
 
@@ -1427,6 +1447,7 @@ func (o *salidaTrozo) aBytes() bool {
 
 // trozo sigue en o desde el comienzo de un bloque, con marcas o (enBytes) sin ellas.
 func (f *inflador) trozo(o *salidaTrozo, fin int64, enBytes bool, tope int) (bool, error) {
+	f.tope = tope
 	for {
 		if fin >= 0 {
 			p := f.l.bitActual()
@@ -1469,6 +1490,9 @@ func (f *inflador) trozo(o *salidaTrozo, fin int64, enBytes bool, tope int) (boo
 // deprisa.
 const maxPorTrozo = 24 << 20
 
+// maxPrueba: lo que se lee de un bloque, como mucho, para saber si lo es.
+const maxPrueba = 4 << 20
+
 // reservaTrozo: la salida que se reserva para un trozo de tam bytes, con sitio para los que acaban en un bloque tardío y
 // los que se comprimen algo más de lo normal.
 func reservaTrozo(tam int) int { return 12 * tam }
@@ -1493,22 +1517,29 @@ func inflarSecuencialDesde(datos []byte, ini int64, antes []byte, off int64, con
 	e := poolInf.Get().(*estadoInf)
 	defer func() { e.f.l.b = nil; poolInf.Put(e) }()
 	f := &e.f
-	f.l = lectorBits{b: datos}
-	f.fijas = false
-	f.l.ponerEn(ini)
 	const entrega = 4 << 20
+	f.empezar(datos, ini)
+	f.tope = entrega
 	out := make([]byte, 0, min(4*len(datos), 2*entrega)+ventana)
 	out = append(out, antes...)
 	off -= int64(len(antes))
-	dado := len(antes) // out[0] es el byte off; out[:dado] ya está entregado
+	dado := len(antes)            // out[0] es el byte off; out[:dado] ya está entregado
+	ultimo, medio := false, false // el bloque que se lee es el último; se ha parado a medias
 	for {
-		tipo, final, err := f.cabecera()
-		if err != nil {
+		var err error
+		if medio {
+			out, err = cuerpo(f, out, true)
+		} else {
+			var tipo int
+			if tipo, ultimo, err = f.cabecera(); err != nil {
+				return 0, err
+			}
+			out, err = bloque(f, tipo, out, 0, true)
+		}
+		if medio = err == errMucho; err != nil && !medio {
 			return 0, err
 		}
-		if out, err = bloque(f, tipo, out, 0, true); err != nil {
-			return 0, err
-		}
+		final := ultimo && !medio
 		if final || len(out) >= entrega {
 			consumir(off+int64(dado), out[dado:])
 			if final {
@@ -1590,7 +1621,10 @@ func completoODist(long []uint8) bool {
 
 // InflarRapido descomprime entero un flujo zlib o deflate crudo, en un solo hilo. Ante cualquier error
 // devuelve error (y quien llama usa el lector tolerante).
-func InflarRapido(datos []byte) ([]byte, error) {
+func InflarRapido(datos []byte) ([]byte, error) { return inflarRapido(datos, math.MaxInt) }
+
+// inflarRapido: con más de tope, solo los primeros.
+func inflarRapido(datos []byte, tope int) ([]byte, error) {
 	if len(datos) > umbralParalelo {
 		// En paralelo, sobre un búfer reservado de una vez; lo que no quepa va aparte y se junta al final.
 		out := make([]byte, 6*len(datos))
@@ -1614,7 +1648,14 @@ func InflarRapido(datos []byte) ([]byte, error) {
 			return nil, err
 		}
 		if total <= int64(len(out)) {
-			return out[:total], nil
+			return out[:min(total, int64(tope))], nil
+		}
+		if total > int64(tope) {
+			out, fuera.partes = nil, nil
+			if out = inflarHasta(datos, tope); out == nil {
+				return nil, errDeflate
+			}
+			return out, nil
 		}
 		todo := make([]byte, total)
 		if !fuera.tirado {
@@ -1631,10 +1672,10 @@ func InflarRapido(datos []byte) ([]byte, error) {
 		ini = 16
 	}
 	o := salidaTrozo{post: make([]byte, 0, 4*len(datos)+1024)}
-	if _, err := descomprimirTrozo(datos, ini, -1, true, &o, 1<<62); err != nil {
+	if _, err := descomprimirTrozo(datos, ini, -1, true, &o, tope); err != nil && err != errMucho {
 		return nil, err
 	}
-	return o.post, nil
+	return o.post[:min(len(o.post), tope)], nil
 }
 
 // tamTrozoInflar: bytes comprimidos por trozo en InflarParalelo. Con más, los búferes (que se estrenan enteros) son mayores

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 )
 
 // Filtros de un stream, ya resueltos: nombre y parámetros de cada uno.
@@ -96,6 +97,9 @@ func (d *Doc) Lector(s *Stream) (io.Reader, error) {
 			if k != len(fs)-1 {
 				return nil, fmt.Errorf("filtro de imagen %s en medio de la cadena", f)
 			}
+			if k > 0 {
+				r = io.LimitReader(r, int64(s.Tope()))
+			}
 			return r, nil
 		default:
 			return nil, fmt.Errorf("filtro no soportado: %s", f)
@@ -107,14 +111,29 @@ func (d *Doc) Lector(s *Stream) (io.Reader, error) {
 	return r, nil
 }
 
+// Tope: lo que se lee, como mucho, de un stream que no es el contenido de una página ni las muestras de una imagen: una
+// fuente, una función, un perfil, una imagen comprimida dentro de otro filtro... Uno de 1 MB puede dar 1 GB, que hay que
+// guardar entero, y ninguno de verdad se comprime tanto.
+func (s *Stream) Tope() int { return max(128<<20, 100*len(s.Raw)) }
+
+// DecodificarAcotado es Decodificar sin pasar de Tope: lo demás se deja.
+func DecodificarAcotado(s *Stream, d *Doc) ([]byte, error) {
+	if s == nil {
+		return nil, errors.New("stream nulo")
+	}
+	return decodificar(s, d, s.Tope())
+}
+
 // Decodificar devuelve los datos del stream con sus filtros aplicados.
-func Decodificar(s *Stream, d *Doc) ([]byte, error) {
+func Decodificar(s *Stream, d *Doc) ([]byte, error) { return decodificar(s, d, math.MaxInt) }
+
+func decodificar(s *Stream, d *Doc, tope int) ([]byte, error) {
 	if s == nil {
 		return nil, errors.New("stream nulo")
 	}
 	// Atajo: un único FlateDecode sin predictor, con el inflador propio.
 	if fs, ps := d.filtros(s); len(fs) == 1 && (fs[0] == "FlateDecode" || fs[0] == "Fl") && sinPredictor(d, ps[0]) {
-		if b, err := InflarRapido(s.Raw); err == nil {
+		if b, err := inflarRapido(s.Raw, tope); err == nil {
 			return b, nil
 		}
 	}
@@ -134,7 +153,7 @@ func Decodificar(s *Stream, d *Doc) ([]byte, error) {
 	}
 	var buf bytes.Buffer
 	buf.Grow(len(s.Raw) * 4)
-	_, err = io.Copy(&buf, r)
+	_, err = io.Copy(&buf, io.LimitReader(r, int64(tope)))
 	if err != nil && buf.Len() == 0 {
 		return nil, err
 	}
