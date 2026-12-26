@@ -378,8 +378,8 @@ func integrar(acc []float32, rng []int32, out []float32, w, h, ya, yb int, modo 
 		fila := acc[y*st+x0 : y*st+st]
 		o := out[y*w+x0 : y*w+w]
 		w := x1 - x0
-		var s float32
 		if modo == modoDensidad {
+			var s float32
 			for x := 0; x < w; x++ {
 				s += fila[x]
 				t := s
@@ -390,8 +390,9 @@ func integrar(acc []float32, rng []int32, out []float32, w, h, ya, yb int, modo 
 			}
 			continue
 		}
+		n, s := integrarVarios(fila, o, w, modo == modoParImpar)
 		if modo == modoParImpar {
-			for x := 0; x < w; x++ {
+			for x := n; x < w; x++ {
 				s += fila[x]
 				t := s
 				if t < 0 {
@@ -404,7 +405,7 @@ func integrar(acc []float32, rng []int32, out []float32, w, h, ya, yb int, modo 
 				o[x] = t
 			}
 		} else {
-			for x := 0; x < w; x++ {
+			for x := n; x < w; x++ {
 				s += fila[x]
 				t := s
 				if t < 0 {
