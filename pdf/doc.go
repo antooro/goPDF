@@ -196,6 +196,9 @@ func (d *Doc) leerXref() error {
 			}
 		}
 		prev, ok := Int(tr["Prev"])
+		if r, mal := tr["Prev"].(Ref); mal { // «/Prev 1234 0 R»: el número es la posición
+			prev, ok = r.N, true
+		}
 		if !ok {
 			break
 		}

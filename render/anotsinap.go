@@ -68,6 +68,21 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 			b.WriteString("h ")
 		}
 		b.WriteString(map[[2]bool]string{{true, true}: "B", {true, false}: "f", {false, true}: "S"}[[2]bool{hayR, hayT}])
+	case "Link": // el recuadro, solo si el PDF lo pide: casi ninguno quiere el negro que da la norma por defecto
+		if a["BS"] == nil && a["Border"] == nil || ancho <= 0 || r[2] <= r[0] || r[3] <= r[1] {
+			return nil
+		}
+		if c := d.Arr(a["C"]); a["C"] != nil && len(c) == 0 { // sin color: transparente
+			return nil
+		}
+		color("C", trazo)
+		if bs := d.Dic(a["BS"]); bs != nil && d.Nombre(bs["S"]) == "U" {
+			fmt.Fprintf(&b, "%g w %g %g m %g %g l S", ancho, r[0], r[1]+ancho/2, r[2], r[1]+ancho/2)
+			break
+		}
+		// El trazo, centrado en el borde de /Rect, como hacen los lectores.
+		fmt.Fprintf(&b, "%g w %s\n%g %g %g %g re S", ancho, guiones, r[0], r[1], r[2]-r[0], r[3]-r[1])
+		r[0], r[1], r[2], r[3] = r[0]-ancho/2, r[1]-ancho/2, r[2]+ancho/2, r[3]+ancho/2
 	case "Highlight", "Underline", "StrikeOut", "Squiggly":
 		q := d.Nums(a["QuadPoints"])
 		if len(q) < 8 {

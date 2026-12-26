@@ -26,6 +26,12 @@ func TestAnotacionesSinApariencia(t *testing.T) {
 		{"/Subtype /Square /IC [0 0 1] /AP << >>", 50, 50, bl},
 		{"/Subtype /Square /IC [0 0 1] /F 2", 50, 50, bl},
 		{"/Subtype /Text", 50, 50, bl},
+		{"/Subtype /Link /C [1 0 0] /Border [0 0 6]", 8, 50, ro},
+		{"/Subtype /Link /C [1 0 0] /Border [0 0 6]", 50, 50, bl},
+		{"/Subtype /Link /C [1 0 0] /Border [0 0 0]", 10, 50, bl},
+		{"/Subtype /Link /C [1 0 0]", 10, 50, bl},
+		{"/Subtype /Link /C [1 0 0] /BS << /W 6 /S /U >>", 50, 87, ro},
+		{"/Subtype /Link /C [1 0 0] /BS << /W 6 /S /U >>", 13, 50, bl},
 	} {
 		d := pdfAnotaciones(t, "5 0 R", "<< /Type /Annot /Rect [10 10 90 90] "+c.anot+" >>")
 		p, err := d.Pagina(1)

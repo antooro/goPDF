@@ -273,7 +273,10 @@ func (f *Tipo) cidDe(code int) int {
 	if r >= ' ' && r <= '~' && f.media > 0 {
 		return f.media + int(r-' ')
 	}
-	return f.asia.cid(r)
+	if c := f.asia.cid(r); c != 0 || r < ' ' || r > '~' {
+		return c
+	}
+	return 1 + int(r-' ') // sin fuente de la colección: en todas, el ASCII proporcional son los CID 1 a 95
 }
 
 // cidMedia: el CID del espacio de ancho mitad en los CMap que ponen así el ASCII, o 0 si lo ponen proporcional.
