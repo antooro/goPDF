@@ -39,8 +39,9 @@ type contenidoDec struct {
 }
 
 // maxBytesCaches: lo que pueden guardar las cachés de una página para otra. Sin tope, un documento con una foto por
-// página las retendría todas hasta cerrarlo.
-var maxBytesCaches = 256 << 20
+// página las retendría todas hasta cerrarlo. Lo que comparten las páginas (fondos, logotipos) se usa en todas y no se va;
+// con más sitio, en 300 documentos enteros, no se gana tiempo y se gasta un tercio más de memoria.
+var maxBytesCaches = 32 << 20
 
 // podar quita de m lo que se usó por última vez en la página pag.
 func podar[K comparable, V any](m map[K]V, pag uint32, uso func(V) uint32) {
