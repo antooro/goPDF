@@ -91,8 +91,9 @@ type Interprete struct {
 	fondo *Lienzo
 	// enBandas: dibuja una banda de la página (ver dibujarPorBandas). Las cachés cuyo contenido depende de
 	// quién las llena primero (grupos, teselas) no se usan: ver salirDeBandas.
-	enBandas *controlBandas
-	enCopia  bool // dibuja una copia para las cachés (ver copiaBandas)
+	enBandas  *controlBandas
+	vecesHora int  // operadores desde que empezó la banda (ver mirarHora)
+	enCopia   bool // dibuja una copia para las cachés (ver copiaBandas)
 	// En una banda, lo que se puede saltar del contenido en curso, o lo que se va apuntando de él (ver saltos.go).
 	saltos *saltosContenido
 	apunte *apunteSaltos
@@ -421,6 +422,7 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 		} else {
 			it.operador(op, ops[:n])
 		}
+		it.mirarHora()
 		n = 0
 	}
 	it.vaciarPend()

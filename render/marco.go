@@ -3,6 +3,7 @@ package render
 import (
 	"math"
 	"sync"
+	"unsafe"
 )
 
 // Recortes rectangulares con los bordes a mitad de píxel: lo normal en un PDF, porque los recortes se escriben
@@ -98,14 +99,32 @@ func masLlena(a []float32) (r [2]int32) {
 	ini := 0
 	for x := 0; x <= len(a); x++ {
 		if x < len(a) && a[x] >= 1 {
+			x += iguales(a[x+1:], 1)
 			continue
 		}
 		if int32(x-ini) > r[1]-r[0] {
 			r = [2]int32{int32(ini), int32(x)}
 		}
+		if x < len(a) && a[x] == 0 {
+			x += iguales(a[x+1:], 0)
+		}
 		ini = x + 1
 	}
 	return r
+}
+
+// iguales cuenta, de ocho en ocho, los primeros valores de a que son justo v.
+func iguales(a []float32, v float32) int {
+	k := uint64(math.Float32bits(v))
+	k |= k << 32
+	n := 0
+	for ; n+8 <= len(a); n += 8 {
+		p := (*[4]uint64)(unsafe.Pointer(&a[n]))
+		if (p[0]^k)|(p[1]^k)|(p[2]^k)|(p[3]^k) != 0 {
+			break
+		}
+	}
+	return n
 }
 
 // marcoHecho es lo que comparten los recortes con el mismo rectángulo: hay documentos que ponen el de la página delante

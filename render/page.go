@@ -206,12 +206,14 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 // existir, ni sus fallos de página ni sus pasadas por memoria. Cada píxel recibe lo mismo y en el mismo
 // orden que en el lienzo entero (el recorte a la franja no cambia la cobertura de un píxel).
 var (
-	minPixBandas       = 4 << 20 // píxeles de la página para ir por bandas
-	maxContenidoBandas = 1 << 20 // bytes de contenido (comprimido) como mucho: se ejecuta una vez por banda
+	minPixBandas       = 4 << 20               // píxeles de la página para ir por bandas
+	minPixCopias       = 1 << 19               // lo mismo, si lleva imágenes, grupos o patrones (ver recursosBandas)
+	maxPocosBandas     = 30 * time.Millisecond // lo que se prueba así una página de menos de minPixBandas
+	maxContenidoBandas = 1 << 20               // bytes de contenido (comprimido) como mucho: se ejecuta una vez por banda
 	// La segunda banda se cronometra: si (su tiempo x bandas / hilos) pasa de esto, el
 	// contenido es caro de ejecutar (repetirlo por banda saldría peor) y se dibuja la página entera.
 	maxEstimadoBandas = 100 * time.Millisecond
-	bytesBanda        = 4 << 20 // tamaño del lienzo de una banda, o la mitad (ver llevaCopias)
+	bytesBanda        = 4 << 20 // tamaño del lienzo de una banda, o la mitad (ver recursosBandas)
 	sinBandas         = os.Getenv("GOPDF_SINBANDAS") != ""
 	sinGuia           = os.Getenv("GOPDF_SINGUIA") != ""
 )
@@ -247,6 +249,7 @@ type controlBandas struct {
 	salir   atomic.Bool  // se usó una caché que depende del orden: la página, entera
 	copias  atomic.Int32 // teselas y grupos guardados (ver copiaBandas)
 	pixeles float64      // los de la página
+	hasta   time.Time    // si no es cero: pasada esta hora, la página, entera
 	saltos  almacenSaltos
 }
 
@@ -296,6 +299,17 @@ func (it *Interprete) claveExacta(m Matriz) Matriz {
 	return m
 }
 
+// mirarHora deja las bandas si la página ya ha gastado lo que tenía para ir así. Se llama tras cada operador.
+func (it *Interprete) mirarHora() {
+	b := it.enBandas
+	if b == nil || b.hasta.IsZero() {
+		return
+	}
+	if it.vecesHora++; it.vecesHora&15 == 0 && time.Now().After(b.hasta) {
+		it.salirDeBandas()
+	}
+}
+
 // salirDeBandas, en una banda, la abandona: lo que viene usa una caché cuyo contenido depende de quién la
 // llena primero (en la página entera, el orden del contenido; en bandas, la carrera entre hilos). Se marca
 // *enBandas y la página se dibuja entera, como si no hubiera bandas.
@@ -306,40 +320,76 @@ func (it *Interprete) salirDeBandas() {
 	}
 }
 
-// llevaCopias dice si unos recursos, o los de sus formularios, tienen imágenes, patrones, grupos de transparencia o
-// máscaras suaves.
-// Pintarlos recorre el lienzo varias veces, y va mejor si la banda cabe en la caché del núcleo. En lo demás casi todo el
-// tiempo es estrenar memoria y repetir el contenido, y cuantas menos bandas, mejor.
-func llevaCopias(d *pdf.Doc, recursos pdf.Dict, prof int, vistos map[*pdf.Stream]bool) bool {
+// recursosBandas es lo que hay que saber de los recursos de una página, y de los de sus formularios, para ir por bandas.
+type recursosBandas struct {
+	// Hay imágenes, patrones, grupos de transparencia o máscaras suaves. Pintarlos recorre el lienzo varias veces, y va
+	// mejor si la banda cabe en la caché del núcleo. En lo demás casi todo el tiempo es estrenar memoria y repetir el
+	// contenido, y cuantas menos bandas, mejor.
+	copias bool
+	// Hay algo que cada banda tendría que repetir casi entero, y que en la página entera ya se reparte entre los hilos:
+	// mallas, degradados que son una función de cada píxel o formularios dentro de formularios a muchos niveles.
+	repite bool
+
+	vistos map[*pdf.Stream]bool
+}
+
+const maxNivelesBandas = 4
+
+func (b *recursosBandas) mirar(d *pdf.Doc, recursos pdf.Dict, nivel int) {
+	if nivel > maxNivelesBandas {
+		b.repite = true
+		return
+	}
+	sombra := func(o any) {
+		dic := d.Dic(o)
+		if s := d.Str(o); s != nil {
+			dic = s.Dict
+		}
+		if t, _ := pdf.Num(d.Resolver(dic["ShadingType"])); t == 1 || t >= 4 {
+			b.repite = true
+		}
+	}
+	for _, o := range d.Dic(recursos["Shading"]) {
+		sombra(o)
+	}
 	for _, o := range d.Dic(recursos["Pattern"]) {
 		if s := d.Str(o); s != nil {
-			return true
+			b.copias = true
+		} else if p := d.Dic(o); p != nil {
+			sombra(p["Shading"])
 		}
 	}
 	for _, o := range d.Dic(recursos["ExtGState"]) {
 		if d.Dic(d.Dic(o)["SMask"]) != nil {
-			return true
+			b.copias = true
 		}
 	}
 	for _, o := range d.Dic(recursos["XObject"]) {
 		s := d.Str(o)
-		if s == nil || vistos[s] || len(vistos) >= 256 {
+		if s == nil || b.vistos[s] || len(b.vistos) >= 256 {
 			continue
 		}
+		b.vistos[s] = true
 		if d.Nombre(s.Dict["Subtype"]) != "Form" {
-			return true
+			b.copias = true
+			continue
 		}
-		vistos[s] = true
-		if s.Dict["Group"] != nil || prof > 0 && llevaCopias(d, d.Dic(s.Dict["Resources"]), prof-1, vistos) {
-			return true
+		if s.Dict["Group"] != nil {
+			b.copias = true
 		}
+		b.mirar(d, d.Dic(s.Dict["Resources"]), nivel+1)
 	}
-	return false
 }
 
 func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [2]float64, recursos pdf.Dict, c *Caches) []byte {
-	if sinBandas || tiempos || wpx*hpx < minPixBandas {
+	if sinBandas || tiempos || wpx*hpx < minPixCopias {
 		return nil
+	}
+	rec := recursosBandas{vistos: map[*pdf.Stream]bool{}}
+	rec.mirar(d, recursos, 0)
+	pocos := wpx*hpx < minPixBandas
+	if pocos && (!rec.copias || rec.repite) {
+		return nil // en una página de texto pequeña se tarda menos en pintarla que en repartirla
 	}
 	if n := tamContenido(d, p); n < 0 || n > maxContenidoBandas {
 		return nil
@@ -350,8 +400,11 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	}
 	c.adelantarImagenes(d, func() []byte { return contenido }, recursos, m, IRect{0, 0, wpx, hpx})
 	tam := bytesBanda
-	if llevaCopias(d, recursos, 3, map[*pdf.Stream]bool{}) {
+	if rec.copias {
 		tam /= 2
+	}
+	if pocos {
+		tam /= 2 // para que haya bandas que repartir
 	}
 	alto := max(16, tam/(16*wpx))
 	nb := (hpx + alto - 1) / alto
@@ -367,6 +420,9 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	var fallo atomic.Value
 	var caras atomic.Bool // las bandas cuestan demasiado: la página, entera
 	control := controlBandas{pixeles: float64(wpx) * float64(hpx)}
+	if pocos {
+		control.hasta = time.Now().Add(maxPocosBandas)
+	}
 	// banda dibuja la banda k en buf y la pasa a RGB; false si se abandonó (ver salirDeBandas).
 	// Las bandas van a la vez: la primera apunta lo que toca cada trozo del contenido y las demás la siguen (ver
 	// guiaSaltos). Si no se puede apuntar, va sola: llena las cachés (fuentes, fotos descomprimidas...), que se pagan una
