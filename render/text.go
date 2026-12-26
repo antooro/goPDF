@@ -42,6 +42,7 @@ type textoActivo struct {
 type glifo struct {
 	tr    *Trazado
 	tinta float64
+	caja  Rect // la de todos sus puntos, sin transformar
 }
 
 // glifoRapido: un glifo ya hecho y su código.
@@ -904,6 +905,7 @@ func (f *Tipo) glifoDe(code int) *glifo {
 		w = 0.5
 	}
 	g.tinta = min(1, math.Abs(area/2)/(w*0.7))
+	g.caja = g.tr.Caja(Identidad)
 	f.mu.Lock()
 	f.glifos[code] = g
 	f.mu.Unlock()
@@ -1153,7 +1155,9 @@ func (it *Interprete) mostrar(s []byte) {
 					if vertical {
 						m = Matriz{1, 0, 0, 1, -vx / 1000, -vy / 1000}.Mul(m)
 					}
-					it.pintarGlifo(g.tr, m, modo, ta)
+					if it.apunte != nil || modo != 0 || !it.fuera(&g.caja, &m) {
+						it.pintarGlifo(g.tr, m, modo, ta)
+					}
 				}
 			}
 		}
@@ -1265,6 +1269,16 @@ func (f *Tipo) tablaSimple() *[256][2]float64 {
 // del cuerpo.
 func tolGlifo(m Matriz) float64 {
 	return recortar(m.EscalaMax()*0.01, 0.01, tolAplanado)
+}
+
+// fuera dice si una letra de caja c, llevada al dispositivo por m, no puede tocar lo que se está pintando. Al dibujar por
+// bandas es lo que pasa con casi todas, y mirar la caja es mucho menos que mirar cada punto.
+func (it *Interprete) fuera(c *Rect, m *Matriz) bool {
+	lim := it.limite()
+	x, y := m.Aplicar((c.X0+c.X1)/2, (c.Y0+c.Y1)/2)
+	w, h := (c.X1-c.X0)/2, (c.Y1-c.Y0)/2
+	dx, dy := math.Abs(m[0])*w+math.Abs(m[2])*h+1, math.Abs(m[1])*w+math.Abs(m[3])*h+1
+	return x+dx < float64(lim.X0) || x-dx > float64(lim.X1) || y+dy < float64(lim.Y0) || y-dy > float64(lim.Y1)
 }
 
 func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActivo) {

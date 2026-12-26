@@ -211,7 +211,7 @@ var (
 	// La segunda banda se cronometra: si (su tiempo x bandas / hilos) pasa de esto, el
 	// contenido es caro de ejecutar (repetirlo por banda saldría peor) y se dibuja la página entera.
 	maxEstimadoBandas = 100 * time.Millisecond
-	bytesBanda        = 2 << 20 // tamaño del lienzo de una banda: que quepa en la caché de su núcleo
+	bytesBanda        = 4 << 20 // tamaño del lienzo de una banda, o la mitad (ver llevaCopias)
 	sinBandas         = os.Getenv("GOPDF_SINBANDAS") != ""
 	sinGuia           = os.Getenv("GOPDF_SINGUIA") != ""
 )
@@ -306,6 +306,37 @@ func (it *Interprete) salirDeBandas() {
 	}
 }
 
+// llevaCopias dice si unos recursos, o los de sus formularios, tienen imágenes, patrones, grupos de transparencia o
+// máscaras suaves.
+// Pintarlos recorre el lienzo varias veces, y va mejor si la banda cabe en la caché del núcleo. En lo demás casi todo el
+// tiempo es estrenar memoria y repetir el contenido, y cuantas menos bandas, mejor.
+func llevaCopias(d *pdf.Doc, recursos pdf.Dict, prof int, vistos map[*pdf.Stream]bool) bool {
+	for _, o := range d.Dic(recursos["Pattern"]) {
+		if s := d.Str(o); s != nil {
+			return true
+		}
+	}
+	for _, o := range d.Dic(recursos["ExtGState"]) {
+		if d.Dic(d.Dic(o)["SMask"]) != nil {
+			return true
+		}
+	}
+	for _, o := range d.Dic(recursos["XObject"]) {
+		s := d.Str(o)
+		if s == nil || vistos[s] || len(vistos) >= 256 {
+			continue
+		}
+		if d.Nombre(s.Dict["Subtype"]) != "Form" {
+			return true
+		}
+		vistos[s] = true
+		if s.Dict["Group"] != nil || prof > 0 && llevaCopias(d, d.Dic(s.Dict["Resources"]), prof-1, vistos) {
+			return true
+		}
+	}
+	return false
+}
+
 func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [2]float64, recursos pdf.Dict, c *Caches) []byte {
 	if sinBandas || tiempos || wpx*hpx < minPixBandas {
 		return nil
@@ -318,7 +349,11 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		return nil
 	}
 	c.adelantarImagenes(d, func() []byte { return contenido }, recursos, m, IRect{0, 0, wpx, hpx})
-	alto := max(16, bytesBanda/(16*wpx))
+	tam := bytesBanda
+	if llevaCopias(d, recursos, 3, map[*pdf.Stream]bool{}) {
+		tam /= 2
+	}
+	alto := max(16, tam/(16*wpx))
 	nb := (hpx + alto - 1) / alto
 	nh := min(runtime.NumCPU(), nb)
 	if nh < 2 {

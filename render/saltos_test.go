@@ -71,7 +71,7 @@ func contenidoAlAzar(r *rand.Rand) string {
 		case 12, 13, 14:
 			fmt.Fprintf(&b, "BT /F1 %d Tf %d %d Td (uno \\) dos) Tj 5 -9 Td [(tres) -300 (cua)] TJ ET\n", 4+r.Intn(20), x(), x())
 		case 15:
-			b.WriteString("(suelto) Tj 12 TL T* (otra) '\n")
+			b.WriteString("(suelto) Tj 12 TL T* (otra) ' 1 2 (mas) \" (y) '\n")
 		case 16:
 			fmt.Fprintf(&b, "BT %d Tr 1 0 0 1 %d %d Tm (modo) Tj\n", r.Intn(8), x(), x())
 		case 17:

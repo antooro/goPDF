@@ -278,13 +278,13 @@ func (it *Interprete) operadorApuntado(op []byte, ops []operando, fin int) {
 		abre = true
 	case "Q":
 		cierra = true
-	case "Tj", "TJ":
+	case "Tj", "TJ", "'":
 		texto = true
 		if t := &it.gs.Texto; it.oculto > 0 || t.Fuente == nil || t.Tr >= 4 {
 			a.todo()
 		}
 		a.tramo = -1
-	case "'", "\"":
+	case "\"": // además cambia el espaciado: no se salta
 		if t := &it.gs.Texto; it.oculto > 0 || t.Fuente == nil || t.Tr >= 4 {
 			a.todo()
 		}
