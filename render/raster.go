@@ -234,7 +234,7 @@ func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
 		acc := pedirAcc((w + 2) * h)
 		rng := rangosVacios(h)
 		for _, S := range listas {
-			acumular(S, acc, rng, r.X0, r.Y0, w, h, 0, h)
+			acumular(S, acc, rng, float64(r.X0), float64(r.Y0), w, h, 0, h)
 		}
 		// Integrar sí escala con el área tocada: en paralelo si es mucha.
 		paralelo(0, h, areaFilas(rng), func(ya, yb int) {
@@ -272,7 +272,7 @@ func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
 			// el mismo orden: sin repartir ni copiar nada antes.
 			acc := pedirAcc((w + 2) * (yb - ya))
 			rng := rangosVacios(yb - ya)
-			acumular(l.S, acc, rng, r.X0, r.Y0+ya, w, yb-ya, 0, yb-ya)
+			acumular(l.S, acc, rng, float64(r.X0), float64(r.Y0+ya), w, yb-ya, 0, yb-ya)
 			integrar(acc, rng, cov.A[ya*w:yb*w], w, yb-ya, 0, yb-ya, parImpar)
 			devolverAcc(acc, rng, w)
 			copy(fil[2*ya:2*yb], rng)
@@ -352,7 +352,7 @@ func rasterizarClasificado(listas [][]float64, nseg int, r IRect, alto int, cov 
 				rng := rangosVacios(yb - ya)
 				for _, pz := range piezas {
 					for _, k := range pz.cub[f] {
-						acumular(pz.s[k:k+4], acc, rng, r.X0, r.Y0+ya, w, yb-ya, 0, yb-ya)
+						acumular(pz.s[k:k+4], acc, rng, float64(r.X0), float64(r.Y0+ya), w, yb-ya, 0, yb-ya)
 					}
 				}
 				integrar(acc, rng, cov.A[ya*w:yb*w], w, yb-ya, 0, yb-ya, modo)
@@ -570,16 +570,16 @@ func (g *areasDirectas) pixel(x, y int, area float64) {
 
 // acumular reparte el área con signo de cada segmento en acc (w+2 columnas por fila), relativo a (ox, oy).
 // Solo se tocan las filas [ya, yb).
-func acumular(segs []float64, acc []float32, rng []int32, ox, oy, w, h, ya, yb int) {
+func acumular(segs []float64, acc []float32, rng []int32, ox, oy float64, w, h, ya, yb int) {
 	fw := float64(w)
 	// Filas [ya, yb) en coordenadas absolutas: un segmento entero por encima o por debajo no aporta nada.
-	aya, ayb := float64(ya+oy), float64(yb+oy)
+	aya, ayb := float64(ya)+oy, float64(yb)+oy
 	for k := 0; k+3 < len(segs); k += 4 {
 		if sy0, sy1 := segs[k+1], segs[k+3]; (sy0 <= aya && sy1 <= aya) || (sy0 >= ayb && sy1 >= ayb) {
 			continue
 		}
-		x0, y0 := segs[k]-float64(ox), segs[k+1]-float64(oy)
-		x1, y1 := segs[k+2]-float64(ox), segs[k+3]-float64(oy)
+		x0, y0 := segs[k]-ox, segs[k+1]-oy
+		x1, y1 := segs[k+2]-ox, segs[k+3]-oy
 		// Recorte horizontal: lo que queda a la izquierda se pega a x = 0; a la derecha, a x = w.
 		if x0 < 0 && x1 < 0 {
 			linea(acc, rng, w, ya, yb, 0, y0, 0, y1)

@@ -291,7 +291,7 @@ func trazarDirecto(t *Trazado, ctm Matriz, e Estilo, r IRect) (*Cobertura, bool)
 					for _, p := range out[k:min(k+256, len(out))] {
 						trazarPoli(p, hw, e, ctm, lh, fino, esc)
 					}
-					acumular(lh.S, acc, rng, r.X0, r.Y0, w, h, 0, h)
+					acumular(lh.S, acc, rng, float64(r.X0), float64(r.Y0), w, h, 0, h)
 				}
 				a, pa = b, pb
 			}

@@ -191,7 +191,7 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 	if tiempos {
 		defer func() { fmt.Fprintln(os.Stderr, "convertir:", time.Since(t2)) }()
 	}
-	out := make([]byte, 3*wpx*hpx)
+	out := c.tomarSalida(3 * wpx * hpx)
 	l.vaciarYConvertir(out)
 	it.devolverMemoria()
 	// Los píxeles vuelven al almacén: la página siguiente (pasar páginas) los reutiliza ya tocados, sin un
@@ -419,7 +419,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	}
 	r := IRect{0, 0, wpx, hpx}
 	aislada := paginaAislada(d, recursos)
-	out := make([]byte, 3*wpx*hpx)
+	out := c.tomarSalida(3 * wpx * hpx)
 	var sig atomic.Int64
 	var wg sync.WaitGroup
 	var fallo atomic.Value
@@ -544,6 +544,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		panic(*e.(*any))
 	}
 	if control.salir.Load() || caras.Load() {
+		c.DevolverSalida(out)
 		return nil
 	}
 	return out

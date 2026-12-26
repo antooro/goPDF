@@ -428,6 +428,8 @@ type trabajoFranja struct {
 	// vértices: 16 → 256, caben. Aquí y no en la pila: no hace falta ponerla a cero en cada elemento.
 	ta, tb [512]float64
 	tramos []int32 // ver tramosFranja
+	quitar []int32 // ver tramosFranja
+	letras []letraPlana
 	// Para aplanar las letras (ver elemGlifo).
 	lineas Lineas
 	polis  []Polilinea
@@ -441,12 +443,40 @@ type trabajoFranja struct {
 	gY0, gY1   int     // filas tocadas (relativas a la franja)
 }
 
-// aplanarGlifo da los segmentos del relleno de una letra, hasta la próxima llamada.
-func (t *trabajoFranja) aplanarGlifo(g *glifoCola) []float64 {
-	l := t.lineas.Reiniciar()
-	t.polis, t.puntos = g.tr.aplanarOps(g.tr.Ops, g.tr.P, g.m, tolGlifo(g.m), t.polis[:0], t.puntos[:0])
-	LineasRelleno(t.polis, l)
-	return l.S
+// letraPlana son los segmentos del relleno de una letra con su tamaño, puesta en el origen. En un texto la misma letra sale
+// muchas veces, y cada vez la tocan varias franjas: solo cambia el sitio.
+type letraPlana struct {
+	tr   *Trazado
+	m    [4]float64
+	segs []float64
+}
+
+const (
+	bitsLetras     = 7   // 128 letras por hilo
+	maxSegsGuardar = 256 // las más complicadas se aplanan cada vez: ocuparían demasiado
+)
+
+// aplanarGlifo da los segmentos del relleno de una letra, hasta la próxima llamada, y lo que hay que sumarles.
+func (t *trabajoFranja) aplanarGlifo(g *glifoCola) (segs []float64, dx, dy float64) {
+	if t.letras == nil {
+		t.letras = make([]letraPlana, 1<<bitsLetras)
+	}
+	lin := [4]float64{g.m[0], g.m[1], g.m[2], g.m[3]}
+	h := uint64(uintptr(unsafe.Pointer(g.tr))>>4) * 0x9E3779B97F4A7C15
+	h ^= (math.Float64bits(lin[0]) + 3*math.Float64bits(lin[1])) * 0xC2B2AE3D27D4EB4F
+	h ^= h >> 29
+	e := &t.letras[h*0x9E3779B97F4A7C15>>(64-bitsLetras)]
+	if e.tr != g.tr || e.m != lin {
+		m := Matriz{lin[0], lin[1], lin[2], lin[3], 0, 0}
+		l := t.lineas.Reiniciar()
+		t.polis, t.puntos = g.tr.aplanarOps(g.tr.Ops, g.tr.P, m, tolGlifo(m), t.polis[:0], t.puntos[:0])
+		LineasRelleno(t.polis, l)
+		if len(l.S) > 4*maxSegsGuardar {
+			return l.S, g.m[4], g.m[5]
+		}
+		e.tr, e.m, e.segs = g.tr, lin, append(e.segs[:0], l.S...)
+	}
+	return e.segs, g.m[4], g.m[5]
 }
 
 // sumarGrupo añade a la cobertura del grupo la fila y de un miembro: cov desde la columna x, con tinta alfa.
@@ -889,6 +919,9 @@ func (c *Lienzo) indexarFranjas(q *colaFranjas, alto, nf int) {
 
 // tramosFranja: para cada fila de la franja f (filas ya a yb), las columnas entre la primera y la última que
 // toca algún elemento que no sea el fondo (qs[0].elems[0]), y pinta el fondo (fila) en ellas. Quedan en t.tramos.
+//
+// Los elementos del mismo color que el fondo que caen donde aún no hay nada más (un rectángulo blanco sobre el papel) no
+// cambian ningún píxel: no cuentan, y los de la primera cola se apuntan en t.quitar para no pintarlos.
 func (c *Lienzo) tramosFranja(qs []*colaFranjas, f, ya, yb int, fila []float32, t *trabajoFranja) []int32 {
 	hh := yb - ya
 	if cap(t.tramos) < 2*hh {
@@ -899,6 +932,8 @@ func (c *Lienzo) tramosFranja(qs []*colaFranjas, f, ya, yb int, fila []float32, 
 	for k := 0; k < hh; k++ {
 		tr[2*k], tr[2*k+1] = int32(W), 0
 	}
+	t.quitar = t.quitar[:0]
+	papel := qs[0].elems[0].col
 	for qi, q := range qs {
 		n := len(q.elems)
 		var lista []int32
@@ -920,6 +955,16 @@ func (c *Lienzo) tramosFranja(qs []*colaFranjas, f, ya, yb int, fila []float32, 
 			if x0 >= x1 {
 				continue
 			}
+			if qi == 0 && e.col == papel && e.grupo < 0 {
+				libre := true
+				for k := y0 - ya; k < y1-ya && libre; k++ {
+					libre = x1 <= tr[2*k] || x0 >= tr[2*k+1]
+				}
+				if libre {
+					t.quitar = append(t.quitar, int32(i))
+					continue
+				}
+			}
 			for y := y0; y < y1; y++ {
 				k := y - ya
 				tr[2*k], tr[2*k+1] = min(tr[2*k], x0), max(tr[2*k+1], x1)
@@ -938,12 +983,16 @@ func (c *Lienzo) tramosFranja(qs []*colaFranjas, f, ya, yb int, fila []float32, 
 
 // pintarFranja rasteriza y compone, en orden, la parte de cada elemento entre las filas ya e yb. Si lista
 // no es nil, solo esos elementos (los de la franja, ver indexarFranjas). Con sinFondo, sin el primero (el
-// fondo, ya pintado por tramosFranja).
+// fondo, ya pintado por tramosFranja) ni los de t.quitar.
 func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, lista []int32, sinFondo bool) {
 	W := c.R.W()
 	n := len(q.elems)
 	if lista != nil {
 		n = len(lista)
+	}
+	var quitar []int32
+	if sinFondo {
+		quitar = t.quitar
 	}
 	for k := 0; k < n; k++ {
 		i := k
@@ -951,6 +1000,10 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			i = int(lista[k])
 		}
 		if sinFondo && i == 0 {
+			continue
+		}
+		if len(quitar) > 0 && int(quitar[0]) == i {
+			quitar = quitar[1:]
 			continue
 		}
 		e := &q.elems[i]
@@ -1100,12 +1153,16 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 		}
 		cov := t.cov[:w*hh]
 		segs := q.segs
+		ox, oy := float64(r.X0), float64(y0)
 		if e.tipo == elemGlifo {
-			segs = t.aplanarGlifo(&q.glifos[e.s0])
+			var dx, dy float64
+			segs, dx, dy = t.aplanarGlifo(&q.glifos[e.s0])
+			ox -= dx
+			oy -= dy
 		} else {
 			segs = segs[e.s0:e.s1]
 		}
-		acumular(segs, acc, rng, r.X0, y0, w, hh, 0, hh)
+		acumular(segs, acc, rng, ox, oy, w, hh, 0, hh)
 		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo))
 		if e.grupo >= 0 {
 			// Miembro de un grupo: su cobertura se suma a la del grupo, que se compone de una vez al acabar.

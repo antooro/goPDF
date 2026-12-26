@@ -14,6 +14,12 @@ type Caches struct {
 	contenidos map[*pdf.Stream]*contenidoDec
 	funciones  map[any]Funcion
 	espacios   map[any]EspacioColor
+	// SeDevuelve dice que quien llama a DibujarPagina le devuelve cada imagen con DevolverSalida cuando acaba con ella:
+	// la memoria sirve para la página siguiente, y no tiene que ser del montón de Go.
+	SeDevuelve bool
+	salida     []byte // la devuelta, si no se está usando
+	partida    bool   // las salidas son de memoriaPartida
+
 	fuentes    map[any]*Tipo
 	imagenes   map[imgClave]*imagenDec
 	teselas    map[teselaClave]*tesela
@@ -271,4 +277,44 @@ func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 		return e
 	}
 	return LeerEspacio(d, o, recursos)
+}
+
+const minSalidaPartida = 4 << 20 // octetos
+
+// tomarSalida da n octetos para la imagen de una página. Quien los pide los escribe todos.
+func (c *Caches) tomarSalida(n int) []byte {
+	if !c.SeDevuelve {
+		return make([]byte, n)
+	}
+	b := c.salida
+	c.salida = nil
+	if cap(b) >= n {
+		return b[:n]
+	}
+	if c.partida {
+		soltarPartida(b)
+	}
+	c.partida = false
+	if n >= minSalidaPartida {
+		if b = memoriaPartida(n); b != nil {
+			c.partida = true
+			return b
+		}
+	}
+	return make([]byte, n)
+}
+
+// DevolverSalida devuelve la imagen que dio DibujarPagina, que ya no se puede usar. Solo con SeDevuelve.
+func (c *Caches) DevolverSalida(b []byte) {
+	if c.SeDevuelve && c.salida == nil {
+		c.salida = b
+	}
+}
+
+// Soltar devuelve al sistema la memoria que no es del montón de Go. Las cachés no se pueden usar después.
+func (c *Caches) Soltar() {
+	if c.partida {
+		soltarPartida(c.salida)
+	}
+	c.salida, c.partida = nil, false
 }

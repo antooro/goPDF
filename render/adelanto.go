@@ -10,13 +10,14 @@ import (
 
 // Una página con varias fotos las decodifica según las pinta, una detrás de otra, y mientras los demás núcleos esperan.
 // Aquí se lee el contenido por encima, solo lo justo para saber qué imágenes pinta y a qué tamaño, y se empiezan a
-// decodificar todas a la vez. Quien pinta la página encuentra cada una hecha o a medias (ver unaVez); si algo se escapa,
+// decodificar todas a la vez. Las fuentes, igual: según aparecen se empiezan a leer. Quien pinta la página encuentra cada una hecha o a medias (ver unaVez); si algo se escapa,
 // la decodifica él, como siempre.
 
 const (
 	maxImagenAdelantada  = 64 << 20  // muestras de una imagen: las mayores ya se reparten entre los núcleos ellas solas
 	maxImagenesAdelanto  = 256       // imágenes de una página
 	maxMuestrasAdelanto  = 256 << 20 // y muestras de todas juntas
+	maxFuentesAdelanto   = 32        // fuentes de una página
 	maxFormsAdelanto     = 256       // formularios que se miran
 	maxContenidoAdelanto = 8 << 20   // octetos de contenido que se miran
 	profAdelanto         = 4         // formularios unos dentro de otros
@@ -35,11 +36,15 @@ type imagenAdelantada struct {
 // a píxeles, y pagina son los del lienzo.
 func (c *Caches) adelantarImagenes(d *pdf.Doc, contenido func() []byte, recursos pdf.Dict, ctm Matriz, pagina IRect) {
 	n := runtime.NumCPU()
-	if sinAdelanto || n < 2 || !hayImagenes(d, recursos, profAdelanto, map[*pdf.Stream]bool{}) {
+	if sinAdelanto || n < 2 {
+		return
+	}
+	imagenes := hayImagenes(d, recursos, profAdelanto, map[*pdf.Stream]bool{})
+	if !imagenes && !c.faltanFuentes(d, recursos, profAdelanto, map[*pdf.Stream]bool{}) {
 		return
 	}
 	d.EnSegundoPlano(func() {
-		a := &adelanto{d: d, c: c, pagina: pagina, vistas: map[imgClave]bool{}}
+		a := &adelanto{d: d, c: c, pagina: pagina, vistas: map[imgClave]bool{}, fuentes: map[any]bool{}}
 		a.mirar(contenido(), recursos, ctm, 0)
 		if len(a.l) == 0 {
 			return
@@ -90,6 +95,7 @@ type adelanto struct {
 	c        *Caches
 	pagina   IRect
 	vistas   map[imgClave]bool
+	fuentes  map[any]bool // las que ya se han visto
 	l        []imagenAdelantada
 	muestras int
 	octetos  int
@@ -103,6 +109,7 @@ func (a *adelanto) mirar(b []byte, recursos pdf.Dict, ctm Matriz, prof int) {
 	}
 	xs := a.d.Dic(recursos["XObject"])
 	ps := a.d.Dic(recursos["Pattern"])
+	fs := a.d.Dic(recursos["Font"])
 	base := ctm
 	var patron pdf.Name // el del relleno, si aún no se ha mirado
 	var pila []Matriz
@@ -155,6 +162,11 @@ func (a *adelanto) mirar(b []byte, recursos pdf.Dict, ctm Matriz, prof int) {
 					}
 					ctm = m.Mul(ctm)
 				}
+			case "Tf":
+				if n >= 2 && b[fichas[(n-2)&7]] == '/' {
+					nm, _ := pdf.LeerNombre(b, fichas[(n-2)&7])
+					a.fuente(fs[nm])
+				}
 			case "Do":
 				if n >= 1 && b[fichas[(n-1)&7]] == '/' {
 					nm, _ := pdf.LeerNombre(b, fichas[(n-1)&7])
@@ -181,6 +193,41 @@ func (a *adelanto) mirar(b []byte, recursos pdf.Dict, ctm Matriz, prof int) {
 			}
 		}
 	}
+}
+
+// fuente empieza a leer una fuente en otro hilo.
+func (a *adelanto) fuente(o any) {
+	k, cachear := claveObj(o)
+	if !cachear || a.fuentes[k] || len(a.fuentes) >= maxFuentesAdelanto {
+		return
+	}
+	a.fuentes[k] = true
+	a.d.EnSegundoPlano(func() { a.c.fuente(a.d, o) })
+}
+
+// faltanFuentes dice si en unos recursos, o en los de sus formularios, hay alguna fuente sin leer.
+func (c *Caches) faltanFuentes(d *pdf.Doc, recursos pdf.Dict, prof int, vistos map[*pdf.Stream]bool) bool {
+	fs := d.Dic(recursos["Font"])
+	c.mu.Lock()
+	for _, o := range fs {
+		if k, cachear := claveObj(o); cachear && c.fuentes[k] == nil {
+			c.mu.Unlock()
+			return true
+		}
+	}
+	c.mu.Unlock()
+	if prof == 0 {
+		return false
+	}
+	for _, o := range d.Dic(recursos["XObject"]) {
+		if s := d.Str(o); s != nil && !vistos[s] && len(vistos) < maxFormsAdelanto {
+			vistos[s] = true
+			if c.faltanFuentes(d, d.Dic(s.Dict["Resources"]), prof-1, vistos) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // objeto apunta la imagen s, o mira el contenido del formulario s.
@@ -226,7 +273,7 @@ func (a *adelanto) objeto(s *pdf.Stream, recursos pdf.Dict, ctm Matriz, prof int
 		if r := d.Dic(s.Dict["Resources"]); r != nil {
 			recursos = r
 		}
-		if hayImagenes(d, recursos, profAdelanto-prof, map[*pdf.Stream]bool{}) {
+		if hayImagenes(d, recursos, profAdelanto-prof, map[*pdf.Stream]bool{}) || a.c.faltanFuentes(d, recursos, 0, nil) {
 			a.mirar(a.c.contenido(d, s), recursos, ctm, prof+1)
 		}
 	}

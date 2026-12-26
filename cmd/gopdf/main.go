@@ -110,13 +110,16 @@ func main() {
 	evento(map[string]any{"paso": "abrir", "s": time.Since(t).Seconds(), "paginas": n})
 
 	c := render.NuevasCaches()
+	c.SeDevuelve = true
 	for _, a := range os.Args[4:] {
 		k, err := strconv.Atoi(a)
 		if err != nil {
 			continue
 		}
 		if os.Getenv("GOPDF_FRIO") != "" {
+			c.Soltar()
 			c = render.NuevasCaches() // para medir: cada página como si fuera la primera
+			c.SeDevuelve = true
 		}
 		pagina(d, k, lado, prefijo, c)
 	}
@@ -152,5 +155,6 @@ func pagina(d *pdf.Doc, k, lado int, prefijo string, c *render.Caches) {
 		bw.Flush()
 		f.Close()
 	}
+	c.DevolverSalida(rgb)
 	evento(map[string]any{"paso": "pagina", "n": k, "s": s, "pt": []float64{w, h}, "px": []int{wpx, hpx}})
 }

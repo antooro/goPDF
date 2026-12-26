@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 
 	"golang.org/x/image/font/sfnt"
 )
@@ -24,8 +25,57 @@ type fuenteSis struct {
 
 var fuentesSis struct {
 	mu       sync.Mutex
-	leidas   map[string]*fuenteSis // por ruta; nil si no se puede leer
-	ficheros map[string]string     // nombre sin adornos -> ruta
+	leidas   map[string]func() *fuenteSis // por ruta o nombre; la abre quien la pide primero, y da nil si no se puede
+	ficheros func() map[string]string     // nombre sin adornos -> ruta
+}
+
+// deSistema da la fuente de esa clave y la abre si es la primera vez. Dos fuentes distintas se abren a la vez.
+func deSistema(clave string, abrir func() *fuenteSis) *fuenteSis {
+	s := &fuentesSis
+	s.mu.Lock()
+	f := s.leidas[clave]
+	if f == nil {
+		if s.leidas == nil {
+			s.leidas = map[string]func() *fuenteSis{}
+		}
+		f = sync.OnceValue(abrir)
+		s.leidas[clave] = f
+	}
+	s.mu.Unlock()
+	return f()
+}
+
+// abrirFichero abre una fuente del sistema sin copiarla: solo se leen las partes que se usan. No se cierra nunca.
+func abrirFichero(ruta string) *fuenteSis {
+	a, err := os.Open(ruta)
+	if err != nil {
+		return nil
+	}
+	defer a.Close()
+	st, err := a.Stat()
+	if err != nil || st.Size() <= 0 || st.Size() > 1<<30 {
+		return nil
+	}
+	b, err := syscall.Mmap(int(a.Fd()), 0, int(st.Size()), syscall.PROT_READ, syscall.MAP_PRIVATE)
+	if err != nil {
+		return nil
+	}
+	if sf, cm := abrirTrueType(b, nil); sf != nil {
+		return &fuenteSis{sf, cm}
+	}
+	return nil
+}
+
+// conocidas: las fuentes de macOS que más se piden, por su nombre llano. Se abren sin mirar qué más hay en las carpetas.
+var conocidas = map[string]string{"symbol": "Symbol.ttf", "zapfdingbats": "ZapfDingbats.ttf", "arialunicode": "Arial Unicode.ttf",
+	"arialblack": "Arial Black.ttf"}
+
+func init() {
+	for _, n := range []string{"Arial", "Arial Narrow", "Times New Roman", "Courier New", "Georgia", "Verdana", "Trebuchet MS"} {
+		for _, e := range []string{"", " Bold", " Italic", " Bold Italic"} {
+			conocidas[nombreLlano(n+e)] = n + e + ".ttf"
+		}
+	}
 }
 
 func carpetasFuentes() []string {
@@ -45,48 +95,48 @@ func nombreLlano(n string) string {
 	if i := strings.IndexByte(n, '+'); i == 6 {
 		n = n[7:]
 	}
-	n = strings.NewReplacer("PSMT", "", "PS", "", "MT", "", " ", "", "-", "", ",", "", "_", "").Replace(n)
-	return strings.ToLower(n)
+	return strings.ToLower(adornos.Replace(n))
 }
+
+var adornos = strings.NewReplacer("PSMT", "", "PS", "", "MT", "", " ", "", "-", "", ",", "", "_", "")
 
 // abrirSis busca la fuente en las carpetas del sistema por su nombre llano.
 func abrirSis(llano string) *fuenteSis {
+	if n := conocidas[llano]; n != "" && runtime.GOOS == "darwin" {
+		if f := deSistema(n, func() *fuenteSis { return abrirFichero(filepath.Join(carpetasFuentes()[0], n)) }); f != nil {
+			return f
+		}
+	}
 	s := &fuentesSis
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.leidas == nil {
-		s.leidas = map[string]*fuenteSis{}
-	}
 	if s.ficheros == nil {
-		s.ficheros = map[string]string{}
-		for _, c := range carpetasFuentes() {
-			es, _ := os.ReadDir(c)
-			for _, e := range es {
-				n := e.Name()
-				if ext := filepath.Ext(n); strings.EqualFold(ext, ".ttf") {
-					l := nombreLlano(strings.TrimSuffix(n, ext))
-					if _, ya := s.ficheros[l]; !ya {
-						s.ficheros[l] = filepath.Join(c, n)
-					}
+		s.ficheros = sync.OnceValue(listarFuentes)
+	}
+	listar := s.ficheros
+	s.mu.Unlock()
+	ruta, ok := listar()[llano]
+	if !ok {
+		return nil
+	}
+	return deSistema(ruta, func() *fuenteSis { return abrirFichero(ruta) })
+}
+
+// listarFuentes da la ruta de cada fuente del sistema por su nombre llano.
+func listarFuentes() map[string]string {
+	m := map[string]string{}
+	for _, c := range carpetasFuentes() {
+		es, _ := os.ReadDir(c)
+		for _, e := range es {
+			n := e.Name()
+			if ext := filepath.Ext(n); strings.EqualFold(ext, ".ttf") {
+				l := nombreLlano(strings.TrimSuffix(n, ext))
+				if _, ya := m[l]; !ya {
+					m[l] = filepath.Join(c, n)
 				}
 			}
 		}
 	}
-	ruta, ok := s.ficheros[llano]
-	if !ok {
-		return nil
-	}
-	if f, ya := s.leidas[ruta]; ya {
-		return f
-	}
-	var f *fuenteSis
-	if b, err := os.ReadFile(ruta); err == nil {
-		if sf, cm := abrirTrueType(b, nil); sf != nil {
-			f = &fuenteSis{sf, cm}
-		}
-	}
-	s.leidas[ruta] = f
-	return f
+	return m
 }
 
 // abrirEstandar da la Times, la Helvetica o la Courier del sistema (macOS las trae en colecciones .ttc) si es una de
@@ -105,21 +155,13 @@ func abrirEstandar(llano string, k int) *fuenteSis {
 		default:
 			return nil
 		}
-		s := &fuentesSis
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.leidas == nil {
-			s.leidas = map[string]*fuenteSis{}
-		}
 		cara := c.nombre + c.caras[k]
-		f, ya := s.leidas[cara]
-		if !ya {
+		return deSistema(cara, func() *fuenteSis {
 			if sf, cm := abrirTrueType(leerCara("/System/Library/Fonts/"+c.nombre+".ttc", cara), nil); sf != nil {
-				f = &fuenteSis{sf, cm}
+				return &fuenteSis{sf, cm}
 			}
-			s.leidas[cara] = f
-		}
-		return f
+			return nil
+		})
 	}
 	return nil
 }
@@ -245,11 +287,6 @@ func estiloDe(base string, flags int) estiloFuente {
 
 // fuenteSustituta elige la fuente del sistema para una que no va incrustada, o nil.
 func fuenteSustituta(base string, e estiloFuente) *fuenteSis {
-	if base != "" {
-		if f := abrirSis(nombreLlano(base)); f != nil {
-			return f
-		}
-	}
 	k := 0
 	if e.negrita {
 		k |= 1
@@ -259,6 +296,11 @@ func fuenteSustituta(base string, e estiloFuente) *fuenteSis {
 	}
 	if f := abrirEstandar(nombreLlano(base), k); f != nil {
 		return f
+	}
+	if base != "" {
+		if f := abrirSis(nombreLlano(base)); f != nil {
+			return f
+		}
 	}
 	var nombres [3][4]string // macOS, Liberation y Windows; por negrita y cursiva
 	switch e.familia {
