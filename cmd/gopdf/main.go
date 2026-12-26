@@ -19,6 +19,10 @@ import (
 
 const version = "0.1.7"
 
+// lastre no se usa ni se toca, así que no ocupa memoria. Cuenta para el recolector, que espera a que haya tanto como esto
+// de sobras: una página corriente acaba antes de la primera recolección.
+var lastre []byte
+
 var salida = bufio.NewWriter(os.Stdout)
 
 func evento(v map[string]any) {
@@ -39,6 +43,7 @@ func main() {
 	}
 	debug.SetGCPercent(gc)
 	debug.SetMemoryLimit(16 << 30)
+	lastre = make([]byte, 128<<20)
 	if ruta := os.Getenv("GOPDF_MEMPERFIL"); ruta != "" {
 		defer func() {
 			runtime.GC() // el perfil de memoria cuenta hasta la última recolección

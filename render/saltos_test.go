@@ -37,8 +37,18 @@ func pdfAzar(contenido string) []byte {
 	}
 	flujo("/Type /XObject /Subtype /Image /Width 64 /Height 64 /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 9 0 R", string(foto))
 	flujo("/Type /XObject /Subtype /Image /Width 64 /Height 64 /BitsPerComponent 8 /ColorSpace /DeviceGray", string(foto[:64*64]))
-	obj("<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /Pattern << /P1 5 0 R >> /XObject << /G1 6 0 R /X1 7 0 R /I1 8 0 R /I2 9 0 R >> " +
+	obj("<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> /F3 11 0 R >> /Pattern << /P1 5 0 R >> /XObject << /G1 6 0 R /X1 7 0 R /I1 8 0 R /I2 9 0 R >> " +
 		"/ExtGState << /E1 << /ca 0.5 /CA 0.4 >> /E2 << /ca 1 /CA 1 >> >> >>")
+	// Una fuente Type 3 con un mapa de bits, trazados, un grosor heredado, una Q de más y otra fuente dentro.
+	obj("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [0.1 0 0 0.1 0 0] /FirstChar 97 /LastChar 102 /Widths [8 8 8 8 8 8] " +
+		"/Encoding << /Differences [97 /a /b /c /d /e /f] >> /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /XObject << /I1 8 0 R >> >> " +
+		"/CharProcs << /a 12 0 R /b 13 0 R /c 14 0 R /d 15 0 R /e 16 0 R /f 17 0 R >> >>")
+	flujo("", "8 0 0 0 7 9 d1 q 7 0 0 9 0 -2 cm BI /W 4 /H 4 /BPC 1 /IM true ID 0q9Q EI Q")
+	flujo("", "8 0 d0 0.8 0.1 0.4 rg 0 -3 m 7 0 l 4 14 l f 1 1 2 2 re S")
+	flujo("", "8 0 0 0 7 7 d1 0 0 m 7 7 l S 1 w 0 7 m 7 0 l S q")
+	flujo("", "8 0 d0 q 7 0 0 7 0 0 cm /I1 Do Q Q 0 0 3 3 re f")
+	flujo("", "8 0 0 0 7 7 d1 BT /F1 9 Tf (g) Tj ET")
+	flujo("", "8 0 0 0 7 7 d1")
 	xref := b.Len()
 	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(pos)+1)
 	for _, p := range pos {
@@ -53,7 +63,7 @@ func contenidoAlAzar(r *rand.Rand) string {
 	var b strings.Builder
 	x := func() int { return r.Intn(320) - 10 }
 	for range 60 + r.Intn(200) {
-		switch r.Intn(26) {
+		switch r.Intn(28) {
 		case 0, 1:
 			b.WriteString("q\n")
 		case 2, 3:
@@ -92,6 +102,8 @@ func contenidoAlAzar(r *rand.Rand) string {
 			b.WriteString("% un comentario con (q y Q\n")
 		case 25:
 			fmt.Fprintf(&b, "%d %d m %d %d l\n", x(), x(), x(), x())
+		case 26, 27:
+			fmt.Fprintf(&b, "BT /F3 %d Tf %.2f %.2f Td (abcdef cab) Tj 3 -14 Td [(fed) -300 (ab)] TJ ET\n", 4+r.Intn(20), float64(x())+r.Float64(), float64(x())+r.Float64())
 		}
 	}
 	return b.String()

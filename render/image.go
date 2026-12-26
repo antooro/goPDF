@@ -429,7 +429,8 @@ var minReducirParalelo = 32 << 20
 // decodificar lee una imagen (de XObject o en línea). datos, si no es nil, son los bytes en línea.
 func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recursos pdf.Dict) *imagenDec {
 	porFilasBits, porFilasOct := g.porFilas, g.porFilas
-	g.porFilas = false // las máscaras, no
+	prestada := g.prestada
+	g.porFilas, g.prestada = false, false // las máscaras, no
 	d := it.doc
 	get := func(largo, corto pdf.Name) any {
 		if v, ok := dic[largo]; ok {
@@ -616,6 +617,11 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	img.w, img.h = ow, oh
 	pedirPx := func() {
 		if img.px == nil {
+			// La de color, si su máscara puede tener más resolución: entonces se cambia por otra (ver ampliar).
+			if prestada || !esMascara && !img.exacta && dic["SMask"] != nil {
+				img.px = tomarPix(4*ow*oh, true)
+				return
+			}
 			img.px = make([]float32, 4*ow*oh)
 		}
 	}
@@ -653,6 +659,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		if m != nil {
 			gm := it.rejillaMascara(g, m)
+			gm.prestada = true
 			mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, recursos) })
 		}
 	}
@@ -805,6 +812,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	} else if mascara != nil {
 		if m := mascara(); m != nil {
 			aplicarMascaraImagen(img, m, esStencil)
+			poolPix.guardar(m.px) // nadie más la tiene
 			if sm := d.Str(dic["SMask"]); sm != nil {
 				if mate := d.Nums(sm.Dict["Matte"]); len(mate) == n {
 					r, g, b := esp.RGB(mate)
@@ -907,11 +915,17 @@ func (it *Interprete) rejillaMascara(g rejilla, m *pdf.Stream) rejilla {
 func (m *imagenDec) ampliar(w, h int) {
 	px := make([]float32, 4*w*h)
 	for y := range h {
+		o := px[4*y*w : 4*(y+1)*w]
+		if y > 0 && y*m.h/h == (y-1)*m.h/h {
+			copy(o, px[4*(y-1)*w:])
+			continue
+		}
 		fila := m.px[4*(y*m.h/h)*m.w:]
 		for x := range w {
-			copy(px[4*(y*w+x):4*(y*w+x)+4], fila[4*(x*m.w/w):])
+			*(*[4]float32)(o[4*x:]) = [4]float32(fila[4*(x*m.w/w):])
 		}
 	}
+	poolPix.guardar(m.px) // aún no la tiene nadie más
 	m.w, m.h, m.px = w, h, px
 }
 
@@ -979,10 +993,15 @@ func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
 		return
 	}
 	for y := 0; y < img.h; y++ {
-		my := y * m.h / img.h
+		o, k := img.px[4*y*img.w:4*(y+1)*img.w], m.px[4*(y*m.h/img.h)*m.w:][:4*m.w]
+		if m.w == img.w {
+			for i := canal; i < len(k); i += 4 {
+				o[i|3] *= k[i]
+			}
+			continue
+		}
 		for x := 0; x < img.w; x++ {
-			mx := x * m.w / img.w
-			img.px[4*(y*img.w+x)+3] *= m.px[4*(my*m.w+mx)+canal]
+			o[4*x+3] *= k[4*(x*m.w/img.w)+canal]
 		}
 	}
 }

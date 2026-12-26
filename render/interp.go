@@ -97,9 +97,11 @@ type Interprete struct {
 	// En una banda, lo que se puede saltar del contenido en curso, o lo que se va apuntando de él (ver saltos.go).
 	saltos *saltosContenido
 	apunte *apunteSaltos
-	covs   *covsBanda    // las de los recortes, para devolver su memoria al acabar
-	guia   *guiaSaltos   // la del contenido de la página, hasta que empieza
-	espera time.Duration // lo que se ha estado parado esperándola
+	// filasT3: las filas que tocan los glifos Type 3 que ya se han dibujado, en una banda.
+	filasT3 map[claveT3]filasT3
+	covs    *covsBanda    // las de los recortes, para devolver su memoria al acabar
+	guia    *guiaSaltos   // la del contenido de la página, hasta que empieza
+	espera  time.Duration // lo que se ha estado parado esperándola
 	// unaSola: lo que la banda ha gastado (o esperado) en lo que solo se hace una vez por página, en nanosegundos.
 	unaSola *atomic.Int64
 	// colaParaQuienLlama: al acabar el contenido no se vacía la cola del lienzo; la pinta quien llama (la
@@ -279,6 +281,8 @@ func estadoInicial(ctm Matriz, rec *Recorte) Estado {
 }
 
 // operando de la pila del intérprete de contenidos.
+var operandosLibres prestados[[64]operando]
+
 type operando struct {
 	t uint8 // 0 número, 1 nombre, 2 cadena, 3 objeto, 4 otro
 	n float64
@@ -304,8 +308,15 @@ func (it *Interprete) Ejecutar(b []byte) {
 	if it.ejecutarConSaltos(b) {
 		return
 	}
-	var ops [64]operando
-	it.ejecutarDesde(b, 0, &ops, 0)
+	it.ejecutarSeguido(b)
+}
+
+// ejecutarSeguido ejecuta b de principio a fin.
+func (it *Interprete) ejecutarSeguido(b []byte) {
+	ops := operandosLibres.tomar()
+	it.ejecutarDesde(b, 0, ops, 0)
+	clear(ops[:])
+	operandosLibres.devolver(ops)
 }
 
 var sinLexPar = os.Getenv("GOPDF_SINLEXPAR") != ""

@@ -1087,9 +1087,6 @@ func (it *Interprete) mostrar(s []byte) {
 		ts.Fuente = f
 	}
 	tam := ts.Tam
-	if it.apunte != nil && f.tipo == 3 {
-		it.apunte.todo()
-	}
 	if f.cm == nil && f.tipo != 3 && ts.Tr < 4 {
 		// Cadena diminuta de una fuente simple: solo hace falta el avance y la tinta media, sin glifos.
 		trm := Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}.Mul(ta.tm).Mul(it.gs.CTM)
@@ -1378,10 +1375,46 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 	if rec == nil {
 		rec = it.recursos
 	}
+	b := it.c.contenido(it.doc, s)
+	// Sin recursos propios usa los de quien lo muestra, y puede no ser siempre lo mismo.
+	medir := it.enBandas != nil && !sinSaltos && len(b) < umbralLexPar && m.Finita() && f.recT3 != nil
+	if !medir && it.apunte != nil {
+		it.apunte.todo()
+	}
+	k := claveT3{f, code, [4]float64{m[0], m[1], m[2], m[3]}, gs.Estilo.Ancho, gs.Estilo.Inglete}
+	if medir {
+		if c, ok := it.filasT3[k]; ok {
+			y0, y1 := c.en(m[5])
+			if it.apunte != nil {
+				it.apunte.y0, it.apunte.y1 = min(it.apunte.y0, y0), max(it.apunte.y1, y1)
+			}
+			if int(y0) >= it.dest.R.Y1 || int(y1) <= it.dest.R.Y0 {
+				if y0 <= y1 {
+					it.pintarFondo() // de haberlo pintado, el fondo iría delante
+				}
+				return
+			}
+			medir = false
+		}
+	}
 	h := it.subinterprete(it.dest, gs, rec)
 	h.colorFijo = false // cada glifo dice con d0 o d1 si pone colores
 	h.enGlifo = true
-	h.Ejecutar(it.c.contenido(it.doc, s))
+	if !medir {
+		h.Ejecutar(b)
+		return
+	}
+	h.apunte = &apunteSaltos{tramo: -1, junto: -1, q: []abiertoSaltos{{k: filasDeGlifo, y0: filaMax, y1: filaMin}}}
+	h.ejecutarSeguido(b)
+	c := h.apunte.filasGlifo(m[5])
+	if it.filasT3 == nil {
+		it.filasT3 = map[claveT3]filasT3{}
+	}
+	it.filasT3[k] = c
+	if it.apunte != nil {
+		y0, y1 := c.en(m[5])
+		it.apunte.y0, it.apunte.y1 = min(it.apunte.y0, y0), max(it.apunte.y1, y1)
+	}
 }
 
 // ---------------------------------------------------------------- tablas

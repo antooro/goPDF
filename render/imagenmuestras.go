@@ -23,22 +23,39 @@ type colorVisto struct {
 
 const coloresVistos = 1 << 10
 
+// pasoMuestras: lo que usa un trozo de muestrasImagen.reducir.
+type pasoMuestras struct {
+	fila      []byte
+	comp      []float64
+	acc, acc2 []float64
+	vistos    []colorVisto
+	de        *muestrasImagen // de quién son los colores vistos
+}
+
+var pasosMuestras prestados[pasoMuestras]
+
 // reducir promedia las h primeras filas de f en las salidas de img.
 func (m *muestrasImagen) reducir(img *imagenDec, f *filasImagen, h int) {
 	cx, cy, ow := img.cx, img.cy, img.w
 	f.porTrozos(img.h, 8*m.w*h, func(oa, ob int) {
-		dar, fila := f.nueva(), make([]byte, f.octetos(m.w))
+		b := pasosMuestras.tomar()
+		defer pasosMuestras.devolver(b)
+		dar, fila := f.nueva(), aCeros(&b.fila, f.octetos(m.w))
 		var opacidades func(int) []byte
 		if m.pesos != nil {
 			opacidades = m.pesos.lector(m.w, m.h)
 		}
-		comp := make([]float64, m.n)
+		comp := aCeros(&b.comp, m.n)
 		var vistos []colorVisto
 		if m.tabla == nil && m.bpc == 8 && m.n <= 8 {
-			vistos = make([]colorVisto, coloresVistos)
+			if b.de != m {
+				aCeros(&b.vistos, coloresVistos)
+				b.de = m
+			}
+			vistos = b.vistos
 		}
 		// Filas de salida en curso: la de la fila que se lee y la siguiente (una fila puede repartirse entre dos).
-		acc, acc2 := make([]float64, 5*ow), make([]float64, 5*ow)
+		acc, acc2 := aCeros(&b.acc, 5*ow), aCeros(&b.acc2, 5*ow)
 		oy := oa
 		volcar := func() {
 			o := img.px[4*oy*ow : 4*(oy+1)*ow]

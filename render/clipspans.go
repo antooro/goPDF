@@ -418,8 +418,8 @@ func sumarTramo(acc []float32, r IRect, sy int, x0, x1 float64, c [3]float32) {
 		p[3] += v
 	}
 	add(xa, float32((float64(xa+1)-x0)*w))
-	for x := xa + 1; x < xb; x++ {
-		add(x, w)
+	if xa+1 < xb {
+		sumarIgual(fila[4*(xa+1-r.X0):4*(xb-r.X0)], &[4]float32{c[0] * w, c[1] * w, c[2] * w, w})
 	}
 	add(xb, float32((x1-float64(xb))*w))
 }
@@ -704,21 +704,7 @@ func (p *pinturaPend) componer(d *Lienzo, rec *Cobertura) {
 				}
 				arreglos = d.antesDeBorde(rec, y, rb.X0, cv, 1, nil, nil, arreglos)
 			}
-			for x := 0; x < r.W(); x++ {
-				c := a[4*x+3]
-				if c <= 0 {
-					continue
-				}
-				if c > 1 {
-					c = 1
-				}
-				k := 1 - c
-				q := o[4*x : 4*x+4]
-				q[0] = q[0]*k + a[4*x]
-				q[1] = q[1]*k + a[4*x+1]
-				q[2] = q[2]*k + a[4*x+2]
-				q[3] = q[3]*k + c
-			}
+			componerPremul(o, a)
 			sumarArreglos(arreglos)
 		}
 	})

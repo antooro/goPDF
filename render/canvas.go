@@ -613,6 +613,10 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 			if conBordes {
 				arreglos = c.antesDeBorde(mascara.rec, y, r.X0, mk[:r.W()], alfa, src, nil, arreglos[:0])
 			}
+			if modo == FNormal && !c.ko && alfa == 1 && mk == nil {
+				componerPremul(dst, src[:4*r.W()])
+				continue
+			}
 			for x := 0; x < r.W(); x++ {
 				s := src[4*x : 4*x+4 : 4*x+4]
 				ag := s[3]
@@ -690,22 +694,31 @@ func componerFilaNormal(d, src, cv []float32, alfa float32) {
 	if cv != nil {
 		cv = cv[:n]
 	}
-	for x := 0; x < n; x++ {
+	x0 := 0
+	if hayFilasN && n >= minFilasN && alfa > 0 {
+		var c *float32
+		if cv != nil {
+			c = &cv[0]
+		}
+		componerFilaN(&d[0], &src[0], c, n/4, alfa)
+		x0 = n / 4 * 4
+	}
+	for x := x0; x < n; x++ {
 		a := alfa
 		if cv != nil {
 			a *= cv[x]
 		}
 		s := src[4*x : 4*x+4 : 4*x+4]
-		a *= s[3]
+		a = float32(a * s[3])
 		if a <= 0 {
 			continue
 		}
 		q := d[4*x : 4*x+4 : 4*x+4]
 		k := 1 - a
-		q[0] = q[0]*k + s[0]*a
-		q[1] = q[1]*k + s[1]*a
-		q[2] = q[2]*k + s[2]*a
-		q[3] = q[3]*k + a
+		q[0] = float32(q[0]*k) + float32(s[0]*a)
+		q[1] = float32(q[1]*k) + float32(s[1]*a)
+		q[2] = float32(q[2]*k) + float32(s[2]*a)
+		q[3] = float32(q[3]*k) + a
 	}
 }
 

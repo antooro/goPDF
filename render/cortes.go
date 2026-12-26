@@ -26,6 +26,8 @@ type rejilla struct {
 	// porFilas: quien la pide solo la va a pintar. Si es de un bit no hace falta tenerla entera en píxeles: las filas se
 	// sacan al pintarlas (ver filasBits).
 	porFilas bool
+	// prestada: quien la pide devuelve los píxeles a poolPix (una máscara, en cuanto se aplica).
+	prestada bool
 }
 
 // ladoExacta: lado mínimo en píxeles para reducir de forma exacta. Cada posición de la imagen necesita su propia

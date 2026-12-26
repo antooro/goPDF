@@ -88,12 +88,23 @@ const filasSuma = (1<<32 - 1) / (255 * unCorte)
 // sumar suma en paralelo las filas según los cortes y da cada fila de salida, con el peso de las que han entrado en ella.
 // Suma primero en vertical, que se hace de muchos en muchos, y en horizontal solo una vez por fila de salida. Las sumas
 // son enteras: el orden no cambia nada.
+// pasoFilas: lo que usa un trozo de filasImagen.sumar o copiar.
+type pasoFilas struct {
+	b        []byte
+	acc, sig []uint32
+	tot      []uint64
+}
+
+var pasosFilas prestados[pasoFilas]
+
 func (f *filasImagen) sumar(cx, cy *cortesEje, w, h int, salida func(oy int, tot []uint64, filas int64)) {
 	n, ow, oh := f.n, cx.n(), cy.n()
 	f.porTrozos(oh, 2*w*h, func(oa, ob int) {
-		dar, b := f.nueva(), make([]byte, n*w)
-		acc, sig := make([]uint32, n*w), make([]uint32, n*w)
-		tot := make([]uint64, n*ow)
+		t := pasosFilas.tomar()
+		defer pasosFilas.devolver(t)
+		dar, b := f.nueva(), aCeros(&t.b, n*w)
+		acc, sig := aCeros(&t.acc, n*w), aCeros(&t.sig, n*w)
+		tot := aCeros(&t.tot, n*ow)
 		enAcc := 0
 		pasar := func() {
 			cx.sumarColumnas(acc, n, tot)
@@ -183,7 +194,9 @@ func octetosAColor(o []float32, b []byte, n int) {
 // copiar: la imagen no se reduce.
 func (f *filasImagen) copiar(img *imagenDec, w, h int) {
 	f.porTrozos(h, 2*w*h, func(ya, yb int) {
-		dar, b := f.nueva(), make([]byte, f.n*w)
+		t := pasosFilas.tomar()
+		defer pasosFilas.devolver(t)
+		dar, b := f.nueva(), aCeros(&t.b, f.n*w)
 		for y := ya; y < yb && !f.acabada; y++ {
 			o := img.px[4*y*w : 4*(y+1)*w]
 			dar(y, b)

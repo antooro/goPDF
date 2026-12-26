@@ -590,6 +590,11 @@ func (l *lectorJPEG) enBloques(c *compJPEG) (w, h int) {
 }
 
 // lote: unidades (MCU) seguidas de una pasada directa, ya leídas y por transformar.
+// bloquesLote: los que lleva un lote. En una pasada caben al menos diez por unidad.
+const bloquesLote = 768
+
+var lotesJPEG prestados[loteJPEG]
+
 type loteJPEG struct {
 	ini, n int
 	c      []int16
@@ -603,9 +608,14 @@ func (l *lectorJPEG) directa(s *pasadaJPEG) error {
 	for _, c := range s.comp {
 		porMCU += c.h * c.v
 	}
-	cabe := max(1, 768/porMCU)
+	cabe := max(1, bloquesLote/porMCU)
 	nuevo := func() *loteJPEG {
-		return &loteJPEG{c: make([]int16, 64*porMCU*cabe), lleno: make([]bool, porMCU*cabe)}
+		// Los coeficientes de un lote prestado están a cero, salvo los usados, que borra leer.
+		t := lotesJPEG.tomar()
+		if t.c == nil {
+			t.c, t.lleno = make([]int16, 64*bloquesLote), make([]bool, bloquesLote)
+		}
+		return t
 	}
 	// leer: las siguientes n unidades del tramo.
 	leer := func(r *bitsJPEG, ant *[4]int32, t *loteJPEG, ini, n int) bool {
@@ -630,6 +640,7 @@ func (l *lectorJPEG) directa(s *pasadaJPEG) error {
 	if len(s.tramos) > 1 {
 		paralelo(0, len(s.tramos), 64*porMCU*s.total, func(ta, tb int) {
 			t := nuevo()
+			defer lotesJPEG.devolver(t)
 			for k := ta; k < tb && !l.fallo.Load(); k++ {
 				r, ant := bitsJPEG{b: s.tramos[k]}, [4]int32{}
 				fin := min((k+1)*s.porTramo, s.total)
@@ -650,6 +661,7 @@ func (l *lectorJPEG) directa(s *pasadaJPEG) error {
 	r, ant := bitsJPEG{b: s.tramos[0]}, [4]int32{}
 	if s.total <= cabe || hilos == 1 {
 		t := nuevo()
+		defer lotesJPEG.devolver(t)
 		for m := 0; m < s.total; m += cabe {
 			if !leer(&r, &ant, t, m, min(cabe, s.total-m)) {
 				return errJPEG
@@ -688,6 +700,12 @@ func (l *lectorJPEG) directa(s *pasadaJPEG) error {
 	}
 	close(listos)
 	wg.Wait()
+	close(libres)
+	for t := range libres {
+		if t != nil {
+			lotesJPEG.devolver(t)
+		}
+	}
 	return err
 }
 

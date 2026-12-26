@@ -167,15 +167,13 @@ func (it *Interprete) ejecutarConSaltos(b []byte) bool {
 		it.guia = nil
 		if it.dest.R.Y0 > 0 {
 			it.saltos = &saltosContenido{guia: g}
-			var ops [64]operando
-			it.ejecutarDesde(b, 0, &ops, 0)
+			it.ejecutarSeguido(b)
 			it.saltos = nil
 			return true
 		}
 		a := &apunteSaltos{tramo: -1, junto: -1, guia: g}
 		it.apunte = a
-		var ops [64]operando
-		it.ejecutarDesde(b, 0, &ops, 0)
+		it.ejecutarSeguido(b)
 		it.apunte = nil
 		g.publicar(a, true)
 		return true
@@ -184,16 +182,15 @@ func (it *Interprete) ejecutarConSaltos(b []byte) bool {
 	if s == nil && lleno {
 		return false
 	}
-	var ops [64]operando
 	if s != nil {
 		it.saltos = s
-		it.ejecutarDesde(b, 0, &ops, 0)
+		it.ejecutarSeguido(b)
 		it.saltos = nil
 		return true
 	}
 	a := &apunteSaltos{tramo: -1, junto: -1}
 	it.apunte = a
-	it.ejecutarDesde(b, 0, &ops, 0)
+	it.ejecutarSeguido(b)
 	it.apunte = nil
 	it.enBandas.saltos.guardar(k, &a.s)
 	return true
@@ -280,7 +277,7 @@ func (it *Interprete) operadorApuntado(op []byte, ops []operando, fin int) {
 		cierra = true
 	case "Tj", "TJ", "'":
 		texto = true
-		if t := &it.gs.Texto; it.oculto > 0 || t.Fuente == nil || t.Tr >= 4 {
+		if t := &it.gs.Texto; it.oculto > 0 || t.Fuente == nil || t.Tr >= 4 || it.enGlifo { // en un glifo, con el estado de fuera
 			a.todo()
 		}
 		a.tramo = -1
@@ -293,6 +290,9 @@ func (it *Interprete) operadorApuntado(op []byte, ops []operando, fin int) {
 		a.nota(it.cajaXObjeto(ops))
 		a.tramo = -1
 	case "sh", "d0", "d1", "ET":
+		if op[0] == 'd' && it.enGlifo {
+			break // solo dicen cómo es el glifo
+		}
 		if op[0] != 'E' || it.txt.recorte != nil {
 			a.todo()
 		}
@@ -446,4 +446,56 @@ func (a *apunteSaltos) imagenEnLinea(it *Interprete) {
 		x := &a.q[n-1]
 		x.y0, x.y1 = min(x.y0, a.y0), max(x.y1, a.y1)
 	}
+}
+
+// Glifos Type 3: cada uno es un contenido, y con el texto de una página entera cada banda los ejecutaba todos. La primera
+// vez que se dibuja uno se apunta qué filas toca respecto a su origen; con la misma matriz son siempre las mismas.
+
+// claveT3: un glifo y lo que decide qué filas toca desde su origen.
+type claveT3 struct {
+	f       *Tipo
+	code    int
+	m       [4]float64
+	ancho   float64
+	inglete float64
+}
+
+// filasT3: las que puede tocar, desde la del origen.
+type filasT3 struct {
+	y0, y1 float64
+	todas  bool // no se sabe
+	vacio  bool // ninguna
+}
+
+// filasDeGlifo marca, en la pila de q de un apunte, la entrada que reúne el glifo entero.
+const filasDeGlifo = -7
+
+// filasGlifo reúne lo apuntado de un glifo con el origen en la fila y.
+func (a *apunteSaltos) filasGlifo(y float64) filasT3 {
+	if len(a.q) == 0 || a.q[0].k != filasDeGlifo {
+		return filasT3{todas: true} // sobra alguna Q
+	}
+	y0, y1 := int32(filaMax), int32(filaMin)
+	for _, x := range a.q {
+		y0, y1 = min(y0, x.y0), max(y1, x.y1)
+	}
+	if y0 == filaMin || y1 == filaMax {
+		return filasT3{todas: true}
+	}
+	if y0 > y1 {
+		return filasT3{vacio: true}
+	}
+	return filasT3{y0: float64(y0) - y, y1: float64(y1) - y}
+}
+
+// en da las filas con el origen en y. Una de más a cada lado: las cajas se apuntaron redondeadas.
+func (c filasT3) en(y float64) (y0, y1 int32) {
+	a, b := math.Floor(c.y0+y)-1, math.Ceil(c.y1+y)+1
+	switch {
+	case c.vacio:
+		return filaMax, filaMin
+	case c.todas || !(a > -1e9 && b < 1e9):
+		return filaMin, filaMax
+	}
+	return int32(a), int32(b)
 }

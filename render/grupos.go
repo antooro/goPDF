@@ -81,9 +81,7 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 				dst := d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):][:w]
 				src := g.P[(y-lim.Y0)*w:][:w]
 				if masc == nil {
-					for c, v := range src {
-						dst[c] += (v - dst[c]) * alfa
-					}
+					hacia(dst, src, alfa)
 					continue
 				}
 				if y < masc.R.Y0 || y >= masc.R.Y1 {
