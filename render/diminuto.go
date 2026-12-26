@@ -120,6 +120,11 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	if alfa <= 0 {
 		return true
 	}
+	if x1 <= x0+2 && y1 <= y0+2 {
+		if q, ok := rectanguloDe(p); ok && it.dest.encolarCuadrado(IRect{x0, y0, x1, y1}, q, Solida{col.r, col.g, col.b}, alfa) {
+			return true
+		}
+	}
 	if x1 == x0+1 && y1 == y0+1 {
 		// Entero en un píxel: su cobertura es su área, y no hace falta guardar el polígono.
 		a := float32(math.Abs(areaDoble(p)) / 2)

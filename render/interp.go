@@ -1276,20 +1276,33 @@ var sinTrazoAparte = os.Getenv("GOPDF_SINTRAZOAPARTE") != ""
 // y deja en la cola del lienzo un elemento que espera su cobertura: cualquier cosa que lea o pinte el lienzo
 // vacía antes la cola, así que el orden de pintura es el mismo. El trazado se cede entero (el intérprete
 // empieza otro), así que solo vale si después no hace falta (sin recorte pendiente).
+// casiPunto: largo en píxeles por debajo del que un trazo de remates redondos se pinta como un punto. A uno de un píxel de
+// ancho le falta como mucho ese área: menos de un nivel de 255 por cada 1/256.
+const casiPunto = 1.0 / 128
+
 // trazoPunto pinta el trazado actual si es un solo punto (un trazo de longitud cero) de pocos píxeles: hay
 // planos que rellenan zonas con millones de ellos. Falso si no lo es, y entonces no ha hecho nada.
 func (it *Interprete) trazoPunto() bool {
 	p, o := it.tr.P, it.tr.Ops
-	if len(o) != 2 || o[0] != opMover || o[1] != opLinea || p[0] != p[2] || p[1] != p[3] {
+	if len(o) != 2 || o[0] != opMover || o[1] != opLinea {
 		return false
 	}
 	gs := &it.gs
-	if gs.Estilo.Cap != 1 {
+	px, py := p[0], p[1]
+	if px != p[2] || py != p[3] {
+		// Con remates redondos, uno más corto que casiPunto no se distingue del punto que cae en su centro.
+		dx, dy := p[2]-px, p[3]-py
+		if gs.Estilo.Cap != 1 || !(math.Abs(dx*gs.CTM[0]+dy*gs.CTM[2])+math.Abs(dx*gs.CTM[1]+dy*gs.CTM[3]) < casiPunto) ||
+			!(gs.Estilo.Ancho/2*gs.CTM.EscalaMax() < radioPunto) {
+			return false
+		}
+		px, py = px+dx/2, py+dy/2
+	} else if gs.Estilo.Cap != 1 {
 		return true // solo pinta con remates redondos (ver trazarPoli)
 	}
 	if f := it.formaPunto; f != nil && f.ancho == gs.Estilo.Ancho && f.remate == gs.Estilo.Cap && f.ctm == [4]float64{gs.CTM[0], gs.CTM[1], gs.CTM[2], gs.CTM[3]} &&
 		len(gs.Estilo.Guiones) == 0 && it.diminutoPintable(&gs.Trazo) {
-		x, y := gs.CTM.Aplicar(p[0], p[1])
+		x, y := gs.CTM.Aplicar(px, py)
 		if it.pintarPunto(f, x, y) {
 			return true
 		}
@@ -1300,7 +1313,7 @@ func (it *Interprete) trazoPunto() bool {
 		return false
 	}
 	var u, q [16]float64
-	pts := puntoDeTrazo(u[:0], p[0], p[1], gs.Estilo.Ancho/2, rd, gs.Estilo.Cap)
+	pts := puntoDeTrazo(u[:0], px, py, gs.Estilo.Ancho/2, rd, gs.Estilo.Cap)
 	for k := 0; k+1 < len(pts); k += 2 {
 		q[k], q[k+1] = gs.CTM.Aplicar(pts[k], pts[k+1])
 	}

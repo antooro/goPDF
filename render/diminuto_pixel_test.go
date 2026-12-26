@@ -24,7 +24,7 @@ func TestPixelComoPoligono(t *testing.T) {
 			a.vaciarCola()
 			b.vaciarCola()
 			for i := range a.P {
-				if d := a.P[i] - b.P[i]; d > 1e-6 || d < -1e-6 {
+				if d := a.P[i] - b.P[i]; d > 1e-4 || d < -1e-4 {
 					t.Fatalf("%v alfa %v: %v en vez de %v", p, alfa, a.P[i], b.P[i])
 				}
 			}

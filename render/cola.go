@@ -37,15 +37,16 @@ type elemCola struct {
 }
 
 const (
-	elemSegs   = iota // segmentos
-	elemCeldas        // cobertura ya calculada
-	elemPoli          // polígono diminuto (cobertura exacta por celda)
-	elemLleno         // r entero de col, opaco (el fondo de la página, ver encolarLleno)
-	elemFuturo        // un trazo que se hace en otro hilo
-	elemPunto         // una forma repetida (ver pintarPunto)
-	elemPixel         // un solo píxel, con la cobertura ya en alfa
-	elemGlifo         // una letra sin aplanar, en cola.glifos (s0): cada franja que la toca saca sus segmentos
-	elemPar           // dos píxeles seguidos (en fila o en columna), con sus coberturas en s0 y s1
+	elemSegs     = iota // segmentos
+	elemCeldas          // cobertura ya calculada
+	elemPoli            // polígono diminuto (cobertura exacta por celda)
+	elemLleno           // r entero de col, opaco (el fondo de la página, ver encolarLleno)
+	elemFuturo          // un trazo que se hace en otro hilo
+	elemPunto           // una forma repetida (ver pintarPunto)
+	elemPixel           // un solo píxel, con la cobertura ya en alfa
+	elemGlifo           // una letra sin aplanar, en cola.glifos (s0): cada franja que la toca saca sus segmentos
+	elemPar             // dos píxeles seguidos (en fila o en columna), con sus coberturas en s0 y s1
+	elemCuadrado        // un rectángulo diminuto (ver encolarCuadrado)
 )
 
 // cajaCola es un IRect en 16 bytes.
@@ -79,6 +80,7 @@ type colaFranjas struct {
 	// Índice por franjas (ver indexarFranjas): los elementos de la franja f son idx[ini[f]:ini[f+1]].
 	ini, idx []int32
 	aMedida  bool // copia ajustada (ver compacta)
+	menudas  bool // tiene marcas menudas (ver menudas.go)
 }
 
 // glifoCola: una letra, con lo que la lleva a píxeles. Su trazado es el de la fuente, y no cambia.
@@ -178,6 +180,7 @@ func (q *colaFranjas) compacta() *colaFranjas {
 		recs:    append([]*Cobertura(nil), q.recs...),
 		glifos:  append([]glifoCola(nil), q.glifos...),
 		aMedida: true,
+		menudas: q.menudas,
 	}
 }
 
@@ -381,6 +384,7 @@ func (c *Lienzo) encolarPunto(r IRect, f *formaPunto, x, y float64, col Solida, 
 		q.puntos = append(q.puntos, f)
 	}
 	q.segs = append(conSitio(q.segs, 2), x, y)
+	q.menudas = true
 	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(s0), s1: int32(len(q.puntos) - 1), tipo: elemPunto, col: col, alfa: alfa, grupo: -1})
 	q.coste += 8 + 16*r.W()*r.H()
 	if q.coste > maxCosteCola || len(q.segs) > 1<<24 {
@@ -436,6 +440,8 @@ type trabajoFranja struct {
 	puntos []float64
 	paso   Lienzo // el de paso de la franja, con los píxeles en pix (ver pintarColas)
 	pix    []float32
+	tinta  [][]tintaPix
+	mask   mascarasPunto
 	// Grupo de trazos de tinta parcial (ver componerGrupo), en las filas de la franja y el ancho del lienzo:
 	// suma de coberturas con tinta, suma de coberturas, y 1 - producto de (1 - cobertura con tinta).
 	gS, gC, gU []float32
@@ -710,7 +716,7 @@ func (c *Lienzo) sellar() {
 		apuntarTipico(&tipicoElems, len(q.elems))
 		if p := q.compacta(); p != nil {
 			c.grab.cmds = append(c.grab.cmds, cmdGrab{cola: p})
-			q.segs, q.cel, q.elems = q.segs[:0], q.cel[:0], q.elems[:0]
+			q.segs, q.cel, q.elems, q.menudas = q.segs[:0], q.cel[:0], q.elems[:0], false
 			q.coste, q.puntos, q.futs, q.recs = 0, soltar(q.puntos), soltar(q.futs), soltar(q.recs)
 			q.glifos = soltar(q.glifos)
 			return
@@ -760,8 +766,10 @@ const altoFranjaBanda = 16
 func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int, tramos []int32)) {
 	c.ultimo = nil
 	coste := 0
+	menudas := false
 	for _, q := range qs {
 		coste += q.coste
+		menudas = menudas || q.menudas
 		if len(q.futs) > 0 {
 			for i := range q.elems {
 				if e := &q.elems[i]; e.tipo == elemFuturo {
@@ -773,6 +781,9 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int,
 		}
 	}
 	h := c.R.H()
+	if menudas && c.tinta == nil {
+		c.tinta = make([][]tintaPix, h)
+	}
 	n := runtime.NumCPU()
 	alto := 16
 	if c.serie && tras != nil {
@@ -821,6 +832,14 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int,
 			}
 			l = &t.paso
 			l.R, l.P, l.bordes = IRect{c.R.X0, ya, c.R.X1, yb}, t.pix[:4*c.R.W()*(yb-ya)], c.bordes
+			l.tinta = nil
+			if menudas {
+				if cap(t.tinta) < yb-ya {
+					t.tinta = make([][]tintaPix, yb-ya)
+				}
+				l.tinta = t.tinta[:yb-ya]
+				l.vez++
+			}
 			tramos = l.tramosFranja(qs, f, ya, yb, filaFondo, t)
 		}
 		for i, q := range qs {
@@ -872,6 +891,7 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int,
 		q.cel = q.cel[:0]
 		q.elems = q.elems[:0]
 		q.coste = 0
+		q.menudas = false
 		q.ini = nil // (q.idx se queda: su memoria se reutiliza)
 	}
 }
@@ -1070,8 +1090,15 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			continue
 		}
 		w := r.W()
+		if e.tipo == elemCuadrado {
+			c.pintarCuadrado(e, y0, y1, c.vez)
+			continue
+		}
 		if e.tipo == elemPunto {
 			forma := q.puntos[e.s1]
+			if e.alfa >= 1 && w <= 2 && r.H() <= 2 && c.pintarMarca(q, e, forma, y0, y1, t) {
+				continue
+			}
 			if w == 1 && r.H() == 1 {
 				// Entero en un píxel: su cobertura es su área.
 				a := e.alfa * min(forma.area, 1)

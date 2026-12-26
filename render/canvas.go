@@ -33,6 +33,10 @@ type Lienzo struct {
 	baseKO []float32
 	// bordes: el de una página (o de una banda), donde se cuidan los bordes de los recortes (ver bordes.go).
 	bordes bool
+	// tinta: por filas, lo que recuerdan los píxeles de las marcas menudas que llevan (ver menudas.go). nil, nada. Lo de
+	// otra vez no vale.
+	tinta [][]tintaPix
+	vez   uint32
 	// ultimo: el lado del último relleno con una fuente, si no se ha pintado nada después (ver pegados.go).
 	ultimo *ladoRelleno
 	// La copia reducida a la mitad, si se ha pedido (ver reducido).
