@@ -246,6 +246,7 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 	}
 	filas := func(ya, yb int) {
 		var src, bloque []float32
+		var prestado *[]float32
 		var arreglos []arregloBorde
 		if directa {
 			for y := ya; y < yb; y++ {
@@ -256,8 +257,12 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 		}
 		if !esSolida {
 			if esFilas {
-				bloque = make([]float32, 4*r.W()*(yb-ya))
-				ff.Filas(ya, yb, r.X0, r.X1, bloque)
+				b, _ := poolFilaColor.Get().(*[]float32)
+				if b == nil {
+					b = new([]float32)
+				}
+				ff.Filas(ya, yb, r.X0, r.X1, aCeros(b, 4*r.W()*(yb-ya)))
+				bloque, prestado = *b, b
 			} else {
 				b, _ := poolFilaColor.Get().(*[]float32)
 				if b == nil || cap(*b) < 4*r.W() {
@@ -370,6 +375,9 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 				mezclar(d, cs, a, p.Modo)
 			}
 			sumarArreglos(arreglos)
+		}
+		if prestado != nil {
+			poolFilaColor.Put(prestado)
 		}
 	}
 	trabajo := r.W() * r.H()

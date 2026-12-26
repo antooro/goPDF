@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"runtime/pprof"
 	"runtime/trace"
 	"strconv"
@@ -19,10 +20,6 @@ import (
 
 const version = "0.1.7"
 
-// lastre no se usa ni se toca, así que no ocupa memoria. Cuenta para el recolector, que espera a que haya tanto como esto
-// de sobras: una página corriente acaba antes de la primera recolección.
-var lastre []byte
-
 var salida = bufio.NewWriter(os.Stdout)
 
 func evento(v map[string]any) {
@@ -32,18 +29,55 @@ func evento(v map[string]any) {
 	salida.Flush()
 }
 
+const (
+	// sobrasMinimas: basura que el recolector deja juntar aunque haya poco vivo. Una página corriente acaba antes de la
+	// primera recolección.
+	sobrasMinimas = 128 << 20
+	// vivoPoco: con más que esto vivo, la página es grande y compensa reutilizar la memoria cuanto antes.
+	vivoPoco = 32 << 20
+)
+
+// ajustarRecolector hace que se recoja cuando las sobras llegan a lo que hay vivo, lo normal en Go (con más, el montón
+// crece sin reutilizar memoria y cada página nueva cuesta fallos de página), pero si hay poco, no antes de
+// sobrasMinimas. Se repasa después de cada recolección.
+func ajustarRecolector() {
+	puesto := 0
+	poner := func(vivo uint64) {
+		p := 100
+		if vivo <= vivoPoco {
+			p += int(sobrasMinimas * 100 / max(vivo, 4<<20)) // Go cuenta con 4 MB como poco
+		}
+		if d := p - puesto; d > puesto/8 || -d > puesto/8 {
+			debug.SetGCPercent(p)
+			puesto = p
+		}
+	}
+	poner(0)
+	var vigilar func()
+	vigilar = func() {
+		// Lo que nadie usa se termina tras la siguiente recolección.
+		runtime.SetFinalizer(new([16]byte), func(*[16]byte) {
+			m := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+			if metrics.Read(m); m[0].Value.Kind() == metrics.KindUint64 {
+				poner(m[0].Value.Uint64())
+			}
+			vigilar()
+		})
+	}
+	vigilar()
+}
+
 func main() {
 	if len(os.Args) < 5 {
 		fmt.Fprintf(os.Stderr, "uso: %s FICHERO LADO_PX PREFIJO PAGINA [PAGINA...]\n", os.Args[0])
 		os.Exit(2)
 	}
-	gc := 100 // con más, el montón crece sin reutilizar memoria y cada página nueva cuesta fallos de página
 	if v, err := strconv.Atoi(os.Getenv("GOPDF_GC")); err == nil {
-		gc = v
+		debug.SetGCPercent(v)
+	} else {
+		ajustarRecolector()
 	}
-	debug.SetGCPercent(gc)
 	debug.SetMemoryLimit(16 << 30)
-	lastre = make([]byte, 128<<20)
 	if ruta := os.Getenv("GOPDF_MEMPERFIL"); ruta != "" {
 		defer func() {
 			runtime.GC() // el perfil de memoria cuenta hasta la última recolección
