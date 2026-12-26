@@ -417,6 +417,7 @@ func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
 	})
 	corregida := make([]float32, w*h)
 	copy(corregida, dens.A)
+	dudoso := make([]bool, w*h)
 	var pintados, dudosos atomic.Int64
 	paralelo(0, h, 9*w*h, func(ya, yb int) {
 		pint, dud := 0, 0
@@ -450,6 +451,7 @@ func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
 				pint++
 				if den < minParecidos || cuad/den-m*m > maxError*maxError*den {
 					dud++
+					dudoso[i] = true
 				}
 				corregida[i] = max(0, min(dens.A[i]+m, 1))
 			}
@@ -461,6 +463,7 @@ func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
 	if float64(dudosos.Load()) > maxDudosos*float64(pintados.Load()) {
 		return false
 	}
+	afinarDensos(ps, dens, dudoso, corregida)
 	copy(dens.A, corregida)
 	return true
 }
