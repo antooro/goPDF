@@ -20,6 +20,14 @@ type tramos struct {
 	sy0, sy1 int       // subfilas [sy0, sy1)
 	ini      []int32   // len (sy1-sy0)+1: inicio de cada fila en iv
 	iv       []float64 // pares x0, x1 ordenados y disjuntos
+	paso     *pasoTramos
+}
+
+// pasoTramos: las listas de paso de tramosDeTrazado. Van con los tramos que prestan su memoria: una página con cien mil
+// recortes pedía si no cuatro listas nuevas por cada uno en cada franja.
+type pasoTramos struct {
+	cuenta, pos []int32
+	cruces      crucesPorX
 }
 
 func (t *tramos) fila(sy int) []float64 {
@@ -114,7 +122,14 @@ func tramosDeTrazado(ps []Polilinea, lim IRect, parImpar bool, syLo, syHi int, d
 		return t
 	}
 	// Cruces por fila (CSR): primero contar, luego rellenar.
-	cuenta := make([]int32, n+1)
+	e := t.paso
+	if e == nil {
+		e = &pasoTramos{}
+		if dst != nil {
+			t.paso = e
+		}
+	}
+	cuenta := aCeros(&e.cuenta, n+1)
 	recorrer := func(f func(sy int, x float64, dir int8)) {
 		for _, p := range ps {
 			m := len(p.P) / 2
@@ -146,9 +161,11 @@ func tramosDeTrazado(ps []Polilinea, lim IRect, parImpar bool, syLo, syHi int, d
 	for k := 1; k <= n; k++ {
 		cuenta[k] += cuenta[k-1]
 	}
-	xs := make([]float64, cuenta[n])
-	ds := make([]int8, cuenta[n])
-	pos := append([]int32(nil), cuenta[:n]...)
+	// Se llenan enteras: no hace falta ponerlas a cero.
+	xs := slices.Grow(e.cruces.x[:0], int(cuenta[n]))[:cuenta[n]]
+	ds := slices.Grow(e.cruces.d[:0], int(cuenta[n]))[:cuenta[n]]
+	pos := append(e.pos[:0], cuenta[:n]...)
+	e.cruces.x, e.cruces.d, e.pos = xs, ds, pos
 	recorrer(func(sy int, x float64, dir int8) {
 		k := sy - sy0
 		xs[pos[k]] = x
@@ -164,7 +181,7 @@ func tramosDeTrazado(ps []Polilinea, lim IRect, parImpar bool, syLo, syHi int, d
 				fx[0], fx[1] = fx[1], fx[0]
 			}
 		} else if len(fx) > 2 {
-			sort.Sort(&crucesPorX{fx, fd})
+			ordenarCruces(fx, fd)
 		}
 		w := 0
 		for i := 0; i < len(fx); i++ {
@@ -280,6 +297,21 @@ func tramosMonotono(P []float64, t *tramos, lim IRect) bool {
 	}
 	t.iv = t.iv[:w]
 	return true
+}
+
+// ordenarCruces ordena los cruces de una fila por x. Casi siempre son unos pocos.
+func ordenarCruces(x []float64, d []int8) {
+	if len(x) > 12 {
+		sort.Sort(&crucesPorX{x, d})
+		return
+	}
+	d = d[:len(x)]
+	for i := 1; i < len(x); i++ {
+		for j := i; j > 0 && x[j] < x[j-1]; j-- {
+			x[j], x[j-1] = x[j-1], x[j]
+			d[j], d[j-1] = d[j-1], d[j]
+		}
+	}
 }
 
 type crucesPorX struct {
