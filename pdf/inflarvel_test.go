@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"math"
 	"math/rand"
 	"testing"
 )
@@ -32,7 +33,7 @@ func BenchmarkInflarPlano(b *testing.B) {
 	for _, marcas := range []bool{false, true} {
 		b.Run(fmt.Sprint("marcas=", marcas), func(b *testing.B) {
 			for b.Loop() {
-				if _, err := descomprimirTrozo(z, 16, -1, !marcas, o, 1<<62); err != nil {
+				if _, err := descomprimirTrozo(z, 16, -1, !marcas, o, math.MaxInt); err != nil {
 					b.Fatal(err)
 				}
 				b.SetBytes(int64(o.largo()))

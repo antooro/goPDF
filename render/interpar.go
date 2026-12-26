@@ -3,7 +3,6 @@ package render
 import (
 	"fmt"
 	"os"
-	"runtime"
 	"sync"
 	"time"
 )
@@ -128,7 +127,7 @@ func (it *Interprete) nuevoInterPar(n int) *interPar {
 	for k := range ip.partes {
 		ip.partes[k] = &parteTrazado{listo: make(chan struct{})}
 	}
-	for range runtime.NumCPU() {
+	for range nucleos {
 		ip.wg.Add(1)
 		go func() {
 			defer ip.wg.Done()

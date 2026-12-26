@@ -3,7 +3,6 @@ package render
 import (
 	"math"
 	"os"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -111,7 +110,7 @@ func (c *Lienzo) encolarGlifo(tr *Trazado, m Matriz, caja, lim IRect, col Solida
 	q.glifos = append(conSitio(q.glifos, 1), glifoCola{tr, m})
 	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), tipo: elemGlifo, s0: int32(len(q.glifos) - 1), modo: modoNoNulo, col: col, alfa: alfa, grupo: -1, rec: nr})
 	q.coste += len(tr.P)*(1+r.H()/16) + r.W()*r.H()
-	if q.coste > maxCosteCola || len(q.recs) >= 1<<15 {
+	if q.coste > tope.costeCola || len(q.recs) >= 1<<15 {
 		c.vaciarColaAsinc()
 	}
 	return true
@@ -123,8 +122,7 @@ var sinCola = os.Getenv("GOPDF_SINCOLA") != ""
 var sinColaAsinc = os.Getenv("GOPDF_SINCOLAASINC") != ""
 
 const (
-	maxSegsCola  = 4096    // elementos con más segmentos se pintan como siempre
-	maxCosteCola = 1 << 24 // se vacía al pasar de aquí
+	maxSegsCola = 4096 // elementos con más segmentos se pintan como siempre
 )
 
 // Colas ya pintadas, para reutilizar su memoria (las de las grabaciones, ver interpar.go). No es un
@@ -189,16 +187,12 @@ func devolverCola(q *colaFranjas) {
 		return // pequeña: quien la tomara tendría que hacerla crecer
 	}
 	colasLibres.mu.Lock()
-	if b := q.bytes(); colasLibres.bytes+b <= maxBytesColasLibres {
+	if b := q.bytes(); colasLibres.bytes+b <= tope.colasLibres {
 		colasLibres.l = append(colasLibres.l, q)
 		colasLibres.bytes += b
 	}
 	colasLibres.mu.Unlock()
 }
-
-// maxBytesColasLibres: memoria que pueden guardar las colas libres (con las grabaciones de los trozos hay
-// muchas a la vez; si no se guardan, cada una nueva vuelve a crecer desde cero).
-const maxBytesColasLibres = 768 << 20
 
 func (q *colaFranjas) bytes() int {
 	return 8*cap(q.segs) + 4*cap(q.cel) + int(unsafe.Sizeof(glifoCola{}))*cap(q.glifos) + int(unsafe.Sizeof(elemCola{}))*cap(q.elems)
@@ -284,7 +278,7 @@ func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa
 	q.coste += len(l.S)/4*(1+r.H()/16) + r.W()*r.H()
 	// Un grupo no se corta por coste (cortado, sus trozos se componen por separado y vuelven las costuras):
 	// se vacía cuando llega algo que no es del grupo.
-	if q.coste > maxCosteCola && grupo < 0 || len(q.segs) > 1<<24 || len(q.recs) >= 1<<15 {
+	if q.coste > tope.costeCola && grupo < 0 || len(q.segs) > 1<<24 || len(q.recs) >= 1<<15 {
 		c.vaciarColaAsinc()
 	}
 	return true
@@ -301,7 +295,7 @@ func (c *Lienzo) encolarLleno(col Solida) bool {
 	q := c.cola()
 	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(c.R), tipo: elemLleno, col: col, alfa: 1, grupo: -1})
 	q.coste += c.R.W() * c.R.H()
-	if q.coste > maxCosteCola {
+	if q.coste > tope.costeCola {
 		c.vaciarColaAsinc()
 	}
 	return true
@@ -317,7 +311,7 @@ func (c *Lienzo) encolarCeldas(r IRect, cel []float32, col Solida, alfa float32)
 	q.cel = append(q.cel, cel...)
 	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(s0), s1: int32(len(q.cel)), tipo: elemCeldas, col: col, alfa: alfa, grupo: -1})
 	q.coste += 8 + len(cel)
-	if q.coste > maxCosteCola || len(q.cel) > 1<<24 {
+	if q.coste > tope.costeCola || len(q.cel) > 1<<24 {
 		c.vaciarColaAsinc()
 	}
 	return true
@@ -334,7 +328,7 @@ func (c *Lienzo) encolarPixel(x, y int, col Solida, a float32) bool {
 	q := c.cola()
 	q.elems = append(conSitio(q.elems, 1), elemCola{r: cajaCola{int32(x), int32(y), int32(x + 1), int32(y + 1)}, tipo: elemPixel, col: col, alfa: a, grupo: -1})
 	q.coste += 24
-	if q.coste > maxCosteCola {
+	if q.coste > tope.costeCola {
 		c.vaciarColaAsinc()
 	}
 	return true
@@ -358,7 +352,7 @@ func (c *Lienzo) encolarPoligono(r IRect, p []float64, col Solida, alfa float32)
 		q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(math.Float32bits(cel[0])), s1: int32(math.Float32bits(cel[1])),
 			tipo: elemPar, col: col, alfa: alfa, grupo: -1})
 		q.coste += 24
-		if q.coste > maxCosteCola {
+		if q.coste > tope.costeCola {
 			c.vaciarColaAsinc()
 		}
 		return true
@@ -367,7 +361,7 @@ func (c *Lienzo) encolarPoligono(r IRect, p []float64, col Solida, alfa float32)
 	q.segs = append(conSitio(q.segs, len(p)), p...)
 	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(s0), s1: int32(len(q.segs)), tipo: elemPoli, col: col, alfa: alfa, grupo: -1})
 	q.coste += 8 + 16*r.W()*r.H()
-	if q.coste > maxCosteCola || len(q.segs) > 1<<24 {
+	if q.coste > tope.costeCola || len(q.segs) > 1<<24 {
 		c.vaciarColaAsinc()
 	}
 	return true
@@ -387,7 +381,7 @@ func (c *Lienzo) encolarPunto(r IRect, f *formaPunto, x, y float64, col Solida, 
 	q.menudas = true
 	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(s0), s1: int32(len(q.puntos) - 1), tipo: elemPunto, col: col, alfa: alfa, grupo: -1})
 	q.coste += 8 + 16*r.W()*r.H()
-	if q.coste > maxCosteCola || len(q.segs) > 1<<24 {
+	if q.coste > tope.costeCola || len(q.segs) > 1<<24 {
 		c.vaciarColaAsinc()
 	}
 	return true
@@ -784,7 +778,7 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int,
 	if menudas && c.tinta == nil {
 		c.tinta = make([][]tintaPix, h)
 	}
-	n := runtime.NumCPU()
+	n := nucleos
 	alto := 16
 	if c.serie && tras != nil {
 		alto = altoFranjaBanda // en este hilo, pero sin salir de la caché

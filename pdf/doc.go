@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -860,7 +859,7 @@ func (d *Doc) precargar() {
 	}
 	close(trabajos)
 	nodos := make([]nodoIdx, len(d.xref))
-	for w := 0; w < runtime.NumCPU(); w++ {
+	for w := 0; w < nucleos; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -881,7 +880,7 @@ func (d *Doc) precargar() {
 		}
 	}
 	// Cada entrada es independiente: la tabla (millones de entradas) se reparte entre los hilos.
-	nh := runtime.NumCPU()
+	nh := nucleos
 	for h := 0; h < nh; h++ {
 		wg.Add(1)
 		go func(a, b int) {

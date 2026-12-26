@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -414,7 +413,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	}
 	alto := max(16, tam/(16*wpx))
 	nb := (hpx + alto - 1) / alto
-	nh := min(runtime.NumCPU(), nb)
+	nh := min(nucleos, nb)
 	if nh < 2 {
 		return nil
 	}

@@ -2,7 +2,6 @@ package render
 
 import (
 	"math"
-	"runtime"
 	"sync"
 	"sync/atomic"
 )
@@ -37,7 +36,7 @@ func afinarDensos(ps []Polilinea, dens *Cobertura, marcado []bool, sale []float3
 	var sig atomic.Int64
 	var wg sync.WaitGroup
 	nb := (h + bandaDensa - 1) / bandaDensa
-	for range min(runtime.NumCPU(), nb) {
+	for range min(nucleos, nb) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

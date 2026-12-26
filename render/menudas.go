@@ -105,7 +105,7 @@ func (c *Lienzo) encolarCuadrado(r IRect, q Rect, col Solida, alfa float32) bool
 	l.menudas = true
 	l.elems = append(conSitio(l.elems, 1), elemCola{r: enCola(r), s0: int32(x0 | x1<<16), s1: int32(y0 | y1<<16), tipo: elemCuadrado, col: col, alfa: alfa, grupo: -1})
 	l.coste += 24
-	if l.coste > maxCosteCola {
+	if l.coste > tope.costeCola {
 		c.vaciarColaAsinc()
 	}
 	return true

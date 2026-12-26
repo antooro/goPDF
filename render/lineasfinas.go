@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -49,7 +48,7 @@ func corregirSolapes(ps []Polilinea, dens *Cobertura) {
 	var sig atomic.Int64
 	var wg sync.WaitGroup
 	nb := (h + bandaLineas - 1) / bandaLineas
-	for range min(runtime.NumCPU(), nb) {
+	for range min(nucleos, nb) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -153,7 +152,7 @@ func afinarPixeles(ps []Polilinea, dens *Cobertura, marcado []bool) {
 	var sig atomic.Int64
 	var wg sync.WaitGroup
 	nb := (h + bandaLineas - 1) / bandaLineas
-	for range min(runtime.NumCPU(), nb) {
+	for range min(nucleos, nb) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -375,7 +374,7 @@ func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
 	nb := (nl + porBanda - 1) / porBanda
 	var sig atomic.Int64
 	var wg sync.WaitGroup
-	for range min(runtime.NumCPU(), nb) {
+	for range min(nucleos, nb) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

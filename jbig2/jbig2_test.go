@@ -75,11 +75,11 @@ func casos() (cs []caso) {
 	{ // sin largo ni alto declarados, por tiras
 		a, b := dibujo(r, 100, 30), dibujo(r, 100, 25)
 		f := &fichero{}
-		f.pagina(1, 100, 0xFFFFFFFF, false, 30)
+		f.pagina(1, 100, sinAlto, false, 30)
 		for i, m := range []*mapa{a, b} {
 			c := nuevoCod()
 			c.generica(m, 0, false, plantillas[0].ats, make([]uint8, 1<<16), nil)
-			f.cabecera(2+2*i, 38, nil, 0xFFFFFFFF)
+			f.cabecera(2+2*i, 38, nil, sinAlto)
 			f.b = append(f.b, conAT(append(cabRegion(100, m.h, 0, 30*i, opO), 0), plantillas[0].ats)...)
 			f.b = u32(append(f.b, c.fin()...), m.h)
 			f.segmento(3+2*i, 50, nil, u32(nil, 30*i+m.h-1))
@@ -517,7 +517,7 @@ func bytesDe(m *mapa, y, veces int) (o []uint64) {
 func tablaPropia() (*tabla, []byte) {
 	e := &escritor{}
 	e.bits(1|3<<1|3<<4, 8) // prefijos y rangos de 4 bits
-	e.b = u32(u32(e.b, 0x100000000-40), 88)
+	e.b = u32(u32(e.b, sinAlto-39), 88)
 	e.n = 8 * len(e.b)
 	for _, l := range [][2]int{{3, 5}, {2, 3}, {2, 3}, {3, 4}, {4, 6}} { // -40, -8, 0, 8, 24..87
 		e.bits(uint64(l[0]), 4)
@@ -664,3 +664,8 @@ func TestRotos(t *testing.T) {
 		}
 	}
 }
+
+// sinAlto: el alto que dice que la página no lo sabe. Es -1 en 32 bits.
+var todoUnos = ^uint32(0)
+
+var sinAlto = int(todoUnos)

@@ -118,7 +118,7 @@ func TestLecturaParalela(t *testing.T) {
 		umbralLexPar, sinFlujo = umbral, !flujo
 		return DibujarPagina(d, p, 500, 500, NuevasCaches())
 	}
-	sec := dibujar(1<<62, false)
+	sec := dibujar(math.MaxInt, false)
 	par := dibujar(8<<20, false)
 	flu := dibujar(8<<20, true)
 	if !bytes.Equal(sec, par) {

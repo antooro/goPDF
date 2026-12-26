@@ -40,12 +40,12 @@ const (
 // ajustarRecolector hace que se recoja cuando las sobras llegan a lo que hay vivo, lo normal en Go (con más, el montón
 // crece sin reutilizar memoria y cada página nueva cuesta fallos de página), pero si hay poco, no antes de
 // sobrasMinimas. Se repasa después de cada recolección.
-func ajustarRecolector() {
+func ajustarRecolector(sobras int64) {
 	puesto := 0
 	poner := func(vivo uint64) {
 		p := 100
 		if vivo <= vivoPoco {
-			p += int(sobrasMinimas * 100 / max(vivo, 4<<20)) // Go cuenta con 4 MB como poco
+			p += int(uint64(sobras) * 100 / max(vivo, 4<<20)) // Go cuenta con 4 MB como poco
 		}
 		if d := p - puesto; d > puesto/8 || -d > puesto/8 {
 			debug.SetGCPercent(p)
@@ -72,12 +72,12 @@ func main() {
 		fmt.Fprintf(os.Stderr, "uso: %s FICHERO LADO_PX PREFIJO PAGINA [PAGINA...]\n", os.Args[0])
 		os.Exit(2)
 	}
+	sobras := ajustarMemoria()
 	if v, err := strconv.Atoi(os.Getenv("GOPDF_GC")); err == nil {
 		debug.SetGCPercent(v)
 	} else {
-		ajustarRecolector()
+		ajustarRecolector(sobras)
 	}
-	debug.SetMemoryLimit(int64(16) << 30)
 	if ruta := os.Getenv("GOPDF_MEMPERFIL"); ruta != "" {
 		defer func() {
 			runtime.GC() // el perfil de memoria cuenta hasta la última recolección

@@ -3,7 +3,6 @@ package render
 import (
 	"math"
 	"os"
-	"runtime"
 	"slices"
 	"sync"
 )
@@ -75,7 +74,7 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	}
 	// Por debajo de un cuarto de píxel, uniones y remates no aportan nada visible.
 	finoDisp := hw*escMin < 0.25
-	if nh := runtime.NumCPU(); !conGuiones && !sinTramos && len(t.Ops) >= 1<<17 && nh > 1 {
+	if nh := nucleos; !conGuiones && !sinTramos && len(t.Ops) >= 1<<17 && nh > 1 {
 		trazarPorTramos(t, hw, e, ctm, l, finoDisp, esc, tol, nh)
 		return tinta
 	}
@@ -91,7 +90,7 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		}
 		ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, ver)
 	}
-	if nh := runtime.NumCPU(); len(ps) >= 4096 && nh > 1 {
+	if nh := nucleos; len(ps) >= 4096 && nh > 1 {
 		// Muchos subtrazados: cada hilo hace los contornos de un tramo seguido y luego se juntan en el
 		// mismo orden que en secuencia (el rasterizado sale idéntico).
 		partes := make([]Lineas, nh)
@@ -258,7 +257,7 @@ const tramosDirectos = 16
 func trazarDirecto(t *Trazado, ctm Matriz, e Estilo, r IRect) (*Cobertura, bool) {
 	esc, escMin := ctm.EscalaMax(), math.Sqrt(math.Abs(ctm.Det()))
 	w, h := r.W(), r.H()
-	if len(e.Guiones) > 0 || len(t.Ops) < 1<<19 || runtime.NumCPU() == 1 || r.Vacio() || (w+2)*h > len(t.Ops)*4 ||
+	if len(e.Guiones) > 0 || len(t.Ops) < 1<<19 || nucleos == 1 || r.Vacio() || (w+2)*h > len(t.Ops)*4 ||
 		!(escMin > 0) || math.IsInf(esc, 0) || e.Ancho*escMin < 1e-9 {
 		return nil, false
 	}

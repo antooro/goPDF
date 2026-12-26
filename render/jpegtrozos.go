@@ -1,7 +1,6 @@
 package render
 
 import (
-	"runtime"
 	"sync/atomic"
 )
 
@@ -50,7 +49,7 @@ var espiaArranques func(*pasadaJPEG, []arranqueJPEG) // para las pruebas
 // arranques busca por dónde repartir la pasada s, de un solo tramo. Nil si no se puede.
 func (l *lectorJPEG) arranques(s *pasadaJPEG) []arranqueJPEG {
 	b := s.tramos[0]
-	hilos := runtime.NumCPU()
+	hilos := nucleos
 	nt := min(len(b)/minTrozoJPEG, 2*hilos)
 	if hilos < 4 || nt < 4 || len(b) > 1<<30 || int(jpegEnCurso.Load()) > hilos/4 {
 		return nil

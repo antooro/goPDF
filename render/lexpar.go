@@ -3,7 +3,6 @@ package render
 import (
 	"fmt"
 	"os"
-	"runtime"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -414,7 +413,7 @@ func (p *pilaFichas) poner(f *fichas) {
 // por arriba, si aún no ha llegado entero).
 func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
 	marcaIP(-2, "inicio")
-	nh := runtime.NumCPU()
+	nh := nucleos
 	// Trozos medianos con un número fijo de búferes que se reciclan: las fichas de un trozo se ejecutan poco
 	// después de leerse (aún en caché) y la memoria no crece con el contenido (cientos de MB de fichas
 	// nuevas cuestan fallos de página).

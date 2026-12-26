@@ -3,7 +3,6 @@ package render
 import (
 	"math"
 	"os"
-	"runtime"
 
 	"gopdf/pdf"
 )
@@ -14,13 +13,12 @@ import (
 // la decodifica él, como siempre.
 
 const (
-	maxImagenAdelantada  = 64 << 20  // muestras de una imagen: las mayores ya se reparten entre los núcleos ellas solas
-	maxImagenesAdelanto  = 256       // imágenes de una página
-	maxMuestrasAdelanto  = 256 << 20 // y muestras de todas juntas
-	maxFuentesAdelanto   = 32        // fuentes de una página
-	maxFormsAdelanto     = 256       // formularios que se miran
-	maxContenidoAdelanto = 8 << 20   // octetos de contenido que se miran
-	profAdelanto         = 4         // formularios unos dentro de otros
+	maxImagenAdelantada  = 64 << 20 // muestras de una imagen: las mayores ya se reparten entre los núcleos ellas solas
+	maxImagenesAdelanto  = 256      // imágenes de una página
+	maxFuentesAdelanto   = 32       // fuentes de una página
+	maxFormsAdelanto     = 256      // formularios que se miran
+	maxContenidoAdelanto = 8 << 20  // octetos de contenido que se miran
+	profAdelanto         = 4        // formularios unos dentro de otros
 )
 
 var sinAdelanto = os.Getenv("GOPDF_SINADELANTO") != ""
@@ -35,7 +33,7 @@ type imagenAdelantada struct {
 // adelantarImagenes empieza a decodificar en otros hilos las imágenes que pinta el contenido de una página. ctm lo lleva
 // a píxeles, y pagina son los del lienzo.
 func (c *Caches) adelantarImagenes(d *pdf.Doc, contenido func() []byte, recursos pdf.Dict, ctm Matriz, pagina IRect) {
-	n := runtime.NumCPU()
+	n := nucleos
 	if sinAdelanto || n < 2 {
 		return
 	}
@@ -252,7 +250,7 @@ func (a *adelanto) objeto(s *pdf.Stream, recursos pdf.Dict, ctm Matriz, prof int
 		a.vistas[k] = true
 		w, _ := pdf.Int(d.Resolver(s.Dict["Width"]))
 		h, _ := pdf.Int(d.Resolver(s.Dict["Height"]))
-		if w > maxImagenAdelantada/h || a.muestras+w*h > maxMuestrasAdelanto {
+		if h <= 0 || w > maxImagenAdelantada/h || a.muestras+w*h > tope.adelanto {
 			return
 		}
 		a.muestras += w * h

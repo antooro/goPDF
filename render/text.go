@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -153,7 +152,7 @@ const (
 // página use dos.
 func (c *Caches) adelantarFuentes(d *pdf.Doc, recursos pdf.Dict) {
 	fs := d.Dic(recursos["Font"])
-	if len(fs) < 2 || len(fs) > maxFuentesAdelantadas || runtime.NumCPU() < 2 {
+	if len(fs) < 2 || len(fs) > maxFuentesAdelantadas || nucleos < 2 {
 		return
 	}
 	for _, o := range fs {

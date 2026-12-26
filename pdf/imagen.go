@@ -1,7 +1,6 @@
 package pdf
 
 import (
-	"runtime"
 	"sync/atomic"
 )
 
@@ -97,7 +96,7 @@ func inflarMediana(datos []byte, n int) []byte {
 
 // repartirMediana descomprime en out, de n octetos, lo que quepa, y dice cuánto da en total; -1 si no se ha hecho.
 func repartirMediana(datos []byte, n int) ([]byte, int64) {
-	hilos := runtime.NumCPU()
+	hilos := nucleos
 	if len(datos) < minMediana || hilos < 4 {
 		return nil, -1
 	}

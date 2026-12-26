@@ -37,7 +37,7 @@ func leerPesos(d *pdf.Doc, dic pdf.Dict) *pesosMascara {
 	if explicita {
 		bpc = 1
 	}
-	if w <= 0 || h <= 0 || w > 1<<20 || h > 1<<20 || w*h > maxPesosMascara {
+	if w <= 0 || h <= 0 || w > 1<<20 || h > 1<<20 || int64(w)*int64(h) > maxPesosMascara {
 		return nil
 	}
 	dec := d.Nums(s.Dict["Decode"])

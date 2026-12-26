@@ -2,7 +2,6 @@ package render
 
 import (
 	"math"
-	"runtime"
 	"slices"
 	"sort"
 	"sync"
@@ -164,7 +163,7 @@ type Polilinea struct {
 
 // Aplanar convierte el trazado en polilíneas en el espacio que da m, con tolerancia tol (en ese espacio).
 func (t *Trazado) Aplanar(m Matriz, tol float64) []Polilinea {
-	if nh := runtime.NumCPU(); len(t.Ops) >= 1<<17 && nh > 1 {
+	if nh := nucleos; len(t.Ops) >= 1<<17 && nh > 1 {
 		return t.aplanarParalelo(m, tol, nh)
 	}
 	out, buf := t.aplanarOps(t.Ops, t.P, m, tol, t.bufOut[:0], t.bufP[:0])

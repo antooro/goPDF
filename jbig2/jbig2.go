@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 )
 
@@ -63,7 +64,7 @@ func (q *deco) gastar(n int) {
 func (q *deco) cabe(w, h int) { q.cabeHasta(w, h, maxLado) }
 
 func (q *deco) cabeHasta(w, h, ancho int) {
-	if w < 0 || h < 0 || w > ancho || h > maxLado {
+	if w < 0 || h < 0 || w > ancho || h > maxLado || h > 0 && w > math.MaxInt/8/h {
 		panic(errMal)
 	}
 	q.gastar((w+63)&^63*h/16 + 64)

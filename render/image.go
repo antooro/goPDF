@@ -9,7 +9,6 @@ import (
 	"io"
 	"maps"
 	"math"
-	"runtime"
 	"sync"
 	"time"
 
@@ -574,6 +573,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		n = 1
 		esp = esGray{}
 	}
+	if !cabeImagen(w, h, n, bpc) {
+		return nil
+	}
 	_, indexado := esp.(*esIndexado)
 	maxv := float64(int(1)<<uint(bpc) - 1)
 	if bpc >= 16 {
@@ -737,7 +739,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			leidasBits = reducirBitsSeguido(img, br, bytesFila, w, h, val)
 		} else {
 			var llegan *filasLlegando
-			if bitsJB == nil && porFilasBits && (filtro == "CCITTFaxDecode" || filtro == "CCF") && bytesFila*h >= minBitsLlegando && runtime.NumCPU() >= 4 {
+			if bitsJB == nil && porFilasBits && (filtro == "CCITTFaxDecode" || filtro == "CCF") && bytesFila*h >= minBitsLlegando && nucleos >= 4 {
 				bitsJB, llegan = leerBitsLlegando(d, r, bytesFila, h)
 			}
 			if bitsJB == nil {
@@ -1283,7 +1285,7 @@ func (it *Interprete) largoEnLinea(dic pdf.Dict) int {
 		}
 		n = it.c.espacio(it.doc, abreviaturaEspacio(cs), it.recursos).N()
 	}
-	if w <= 0 || h <= 0 || bpc <= 0 || bpc > 16 || w > 1<<20 || h > 1<<20 {
+	if w <= 0 || h <= 0 || bpc <= 0 || bpc > 16 || w > 1<<20 || h > 1<<20 || !cabeImagen(w, h, n, bpc) {
 		return -1
 	}
 	return (w*n*bpc + 7) / 8 * h
@@ -1349,6 +1351,16 @@ func conPredictor(d *pdf.Doc, s *pdf.Stream) bool {
 	_, p := d.UltimoFiltro(s)
 	v, ok := pdf.Int(d.Resolver(p["Predictor"]))
 	return ok && v > 1
+}
+
+// cabeImagen dice si las cuentas con esas medidas caben en un int. En 64 bits, siempre que sean de una imagen posible;
+// en 32, hasta 2^28 píxeles.
+func cabeImagen(w, h, n, bpc int) bool {
+	if w <= 0 || h <= 0 || n <= 0 || bpc <= 0 {
+		return true // de eso se ocupa quien llama
+	}
+	fila := int64(w) * int64(n) * int64(bpc)
+	return fila <= math.MaxInt-7 && int64(w) <= math.MaxInt/8/int64(h) && fila/8+1 <= math.MaxInt/int64(h)
 }
 
 // reducirParalelo descomprime en paralelo una imagen de 8 bits (n = 1 o 3 componentes) y la reduce

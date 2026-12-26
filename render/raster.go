@@ -2,7 +2,6 @@ package render
 
 import (
 	"math"
-	"runtime"
 	"sync"
 	"sync/atomic"
 )
@@ -218,7 +217,7 @@ func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {
 	listas := l.listas()
 	nseg := l.NSegs()
 	trabajo := nseg*8 + w*h
-	nw := runtime.NumCPU()
+	nw := nucleos
 	// Lo que cuesta acumular es proporcional al perímetro en celdas, no a la caja: una línea diagonal fina
 	// tiene una caja enorme y casi nada que hacer.
 	perim := 0.0

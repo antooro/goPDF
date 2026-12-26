@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
-	"runtime"
 	"sync"
 	"sync/atomic"
 )
@@ -639,7 +638,7 @@ func (l *lectorJPEG) directa(s *pasadaJPEG) error {
 		}
 		return !r.pasado()
 	}
-	hilos := runtime.NumCPU()
+	hilos := nucleos
 	if len(s.tramos) > 1 {
 		paralelo(0, len(s.tramos), 64*porMCU*s.total, func(ta, tb int) {
 			t := nuevo()

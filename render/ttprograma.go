@@ -159,7 +159,7 @@ func (t tablasTT) datosGlifo(g int) []byte {
 		}
 		a, b = 2*int(be.Uint16(loca[2*g:])), 2*int(be.Uint16(loca[2*g+2:]))
 	}
-	if a+10 > b || b > len(glyf) {
+	if a < 0 || a > b-10 || b > len(glyf) {
 		return nil
 	}
 	return glyf[a:b]

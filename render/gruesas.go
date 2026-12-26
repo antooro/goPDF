@@ -3,7 +3,6 @@ package render
 import (
 	"math"
 	"math/bits"
-	"runtime"
 	"sync"
 	"sync/atomic"
 )
@@ -37,7 +36,7 @@ func separarGruesas(ps []Polilinea) (finas, gruesas []Polilinea) {
 	partes := make([]parte, len(ps))
 	var sig atomic.Int64
 	var wg sync.WaitGroup
-	for range min(runtime.NumCPU(), len(ps)) {
+	for range min(nucleos, len(ps)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

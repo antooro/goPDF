@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"runtime"
 	"sort"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 )
 
 // Espacios de color que puede declarar un JP2 (los enumerados del anexo I y de la parte 2).
@@ -137,7 +137,15 @@ type tesela struct {
 }
 
 func be16(b []byte) int { return int(binary.BigEndian.Uint16(b)) }
-func be32(b []byte) int { return int(binary.BigEndian.Uint32(b)) }
+
+// be32: en 32 bits, con un tope que deja sumar dos sin pasarse.
+func be32(b []byte) int {
+	v := binary.BigEndian.Uint32(b)
+	if math.MaxInt == math.MaxInt32 {
+		v = min(v, math.MaxInt32/2)
+	}
+	return int(v)
+}
 
 func techo(a, b int) int { return (a + b - 1) / b }
 func techo2(a int, n uint) int {
@@ -525,7 +533,7 @@ func repartir(n int, f func(i int)) error {
 	var sig atomic.Int64
 	var wg sync.WaitGroup
 	var mal atomic.Value
-	for range min(n, runtime.GOMAXPROCS(0)) {
+	for range min(n, nucleos) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -552,7 +560,7 @@ func repartir(n int, f func(i int)) error {
 
 // enTrozos reparte [0, n) en tramos seguidos entre los núcleos.
 func enTrozos(n int, f func(a, b int)) {
-	k := min(n, 4*runtime.GOMAXPROCS(0))
+	k := min(n, 4*nucleos)
 	if n < 64 {
 		f(0, n)
 		return
@@ -594,69 +602,85 @@ func (im *Imagen) Decodificar(reducir int) (planos []Plano, err error) {
 		bn *banda
 		b  *bloque
 	}
-	var tareas []tarea
+	piscina := sync.Pool{New: func() any { return new(descodificador) }}
 	bloques := 0
-	for i, t := range im.teselas {
-		if t == nil {
-			continue
-		}
-		if err := im.montar(t, i, &bloques); err != nil {
-			im.teselas[i] = nil
-			continue
-		}
-		t.leerPaquetes()
-		for c := range t.comp {
-			tc := &t.comp[c]
-			hasta := len(tc.res) - 1 - reducir
-			rs := &tc.res[hasta]
-			tc.w, tc.h = rs.x1-rs.x0, rs.y1-rs.y0
-			if tc.par.reversible {
-				tc.ent = make([]int32, tc.w*tc.h)
-			} else {
-				tc.flo = make([]float32, tc.w*tc.h)
+	// Las teselas, por tandas: mientras se hacen ocupan tanto como la imagen entera.
+	for ini := 0; ini < len(im.teselas); {
+		var tareas []tarea
+		fin, muestras := ini, 0
+		for ; fin < len(im.teselas) && muestras < muestrasTanda; fin++ {
+			t := im.teselas[fin]
+			if t == nil {
+				continue
 			}
-			for r := 0; r <= hasta; r++ {
-				for k := range tc.res[r].bandas {
-					bn := &tc.res[r].bandas[k]
-					for d := range bn.dist {
-						for j := range bn.dist[d].bloques {
-							if b := &bn.dist[d].bloques[j]; len(b.segs) > 0 {
-								tareas = append(tareas, tarea{tc, r, bn, b})
+			if err := im.montar(t, fin, &bloques); err != nil {
+				im.teselas[fin] = nil
+				continue
+			}
+			t.leerPaquetes()
+			for c := range t.comp {
+				tc := &t.comp[c]
+				hasta := len(tc.res) - 1 - reducir
+				rs := &tc.res[hasta]
+				tc.w, tc.h = rs.x1-rs.x0, rs.y1-rs.y0
+				muestras += tc.w * tc.h
+				if tc.par.reversible {
+					tc.ent = make([]int32, tc.w*tc.h)
+				} else {
+					tc.flo = make([]float32, tc.w*tc.h)
+				}
+				for r := 0; r <= hasta; r++ {
+					for k := range tc.res[r].bandas {
+						bn := &tc.res[r].bandas[k]
+						for d := range bn.dist {
+							for j := range bn.dist[d].bloques {
+								if b := &bn.dist[d].bloques[j]; len(b.segs) > 0 {
+									tareas = append(tareas, tarea{tc, r, bn, b})
+								}
 							}
 						}
 					}
 				}
 			}
 		}
-	}
-	piscina := sync.Pool{New: func() any { return new(descodificador) }}
-	if err := repartir(len(tareas), func(i int) {
-		q := &tareas[i]
-		t := piscina.Get().(*descodificador)
-		q.tc.colocar(t, q.r, q.bn, q.b)
-		piscina.Put(t)
-	}); err != nil {
-		return nil, err
+		if err := repartir(len(tareas), func(i int) {
+			q := &tareas[i]
+			t := piscina.Get().(*descodificador)
+			q.tc.colocar(t, q.r, q.bn, q.b)
+			piscina.Put(t)
+		}); err != nil {
+			return nil, err
+		}
+		for i, t := range im.teselas[ini:fin] {
+			if t == nil {
+				continue
+			}
+			for c := range t.comp {
+				t.comp[c].sintetizar(reducir)
+			}
+			if t.par.mct && len(t.comp) >= 3 {
+				t.mezclar()
+			}
+			for c := range t.comp {
+				t.comp[c].volcar(&planos[c], reducir)
+			}
+			im.teselas[ini+i] = nil
+		}
+		ini = fin
 	}
 	for c := range planos {
-		planos[c].V = make([]int32, planos[c].W*planos[c].H)
-	}
-	for _, t := range im.teselas {
-		if t == nil {
-			continue
-		}
-		for c := range t.comp {
-			t.comp[c].sintetizar(reducir)
-		}
-		if t.par.mct && len(t.comp) >= 3 {
-			t.mezclar()
-		}
-		for c := range t.comp {
-			t.comp[c].volcar(&planos[c], reducir)
-			t.comp[c].ent, t.comp[c].flo, t.comp[c].res = nil, nil, nil
-		}
+		planos[c].reservar()
 	}
 	return planos, nil
+}
+
+// muestrasTanda: las que se descodifican a la vez, si hay varias teselas.
+const muestrasTanda = 4 << 20
+
+func (p *Plano) reservar() {
+	if p.V == nil {
+		p.V = make([]int32, p.W*p.H)
+	}
 }
 
 // montar calcula la geometría de la tesela: resoluciones, bandas, distritos y bloques (B.3 a B.7).
@@ -877,6 +901,13 @@ func (tc *compTesela) volcar(p *Plano, reducir int) {
 	if p.Signo {
 		lo, hi, mas = -mas, mas-1, 0
 	}
+	if p.V == nil && x == 0 && y == 0 && tc.w == p.W && tc.h == p.H {
+		// Es la única: el plano se hace encima de ella, muestra a muestra.
+		if p.V = tc.ent; tc.ent == nil {
+			p.V = unsafe.Slice((*int32)(unsafe.Pointer(unsafe.SliceData(tc.flo))), len(tc.flo))
+		}
+	}
+	p.reservar()
 	enTrozos(tc.h, func(a, b int) {
 		for j := a; j < b; j++ {
 			o := p.V[(y+j)*p.W+x : (y+j)*p.W+x+tc.w]

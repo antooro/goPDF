@@ -4,7 +4,6 @@ import (
 	"math"
 	"math/bits"
 	"os"
-	"runtime"
 	"sync"
 	"sync/atomic"
 )
@@ -85,7 +84,7 @@ func (a *almacenPix) guardar(b []float32) {
 	}
 	k := bits.Len(uint(n - 1))
 	a.mu.Lock()
-	if a.total+n <= maxPoolPix {
+	if a.total+n <= tope.poolPix {
 		a.libre[k] = append(a.libre[k], b[:0])
 		a.total += n
 	}
@@ -93,8 +92,7 @@ func (a *almacenPix) guardar(b []float32) {
 }
 
 const (
-	minPoolPix = 1 << 12  // los más pequeños, al recolector
-	maxPoolPix = 64 << 20 // float32 guardados como mucho (256 MB)
+	minPoolPix = 1 << 12 // los más pequeños, al recolector
 )
 
 // tomarPix da n float32, a cero si limpiar (si no, con lo que hubiera: el que llama los escribe todos).
@@ -407,7 +405,7 @@ var poolFilaColor sync.Pool // *[]float32: la fila de una fuente (ver Componer)
 // paralelo reparte filas [ya, yb) entre goroutines si el trabajo lo merece. Los trozos son pequeños y
 // se reparten a demanda: las filas caras no dejan a los demás hilos esperando.
 func paralelo(ya, yb, trabajo int, f func(a, b int)) {
-	n := runtime.NumCPU()
+	n := nucleos
 	h := yb - ya
 	if trabajo < umbralParalelo || h < 2 || n == 1 {
 		f(ya, yb)

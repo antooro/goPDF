@@ -3,7 +3,6 @@ package render
 import (
 	"math"
 	"math/bits"
-	"runtime"
 	"sync"
 	"sync/atomic"
 )
@@ -38,7 +37,7 @@ func simplificarAristas(ps []Polilinea) []Polilinea {
 		return ps
 	}
 	const nPartes = 64
-	nh := runtime.NumCPU()
+	nh := nucleos
 	// Trozos de trabajo: polilíneas enteras o partes de una larga.
 	type trozo struct{ p, a, b int }
 	var trozos []trozo

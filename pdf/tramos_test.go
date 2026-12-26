@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"io"
+	"math"
 	"math/rand"
 	"slices"
 	"testing"
@@ -37,7 +38,7 @@ func TestTramos(t *testing.T) {
 		datos := slices.Clone(z.Bytes())
 		for _, primero := range []bool{true, false} {
 			o := &salidaTrozo{}
-			if _, err := descomprimirTrozo(datos, 16, -1, primero, o, 1<<62); err != nil {
+			if _, err := descomprimirTrozo(datos, 16, -1, primero, o, math.MaxInt); err != nil {
 				t.Fatalf("caso %d: %v", caso, err)
 			}
 			sal := make([]byte, len(o.pre), o.largo())
@@ -56,7 +57,7 @@ func TestTramos(t *testing.T) {
 			}
 			quiero, errF := io.ReadAll(zr)
 			o := &salidaTrozo{}
-			_, err = descomprimirTrozo(roto, 16, -1, true, o, 1<<62)
+			_, err = descomprimirTrozo(roto, 16, -1, true, o, math.MaxInt)
 			if sal := o.post[o.salto:]; (errF == nil || errF == zlib.ErrChecksum) && (err != nil || !bytes.Equal(sal, quiero)) {
 				t.Fatalf("caso %d roto: %d octetos y %v; flate da %d y %v", caso, len(sal), err, len(quiero), errF)
 			}

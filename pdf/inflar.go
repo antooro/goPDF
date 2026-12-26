@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"math/bits"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -1147,7 +1146,7 @@ func (rp repartoInflar) inflar(datos []byte, destino func(off int64, n int) []by
 	if len(datos) >= 2 && (uint16(datos[0])<<8|uint16(datos[1]))%31 == 0 && datos[0]&0x0F == 8 {
 		ini = 16
 	}
-	nw := runtime.NumCPU()
+	nw := nucleos
 	tamTrozo := rp.trozo
 	n := int((int64(len(datos)) + tamTrozo - 1) / tamTrozo)
 	if n < 2 || nw < 2 {

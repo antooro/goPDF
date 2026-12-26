@@ -221,7 +221,7 @@ func (c *cmapsTT) sangria(g, prof int) int {
 		}
 		o, fin = 2*int(be.Uint16(loca[2*g:])), 2*int(be.Uint16(loca[2*g+2:]))
 	}
-	if fin <= o || o+10 > len(glyf) {
+	if o < 0 || fin <= o || o > len(glyf)-10 {
 		return 0
 	}
 	if int16(be.Uint16(glyf[o:])) < 0 && prof < 8 {

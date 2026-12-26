@@ -3,7 +3,6 @@ package render
 import (
 	"math"
 	"os"
-	"runtime"
 	"sort"
 	"sync/atomic"
 )
@@ -251,7 +250,7 @@ func aplicarOps(base *tramos, ops []opRecorte) *tramos {
 	if alto <= 0 {
 		return &tramos{sy0: base.sy0, sy1: base.sy0, ini: []int32{0}}
 	}
-	nf := min(alto, 4*runtime.NumCPU())
+	nf := min(alto, 4*nucleos)
 	res := make([]*tramos, nf)
 	// Preparar las operaciones, también en paralelo.
 	var sigOp atomic.Int64
@@ -266,7 +265,7 @@ func aplicarOps(base *tramos, ops []opRecorte) *tramos {
 			}
 		}
 	}
-	hilos := min(runtime.NumCPU(), nf)
+	hilos := min(nucleos, nf)
 	hecho := make(chan struct{}, hilos)
 	for h := 1; h < hilos; h++ {
 		go func() {

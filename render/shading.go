@@ -6,7 +6,6 @@ import (
 	"math"
 	"os"
 	"reflect"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -367,7 +366,7 @@ func evalSeguidos(f Funcion, t0, t1 float64, pasos int) []float64 {
 	eval(0, min(lote, pasos))
 	hilos := 1
 	if time.Since(ini) > 100*time.Microsecond {
-		hilos = runtime.GOMAXPROCS(0)
+		hilos = nucleos
 	}
 	var sig atomic.Int64
 	var wg sync.WaitGroup
@@ -790,7 +789,7 @@ func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz
 			puntos += (lote[i].n + 1) * (lote[i].n + 1)
 		}
 		// Cada hilo, unas filas: dentro de ellas van en su orden, que es el que dice cuál tapa a cuál.
-		alto := max(32, (R.H()+4*runtime.NumCPU()-1)/(4*runtime.NumCPU())) // cada parche se subdivide en todas las que toca
+		alto := max(32, (R.H()+4*nucleos-1)/(4*nucleos)) // cada parche se subdivide en todas las que toca
 		paralelo(0, (R.H()+alto-1)/alto, 64*puntos, func(fa, fb int) {
 			ya, yb := R.Y0+fa*alto, min(R.Y0+fb*alto, R.Y1)
 			r := &rasTri{l: ras.l, sh: sh, ncomp: ras.ncomp, y0: ya, y1: yb}
