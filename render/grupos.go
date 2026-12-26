@@ -68,7 +68,8 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 			}
 		})
 		if excluye {
-			g.ko, g.baseKO = true, append([]float32(nil), g.P...)
+			g.ko, g.baseKO = true, tomarPix(len(g.P), false)
+			copy(g.baseKO, g.P)
 		}
 		h.dest = g
 		h.recortarCaja(caja)
@@ -98,6 +99,7 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 			}
 		})
 		g.Liberar()
+		poolPix.guardar(g.baseKO)
 	})
 }
 

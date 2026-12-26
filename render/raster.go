@@ -129,18 +129,15 @@ func (l *Lineas) Reiniciar() *Lineas {
 	return l
 }
 
-var poolCov = sync.Pool{}
+var poolCov almacenPix // todos a cero
 
 // pedirCov da un búfer de cobertura a cero. Lo que vuelve al pool vuelve a cero (ver Soltar).
 func pedirCov(n int) []float32 {
 	if n < 1<<14 {
 		return make([]float32, n) // las pequeñas (glifos) no pasan por el pool
 	}
-	if v := poolCov.Get(); v != nil {
-		b := v.([]float32)
-		if cap(b) >= n {
-			return b[:n]
-		}
+	if b := poolCov.tomar(n); b != nil {
+		return b
 	}
 	// Capacidad redondeada a potencia de dos: así las coberturas de tamaños parecidos se reutilizan.
 	c := 1 << 14
@@ -166,7 +163,7 @@ func (c *Cobertura) Soltar() {
 			}
 		}
 	}
-	poolCov.Put(c.A[:0])
+	poolCov.guardar(c.A)
 	c.A = nil
 }
 

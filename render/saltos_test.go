@@ -1,0 +1,144 @@
+package render
+
+import (
+	"bytes"
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"gopdf/pdf"
+)
+
+// pdfAzar junta un documento de una página de 300 x 300 con ese contenido.
+func pdfAzar(contenido string) []byte {
+	var b bytes.Buffer
+	var pos []int
+	obj := func(s string) {
+		pos = append(pos, b.Len())
+		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", len(pos), s)
+	}
+	flujo := func(dic, s string) { obj(fmt.Sprintf("<< %s /Length %d >>\nstream\n%s\nendstream", dic, len(s), s)) }
+	b.WriteString("%PDF-1.7\n")
+	obj("<< /Type /Catalog /Pages 2 0 R >>")
+	obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+	obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources 10 0 R >>")
+	flujo("", contenido)
+	flujo("/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 90 90] /XStep 90.3 /YStep 90.7 /Resources << /XObject << /I2 9 0 R >> >>",
+		"0.2 0.5 0.9 rg 1 1 40 40 re f q 50 0 0 50 30 30 cm /I2 Do Q")
+	flujo("/Type /XObject /Subtype /Form /BBox [0 0 20 20] /Group << /S /Transparency >> /Resources << >>", "0 0.6 0.2 rg 2 2 m 18 4 l 9 18 l f 0.1 g 6 6 5 5 re f")
+	flujo("/Type /XObject /Subtype /Form /BBox [0 0 60 60] /Matrix [1 0.1 0 1 0 0] /Resources 10 0 R", strings.Repeat("0.5 0 0 rg 2 2 m 58 4 l 9 48 l f q 20 0 0 20 5 5 cm /I1 Do Q BT /F1 9 Tf 3 30 Td (dentro) Tj ET\n", 4))
+	foto := make([]byte, 3*64*64)
+	for i := range foto {
+		foto[i] = byte('0' + (i*7+i/192*13)%70)
+	}
+	flujo("/Type /XObject /Subtype /Image /Width 64 /Height 64 /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 9 0 R", string(foto))
+	flujo("/Type /XObject /Subtype /Image /Width 64 /Height 64 /BitsPerComponent 8 /ColorSpace /DeviceGray", string(foto[:64*64]))
+	obj("<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> /Pattern << /P1 5 0 R >> /XObject << /G1 6 0 R /X1 7 0 R /I1 8 0 R /I2 9 0 R >> " +
+		"/ExtGState << /E1 << /ca 0.5 /CA 0.4 >> /E2 << /ca 1 /CA 1 >> >> >>")
+	xref := b.Len()
+	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(pos)+1)
+	for _, p := range pos {
+		fmt.Fprintf(&b, "%010d 00000 n \n", p)
+	}
+	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(pos)+1, xref)
+	return b.Bytes()
+}
+
+// contenidoAlAzar mezcla de todo, también lo que está mal: q y Q de más, texto fuera de su sitio, trazados sin acabar.
+func contenidoAlAzar(r *rand.Rand) string {
+	var b strings.Builder
+	x := func() int { return r.Intn(320) - 10 }
+	for range 60 + r.Intn(200) {
+		switch r.Intn(26) {
+		case 0, 1:
+			b.WriteString("q\n")
+		case 2, 3:
+			b.WriteString("Q\n")
+		case 4:
+			fmt.Fprintf(&b, "%.2f %.2f %.2f %.2f %d %d cm\n", 0.7+r.Float64()/2, r.Float64()/5, -r.Float64()/5, 0.7+r.Float64()/2, r.Intn(30)-10, r.Intn(30)-10)
+		case 5, 6, 7:
+			fmt.Fprintf(&b, "%d %d m %d %d l %d %d %d %d %d %d c %s\n", x(), x(), x(), x(), x(), x(), x(), x(), x(), x(), []string{"f", "S", "B*", "b", "n", "s", "f*"}[r.Intn(7)])
+		case 8, 9:
+			fmt.Fprintf(&b, "%d %d %d %d re %s\n", x(), x(), r.Intn(60), r.Intn(60), []string{"f", "S", "B", "W n", "W* f", ""}[r.Intn(6)])
+		case 10:
+			fmt.Fprintf(&b, "%.2f %.2f %.2f %s\n", r.Float64(), r.Float64(), r.Float64(), []string{"rg", "RG"}[r.Intn(2)])
+		case 11:
+			fmt.Fprintf(&b, "%.1f w %d J %d j\n", r.Float64()*8, r.Intn(3), r.Intn(3))
+		case 12, 13, 14:
+			fmt.Fprintf(&b, "BT /F1 %d Tf %d %d Td (uno \\) dos) Tj 5 -9 Td [(tres) -300 (cua)] TJ ET\n", 4+r.Intn(20), x(), x())
+		case 15:
+			b.WriteString("(suelto) Tj 12 TL T* (otra) '\n")
+		case 16:
+			fmt.Fprintf(&b, "BT %d Tr 1 0 0 1 %d %d Tm (modo) Tj\n", r.Intn(8), x(), x())
+		case 17:
+			fmt.Fprintf(&b, "q %d 5 -4 %d %d %d cm /I%d Do Q\n", 10+r.Intn(90), 10+r.Intn(90), x(), x(), 1+r.Intn(2))
+		case 18:
+			fmt.Fprintf(&b, "q 1 0 0 1 %d %d cm /G1 Do Q\n", x(), x())
+		case 19:
+			fmt.Fprintf(&b, "q 1 0 0 1 %d %d cm /X1 Do\nQ ", x(), x())
+		case 20:
+			fmt.Fprintf(&b, "/E%d gs\n", 1+r.Intn(2))
+		case 21:
+			fmt.Fprintf(&b, "q %d 0 0 %d %d %d cm BI /W 4 /H 4 /BPC 8 /CS /G ID 0q9Qa Q%%(mno/ EI Q\n", 9+r.Intn(40), 9+r.Intn(40), x(), x())
+		case 22:
+			b.WriteString([]string{"/Span BMC\n", "EMC\n", "ET\n", "BT\n"}[r.Intn(4)])
+		case 23:
+			fmt.Fprintf(&b, "q /Pattern cs /P1 scn %d %d 80 70 re f Q\n", x(), x())
+		case 24:
+			b.WriteString("% un comentario con (q y Q\n")
+		case 25:
+			fmt.Fprintf(&b, "%d %d m %d %d l\n", x(), x(), x(), x())
+		}
+	}
+	return b.String()
+}
+
+// Con y sin saltos, siguiendo a la primera banda o no, y con las imágenes adelantadas o no, sale lo mismo.
+func TestSaltosIguales(t *testing.T) {
+	a, b, c, e, f := sinSaltos, sinGuia, sinAdelanto, bytesBanda, maxEstimadoBandas
+	defer func() { sinSaltos, sinGuia, sinAdelanto, bytesBanda, maxEstimadoBandas = a, b, c, e, f }()
+	bytesBanda = 1 << 20
+	maxEstimadoBandas = time.Hour // que no se dibuje entera porque la máquina vaya lenta
+	const lado = 2100
+	n := 40
+	if testing.Short() {
+		n = 6
+	}
+	for semilla := range n {
+		ruta := filepath.Join(t.TempDir(), "azar.pdf")
+		if err := os.WriteFile(ruta, pdfAzar(contenidoAlAzar(rand.New(rand.NewSource(int64(semilla))))), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dibujar := func() []byte {
+			d, err := pdf.Abrir(ruta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer d.Cerrar()
+			p, err := d.Pagina(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return DibujarPagina(d, p, lado, lado, NuevasCaches())
+		}
+		sinSaltos, sinGuia, sinAdelanto = true, true, true
+		bien := dibujar()
+		for caso := range 3 {
+			sinSaltos, sinGuia, sinAdelanto = false, caso == 0, caso < 2
+			mal, peor := 0, 0
+			for i, v := range dibujar() {
+				if d := int(v) - int(bien[i]); d != 0 {
+					mal++
+					peor = max(peor, d, -d)
+				}
+			}
+			if peor > 1 { // un nivel arriba o abajo ya lo pone el orden en que se reutiliza la memoria
+				t.Errorf("semilla %d, caso %d: %d valores distintos, hasta %d", semilla, caso, mal, peor)
+			}
+		}
+	}
+}

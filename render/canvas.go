@@ -48,10 +48,44 @@ func NuevoLienzo(r IRect) *Lienzo {
 // se devuelven con Liberar en cuanto se han compuesto: así el siguiente reutiliza memoria ya tocada en
 // vez de pedir páginas nuevas al sistema (un fallo de página cada 16 KB), que en una página con cientos
 // de grupos cuesta tanto como dibujarlos.
-var poolPix struct {
+var poolPix almacenPix
+
+// almacenPix guarda búferes por tamaños. No es un sync.Pool: ese se vacía en cada recolección, que aquí son muchas por
+// página, y da uno cualquiera aunque no baste.
+type almacenPix struct {
 	mu    sync.Mutex
 	libre [48][][]float32 // por clase k: capacidad 2^k
 	total int             // float32 guardados
+}
+
+// tomar da un búfer de n, con lo que tuviera, o nil si no hay.
+func (a *almacenPix) tomar(n int) []float32 {
+	k := bits.Len(uint(n - 1))
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	l := a.libre[k]
+	if len(l) == 0 {
+		return nil
+	}
+	b := l[len(l)-1]
+	a.libre[k] = l[:len(l)-1]
+	a.total -= cap(b)
+	return b[:n]
+}
+
+// guardar se queda b si es de los suyos y cabe.
+func (a *almacenPix) guardar(b []float32) {
+	n := cap(b)
+	if n < minPoolPix || n&(n-1) != 0 {
+		return
+	}
+	k := bits.Len(uint(n - 1))
+	a.mu.Lock()
+	if a.total+n <= maxPoolPix {
+		a.libre[k] = append(a.libre[k], b[:0])
+		a.total += n
+	}
+	a.mu.Unlock()
 }
 
 const (
@@ -64,25 +98,17 @@ func tomarPix(n int, limpiar bool) []float32 {
 	if n < minPoolPix {
 		return make([]float32, n)
 	}
-	k := bits.Len(uint(n - 1))
-	poolPix.mu.Lock()
-	if l := poolPix.libre[k]; len(l) > 0 {
-		b := l[len(l)-1]
-		poolPix.libre[k] = l[:len(l)-1]
-		poolPix.total -= cap(b)
-		poolPix.mu.Unlock()
-		b = b[:n]
+	if b := poolPix.tomar(n); b != nil {
 		if limpiar {
 			clear(b)
 		}
 		return b
 	}
-	poolPix.mu.Unlock()
 	if tiempos {
 		fallosPool.Add(1)
 		bytesPool.Add(int64(4 * n))
 	}
-	return make([]float32, n, 1<<k)
+	return make([]float32, n, 1<<bits.Len(uint(n-1)))
 }
 
 var fallosPool, bytesPool atomic.Int64
@@ -96,17 +122,7 @@ func (c *Lienzo) Liberar() {
 	c.esperarVuelo()
 	b := c.P
 	c.P = nil
-	n := cap(b)
-	if n < minPoolPix || n&(n-1) != 0 {
-		return
-	}
-	k := bits.Len(uint(n - 1))
-	poolPix.mu.Lock()
-	if poolPix.total+n <= maxPoolPix {
-		poolPix.libre[k] = append(poolPix.libre[k], b[:0])
-		poolPix.total += n
-	}
-	poolPix.mu.Unlock()
+	poolPix.guardar(b)
 }
 
 // Llenar pinta todo el lienzo de un color opaco.

@@ -162,19 +162,32 @@ func decodificar(s *Stream, d *Doc, tope int) ([]byte, error) {
 
 // lectorFlate acepta streams con cabecera zlib y también deflate a secas. Los errores del final (suma de
 // comprobación, datos truncados) se ignoran: los visores dibujan lo que haya.
-func lectorFlate(r io.Reader) (io.Reader, error) {
+func lectorFlate(r io.Reader) (io.Reader, error) { return &flatePerezoso{de: r}, nil }
+
+// flatePerezoso no prepara nada hasta la primera lectura: a menudo las muestras se sacan por otro camino más rápido, y
+// las tablas y los búferes de este no hacen falta.
+type flatePerezoso struct{ de, r io.Reader }
+
+func (f *flatePerezoso) Read(p []byte) (int, error) {
+	if f.r == nil {
+		f.r = abrirFlate(f.de)
+	}
+	return f.r.Read(p)
+}
+
+func abrirFlate(r io.Reader) io.Reader {
 	br := bufio.NewReaderSize(r, 1<<16)
 	cab, err := br.Peek(2)
 	if err != nil {
-		return bytes.NewReader(nil), nil
+		return bytes.NewReader(nil)
 	}
 	if cab[0]&0x0f == 8 && (uint16(cab[0])<<8|uint16(cab[1]))%31 == 0 {
 		zr, err := zlib.NewReader(br)
 		if err == nil {
-			return &tolerante{r: zr}, nil
+			return &tolerante{r: zr}
 		}
 	}
-	return &tolerante{r: flate.NewReader(br)}, nil
+	return &tolerante{r: flate.NewReader(br)}
 }
 
 // tolerante convierte los errores de datos corruptos en un final de stream.

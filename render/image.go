@@ -50,11 +50,29 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 	if lim.Vacio() {
 		return
 	}
-	d := it.doc
+	pix := caja.Pixeles()
+	g, ok := rejillaImagen(it.doc, s, exacta, ctm, pix)
+	if !ok {
+		return
+	}
+	img := it.decodificarImagen(s, g)
+	if img == nil {
+		return
+	}
+	borde := ctm
+	if img.exacta && it.sinPareja(s) {
+		borde = bordeSuave(exacta, ctm, pix, it.dest.R)
+	}
+	it.dibujarImagen(img, ctm, borde, lim, pix)
+}
+
+// rejillaImagen decide cómo se reduce la imagen s, que cae en pix. exacta es su transformación y ctm la ajustada a píxeles
+// enteros.
+func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix IRect) (rejilla, bool) {
 	w, _ := pdf.Int(d.Resolver(s.Dict["Width"]))
 	h, _ := pdf.Int(d.Resolver(s.Dict["Height"]))
 	if w <= 0 || h <= 0 {
-		return
+		return rejilla{}, false
 	}
 	fw, fh := math.Hypot(ctm[0], ctm[1]), math.Hypot(ctm[2], ctm[3])
 	g := rejillaBloques(w, h, fw, fh)
@@ -70,22 +88,13 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 			g.mx, g.my = potenciaDeDos(fw), potenciaDeDos(fh)
 		}
 	}
-	pix := caja.Pixeles()
 	if inv, ok := exacta.Inversa(); ok {
 		if ge, ok := rejillaExacta(w, h, exacta, inv, pix, ladoExacta); ok {
 			g = ge
 		}
 	}
 	g.porFilas = true
-	img := it.decodificarImagen(s, g)
-	if img == nil {
-		return
-	}
-	borde := ctm
-	if img.exacta && it.sinPareja(s) {
-		borde = bordeSuave(exacta, ctm, pix, it.dest.R)
-	}
-	it.dibujarImagen(img, ctm, borde, lim, pix)
+	return g, true
 }
 
 // bordeSuave da exacta con los lados que llegan al filo del lienzo como en ajustada: allí el píxel puede salirse de la
@@ -611,7 +620,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if !porFilasBits && !porFilasOct {
 		pedirPx()
 	}
-	br := bufio.NewReaderSize(r, 1<<20)
+	var br io.Reader = &lectorPerezoso{de: r}
 	fila := make([]byte, bytesFila)
 	// Atajo: 8 bits RGB o gris sin Decode raro y sin reducir de más: se acumulan bytes enteros.
 	rapido := bpc == 8 && !indexado && (n == 3 || n == 1) && esDecodeNormal(dmin, dmax)
@@ -632,6 +641,19 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		rapido = false
 	}
+	// La máscara se decodifica a la vez que el color: no dependen una del otro.
+	var mascara func() *imagenDec
+	esStencil := false
+	if !esMascara && s != nil && (jp == nil || jp.alfa == nil) {
+		m := d.Str(dic["SMask"])
+		if m == nil {
+			m, esStencil = d.Str(dic["Mask"]), true
+		}
+		if m != nil {
+			gm := it.rejillaMascara(g, m)
+			mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, recursos) })
+		}
+	}
 	var pesos *pesosMascara
 	if !esMascara && claves == nil && s != nil && w <= maxMuestrasPesadas/h && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
 		pesos = leerPesos(d, dic)
@@ -647,7 +669,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 					return func(y int, dst []byte) { copy(dst, px[y*bytesFila:]) }
 				}}
 			}
-			br, enMemoria = bufio.NewReader(nuevoLectorTintas(br, w, conv)), nil
+			br, enMemoria = &lectorPerezoso{de: nuevoLectorTintas(br, w, conv)}, nil
 			if f != nil {
 				porFilas = &filasImagen{n: 3, nueva: func() func(int, []byte) {
 					fila, cmyk := f.nueva(), make([]byte, 4*w)
@@ -778,24 +800,50 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	// Máscara suave o máscara explícita.
 	if jp != nil && jp.alfa != nil {
 		aplicarMascaraImagen(img, jp.mascara(), false)
-	} else if !esMascara && s != nil {
-		if sm := d.Str(dic["SMask"]); sm != nil {
-			m := it.decodificar(sm, sinMascaras(d, sm.Dict), it.rejillaMascara(g, sm), recursos)
-			if m != nil {
-				aplicarMascaraImagen(img, m, false)
+	} else if mascara != nil {
+		if m := mascara(); m != nil {
+			aplicarMascaraImagen(img, m, esStencil)
+			if sm := d.Str(dic["SMask"]); sm != nil {
 				if mate := d.Nums(sm.Dict["Matte"]); len(mate) == n {
 					r, g, b := esp.RGB(mate)
 					img.quitarMate([3]float32{r, g, b})
 				}
 			}
-		} else if mk := d.Str(dic["Mask"]); mk != nil {
-			m := it.decodificar(mk, sinMascaras(d, mk.Dict), it.rejillaMascara(g, mk), recursos)
-			if m != nil {
-				aplicarMascaraImagen(img, m, true)
-			}
 		}
 	}
 	return img
+}
+
+// aLaVez empieza a hacer f en otro hilo; lo que devuelve espera a que acabe y da el resultado.
+func aLaVez[V any](f func() V) func() V {
+	var v V
+	var fallo any
+	fin := make(chan struct{})
+	go func() {
+		defer close(fin)
+		defer func() { fallo = recover() }()
+		v = f()
+	}()
+	return func() V {
+		<-fin
+		if fallo != nil {
+			panic(fallo)
+		}
+		return v
+	}
+}
+
+// lectorPerezoso es un bufio.Reader que no reserva su búfer hasta que se lee de él.
+type lectorPerezoso struct {
+	de io.Reader
+	br *bufio.Reader
+}
+
+func (l *lectorPerezoso) Read(p []byte) (int, error) {
+	if l.br == nil {
+		l.br = bufio.NewReaderSize(l.de, 1<<20)
+	}
+	return l.br.Read(p)
 }
 
 // sinMascaras devuelve dic sin las máscaras que tenga: la imagen que hace de máscara no puede tener otra, que podría

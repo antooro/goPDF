@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"io"
 
 	"gopdf/pdf"
@@ -73,7 +74,16 @@ func leerPesos(d *pdf.Doc, dic pdf.Dict) *pesosMascara {
 		if bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16 {
 			return nil
 		}
-		fila := make([]byte, (w*bpc+7)/8)
+		paso := (w*bpc + 7) / 8
+		todo := d.ImagenEntera(s, h*paso)
+		if bpc == 8 && todo != nil {
+			p.a = todo
+			break
+		}
+		if todo != nil {
+			r = bytes.NewReader(todo)
+		}
+		fila := make([]byte, paso)
 		p.a = make([]byte, w*h)
 		tope := uint32(1)<<uint(bpc) - 1
 		for y := 0; y < h; y++ {

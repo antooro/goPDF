@@ -93,6 +93,12 @@ type Interprete struct {
 	// quién las llena primero (grupos, teselas) no se usan: ver salirDeBandas.
 	enBandas *controlBandas
 	enCopia  bool // dibuja una copia para las cachés (ver copiaBandas)
+	// En una banda, lo que se puede saltar del contenido en curso, o lo que se va apuntando de él (ver saltos.go).
+	saltos *saltosContenido
+	apunte *apunteSaltos
+	covs   *covsBanda    // las de los recortes, para devolver su memoria al acabar
+	guia   *guiaSaltos   // la del contenido de la página, hasta que empieza
+	espera time.Duration // lo que se ha estado parado esperándola
 	// colaParaQuienLlama: al acabar el contenido no se vacía la cola del lienzo; la pinta quien llama (la
 	// página la pinta y la convierte a RGB en una sola pasada, ver Lienzo.vaciarYConvertir).
 	colaParaQuienLlama bool
@@ -226,7 +232,13 @@ func (it *Interprete) devolverMemoria() {
 	poolMemoria.Put(m)
 }
 
-// soltarMarcos devuelve la cobertura de los recortes rectangulares de it. Solo cuando ya no queda nada por pintar con
+// covsBanda: las coberturas de los recortes de intervalos que se han hecho en una banda.
+type covsBanda struct {
+	mu sync.Mutex
+	l  []*Cobertura
+}
+
+// soltarMarcos devuelve la cobertura de los recortes de it. Solo cuando ya no queda nada por pintar con
 // ellos: lo hace cada banda al acabar.
 func (it *Interprete) soltarMarcos() {
 	for i, m := range it.marcos {
@@ -234,6 +246,12 @@ func (it *Interprete) soltarMarcos() {
 			m.cov.Soltar()
 			it.marcos[i] = nil
 		}
+	}
+	if it.covs != nil {
+		for _, c := range it.covs.l {
+			c.Soltar()
+		}
+		it.covs.l = nil
 	}
 }
 
@@ -273,6 +291,9 @@ func (it *Interprete) Ejecutar(b []byte) {
 		it.ejecutarParalelo(b)
 		return
 	}
+	if it.ejecutarConSaltos(b) {
+		return
+	}
 	var ops [64]operando
 	it.ejecutarDesde(b, 0, &ops, 0)
 }
@@ -282,7 +303,17 @@ var sinLexPar = os.Getenv("GOPDF_SINLEXPAR") != ""
 // ejecutarDesde interpreta b desde i, con n operandos ya pendientes en ops.
 func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) {
 	ops := opsP
+	// En una banda (ver saltos.go): el próximo salto y dónde empieza.
+	prox, k := math.MaxInt, 0
+	if it.saltos != nil {
+		i, k, prox = it.saltar(i, 0)
+	}
 	for i < len(b) {
+		if i >= prox {
+			if i, k, prox = it.saltar(i, k); i >= len(b) {
+				break
+			}
+		}
 		c := b[i]
 		if pdf.EsBlanco(c) {
 			i++
@@ -367,7 +398,13 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 			continue
 		}
 		if len(op) == 2 && op[0] == 'B' && op[1] == 'I' {
+			if a := it.apunte; a != nil {
+				a.imagenEnLinea(it)
+			}
 			i = it.imagenEnLinea(b, i)
+			if a := it.apunte; a != nil {
+				a.previo = int32(i)
+			}
 			n = 0
 			continue
 		}
@@ -379,7 +416,11 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 			}
 			continue
 		}
-		it.operador(op, ops[:n])
+		if it.apunte != nil {
+			it.operadorApuntado(op, ops[:n], i)
+		} else {
+			it.operador(op, ops[:n])
+		}
 		n = 0
 	}
 	it.vaciarPend()

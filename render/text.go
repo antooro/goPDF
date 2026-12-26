@@ -1085,10 +1085,16 @@ func (it *Interprete) mostrar(s []byte) {
 		ts.Fuente = f
 	}
 	tam := ts.Tam
+	if it.apunte != nil && f.tipo == 3 {
+		it.apunte.todo()
+	}
 	if f.cm == nil && f.tipo != 3 && ts.Tr < 4 {
 		// Cadena diminuta de una fuente simple: solo hace falta el avance y la tinta media, sin glifos.
 		trm := Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}.Mul(ta.tm).Mul(it.gs.CTM)
 		if math.Sqrt(math.Abs(trm.Det())) < 1.5 {
+			if it.apunte != nil {
+				it.apunte.todo()
+			}
 			it.mostrarDiminuto(f, s)
 			return
 		}
@@ -1121,6 +1127,9 @@ func (it *Interprete) mostrar(s []byte) {
 	var tinta float64
 	if diminuto {
 		cajaIni = ta.tm
+		if it.apunte != nil {
+			it.apunte.todo()
+		}
 	}
 	for k, code := range codes {
 		w0 := f.ancho(code) / 1000
@@ -1260,13 +1269,19 @@ func tolGlifo(m Matriz) float64 {
 
 func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActivo) {
 	lim := it.limite()
-	if lim.Vacio() {
+	if lim.Vacio() && it.apunte == nil {
 		return
 	}
 	caja := tr.Caja(m)
 	if modo == 1 || modo == 2 { // el trazo sale de la letra: medio grosor, y más en las esquinas a inglete
 		e := it.gs.Estilo.Ancho/2*it.gs.CTM.EscalaMax()*max(1, it.gs.Estilo.Inglete) + 1
 		caja = Rect{caja.X0 - e, caja.Y0 - e, caja.X1 + e, caja.Y1 + e}
+	}
+	if it.apunte != nil {
+		it.apunte.nota(caja)
+		if lim.Vacio() {
+			return
+		}
 	}
 	if caja.Pixeles().Interseca(lim).Vacio() && modo < 4 {
 		return

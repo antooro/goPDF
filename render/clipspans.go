@@ -506,6 +506,10 @@ func (rc *Recorte) cobertura() *Cobertura {
 		rc.Cov = rc.tramos().cobertura(rc.R)
 		if rc.Cov == nil {
 			rc.Cov = &Cobertura{R: IRect{}}
+		} else if it := rc.dueño; it != nil && it.covs != nil {
+			it.covs.mu.Lock()
+			it.covs.l = append(it.covs.l, rc.Cov)
+			it.covs.mu.Unlock()
 		}
 	}
 	if rc.Cov == nil && rc.marco != nil {
@@ -649,7 +653,7 @@ func (it *Interprete) aplazarRelleno() {
 	if r.Vacio() {
 		return
 	}
-	it.pend = &pinturaPend{rc: rc, color: col, r: r, acc: make([]float32, 4*r.W()*r.H())}
+	it.pend = &pinturaPend{rc: rc, color: col, r: r, acc: tomarPix(4*r.W()*r.H(), true)}
 }
 
 // vaciarPend pinta la pintura aplazada en el lienzo.
@@ -672,6 +676,10 @@ func (it *Interprete) vaciarPend() {
 		rec = p.rc.cobertura()
 	}
 	it.dest.directo(func(d *Lienzo) { p.componer(d, rec) })
+	if it.dest.grab == nil { // si no, se pinta más tarde
+		poolPix.guardar(p.acc)
+		p.acc = nil
+	}
 }
 
 // componer pinta en d lo acumulado.
