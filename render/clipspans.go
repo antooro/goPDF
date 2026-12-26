@@ -466,6 +466,12 @@ func (t *tramos) cobertura(r IRect) *Cobertura {
 	paralelo(r.Y0, r.Y1, w*r.H(), func(ya, yb int) {
 		for y := ya; y < yb; y++ {
 			fila := cov.A[(y-r.Y0)*w:][:w]
+			// En un rectángulo casi todas las filas son la misma.
+			if y > ya && t.igualQueAntes(y) {
+				copy(fila, cov.A[(y-1-r.Y0)*w:][:w])
+				cov.llenas[y-r.Y0] = cov.llenas[y-1-r.Y0]
+				continue
+			}
 			// Lo que cubren las cuatro subfilas, si cada una es un solo intervalo, se llena de una vez.
 			a, b := 0, w
 			for sy := y * SUB; sy < (y+1)*SUB && a < b; sy++ {
@@ -479,8 +485,9 @@ func (t *tramos) cobertura(r IRect) *Cobertura {
 			}
 			if a < b {
 				uno := fila[a:b]
-				for x := range uno {
-					uno[x] = 1
+				uno[0] = 1
+				for n := 1; n < len(uno); n *= 2 {
+					copy(uno[n:], uno[:n])
 				}
 				cov.llenas[y-r.Y0] = [2]int32{int32(a), int32(b)}
 				xa, xb := float64(a+r.X0), float64(b+r.X0)
@@ -503,6 +510,16 @@ func (t *tramos) cobertura(r IRect) *Cobertura {
 	return cov
 }
 
+// igualQueAntes dice si las subfilas de la fila y tienen los mismos intervalos que las de la anterior.
+func (t *tramos) igualQueAntes(y int) bool {
+	for sy := y * SUB; sy < (y+1)*SUB; sy++ {
+		if !slices.Equal(t.fila(sy), t.fila(sy-SUB)) {
+			return false
+		}
+	}
+	return true
+}
+
 // sumarSubfila suma en fila, que empieza en el píxel ini, lo que cubre el intervalo [x0, x1) de una subfila.
 func sumarSubfila(fila []float32, ini int, x0, x1 float64) {
 	if x1 <= x0 {
@@ -516,6 +533,10 @@ func sumarSubfila(fila []float32, ini int, x0, x1 float64) {
 	}
 	fila[xa-ini] += float32((float64(xa+1) - x0) * w)
 	medio := fila[xa+1-ini : xb-ini]
+	if n := len(medio) &^ 3; n >= 16 {
+		sumarIgual(medio[:n], &[4]float32{w, w, w, w})
+		medio = medio[n:]
+	}
 	for x := range medio {
 		medio[x] += w
 	}
