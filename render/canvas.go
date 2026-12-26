@@ -660,8 +660,10 @@ const umbralParalelo = 1 << 15
 func componerSolidaCob(d []float32, cv []float32, s Solida, alfa float32) {
 	sr, sg, sb := s.R, s.G, s.B
 	d = d[:4*len(cv)]
-	n := componerVarios(d, cv, s, alfa)
-	d, cv = d[4*n:], cv[n:]
+	if len(cv) >= minVarios {
+		n := componerVarios(d, cv, s, alfa)
+		d, cv = d[4*n:], cv[n:]
+	}
 	for x, c := range cv {
 		a := alfa * c
 		if a <= 0 {

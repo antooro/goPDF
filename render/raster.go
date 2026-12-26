@@ -364,6 +364,10 @@ func rasterizarClasificado(listas [][]float64, nseg int, r IRect, alto int, cov 
 	wg.Wait()
 }
 
+// minVarios: píxeles desde los que compensa ir de cuatro en cuatro. En los tramos de una forma diminuta, la llamada cuesta
+// más de lo que ahorra.
+const minVarios = 8
+
 // integrar convierte las áreas acumuladas en cobertura, fila a fila.
 func integrar(acc []float32, rng []int32, out []float32, w, h, ya, yb int, modo int) {
 	st := w + 2
@@ -390,7 +394,10 @@ func integrar(acc []float32, rng []int32, out []float32, w, h, ya, yb int, modo 
 			}
 			continue
 		}
-		n, s := integrarVarios(fila, o, w, modo == modoParImpar)
+		n, s := 0, float32(0)
+		if w >= minVarios {
+			n, s = integrarVarios(fila, o, w, modo == modoParImpar)
+		}
 		if modo == modoParImpar {
 			for x := n; x < w; x++ {
 				s += fila[x]

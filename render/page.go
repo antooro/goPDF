@@ -327,7 +327,7 @@ type recursosBandas struct {
 	// contenido, y cuantas menos bandas, mejor.
 	copias bool
 	// Hay algo que cada banda tendría que repetir casi entero, y que en la página entera ya se reparte entre los hilos:
-	// mallas, degradados que son una función de cada píxel o formularios dentro de formularios a muchos niveles.
+	// mallas, degradados que son una función de cada píxel o formularios y patrones unos dentro de otros a muchos niveles.
 	repite bool
 
 	vistos map[*pdf.Stream]bool
@@ -355,6 +355,10 @@ func (b *recursosBandas) mirar(d *pdf.Doc, recursos pdf.Dict, nivel int) {
 	for _, o := range d.Dic(recursos["Pattern"]) {
 		if s := d.Str(o); s != nil {
 			b.copias = true
+			if !b.vistos[s] && len(b.vistos) < 256 {
+				b.vistos[s] = true
+				b.mirar(d, d.Dic(s.Dict["Resources"]), nivel+1)
+			}
 		} else if p := d.Dic(o); p != nil {
 			sombra(p["Shading"])
 		}
