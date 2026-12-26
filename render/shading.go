@@ -871,9 +871,6 @@ func (q *parche) medir(R IRect) bool {
 	}
 	q.y0, q.y1 = y0, y1
 	q.n = trozosParche(&q.p)
-	if lado := max(x1-x0, y1-y0); lado < minTrozosParche {
-		q.n = min(q.n, max(1, int(math.Ceil(lado)))) // más menudos que un píxel no se verían
-	}
 	return true
 }
 
@@ -1011,6 +1008,7 @@ func trozosParche(p *[16]vertice2) int {
 	return int(recortar(math.Ceil(math.Sqrt(3*d)), minTrozosParche, maxTrozosParche))
 }
 
+// minTrozosParche: también en los diminutos. Con menos, dos vecinos no siguen igual el borde que comparten y queda una rendija.
 const minTrozosParche, maxTrozosParche = 8, 64
 
 // FuenteFilas es una fuente que sabe calcular varias filas de una vez (más barato que fila a fila).
