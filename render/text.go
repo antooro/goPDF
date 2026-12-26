@@ -716,7 +716,9 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 			}
 		case "":
 		default:
-			r = rune(winAnsi[c])
+			if r = rune(winAnsi[c]); r == 0 && c > 0o40 && dicha {
+				r = '•' // los códigos sin usar son viñetas (anexo D.2, nota 3)
+			}
 		}
 		if r != 0 {
 			n[c], dichos[c] = nombreDeRuna(r), dicha
@@ -913,12 +915,14 @@ func (f *Tipo) glifoDe(code int) *glifo {
 }
 
 // gidCeroVale: si el código, que da el glifo 0 de una fuente incrustada, se dibuja con él (.notdef). En una fuente
-// simple, solo si el PDF cuenta con ese código (le da ancho); los blancos no.
+// simple, solo si el PDF cuenta con ese código (le da ancho) y es simbólica o su codificación no dice qué carácter es;
+// los blancos no.
 func (f *Tipo) gidCeroVale(code int) bool {
 	if f.tipo == 1 {
 		return true
 	}
-	return f.anchos[code] > 0 && f.simbolica
+	blanco := code == '\t' || code == '\n' || code == '\r'
+	return f.anchos[code] > 0 && (f.simbolica || f.runas[code] == 0 && !blanco)
 }
 
 // ---------------------------------------------------------------- operadores

@@ -264,7 +264,8 @@ type parser struct {
 	// sinStms: se está leyendo un object stream; un /Length que esté dentro de otro (o de él mismo) se da por
 	// desconocido, y el final se busca. Cargarlo podría acabar esperando a este.
 	sinStms bool
-	saltado int // octetos de stream que se han pasado de largo por su /Length, sin mirarlos
+	suelto  bool // es de un contenido, no del documento
+	saltado int  // octetos de stream que se han pasado de largo por su /Length, sin mirarlos
 }
 
 // palabra devuelve la palabra clave (o el número) que empieza en p.i sin consumirla.
@@ -315,6 +316,16 @@ func (p *parser) objeto(prof int) (any, error) {
 			if p.b[p.i] == ']' {
 				p.i++
 				return arr, nil
+			}
+			if p.suelto && p.espaciado() {
+				// Un Tc o un Tw dentro de la lista de un TJ: ni él ni su número son de la lista.
+				p.i += 2
+				if n := len(arr); n > 0 {
+					if _, esNum := Num(arr[n-1]); esNum {
+						arr = arr[:n-1]
+					}
+				}
+				continue
 			}
 			o, err := p.objeto(prof + 1)
 			if err != nil {
@@ -446,12 +457,18 @@ func (p *parser) dic(prof int) (any, error) {
 // ObjetoDirecto lee un objeto directo (array, diccionario, número...) en b[i:], sin resolver referencias.
 // Sirve para los operandos compuestos de los contenidos.
 func ObjetoDirecto(b []byte, i int) (any, int) {
-	p := &parser{b: b, i: i}
+	p := &parser{b: b, i: i, suelto: true}
 	o, err := p.objeto(0)
 	if err != nil {
 		return nil, p.i
 	}
 	return o, p.i
+}
+
+// espaciado: si en p.i hay un operador Tc o Tw.
+func (p *parser) espaciado() bool {
+	b, i := p.b, p.i
+	return i+1 < len(b) && b[i] == 'T' && (b[i+1] == 'c' || b[i+1] == 'w') && (i+2 == len(b) || !EsRegular(b[i+2]))
 }
 
 // leerEntero lee un entero sin signo de coma en b[i:], sin reservar memoria. ok=false si no hay uno o si

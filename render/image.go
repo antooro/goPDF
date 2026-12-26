@@ -1203,6 +1203,12 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			break
 		}
 	}
+	// Hay quien no deja ningún blanco entre los datos y el EI.
+	for k := desde; fin < 0 && k+1 < len(b); k++ {
+		if b[k] == 'E' && b[k+1] == 'I' && (k+2 >= len(b) || pdf.EsBlanco(b[k+2])) && esContenido(b[k+2:]) {
+			fin = k
+		}
+	}
 	if fin < 0 {
 		return len(b)
 	}
