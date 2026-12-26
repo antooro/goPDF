@@ -118,7 +118,7 @@ const holguraFlujo = 4
 // si no basta.
 func (d *Doc) flujoDe(partes []*Stream, varias bool, est int) *Flujo {
 	// Con holgura: la memoria que no se llega a tocar no cuesta nada, y lo que no cabe no se entrega hasta el final.
-	f := &Flujo{b: make([]byte, min(est*holguraFlujo, est+4<<30)), hechos: map[int]int{}}
+	f := &Flujo{b: make([]byte, int(min(int64(est)*holguraFlujo, int64(est)+4<<30, math.MaxInt/4))), hechos: map[int]int{}}
 	f.est.Store(int64(est))
 	f.cond.L = &f.mu
 	if d == nil {

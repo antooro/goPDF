@@ -133,7 +133,7 @@ func (q *deco) flujo(d []byte) {
 	for n := 0; len(l.resto()) >= 11 && n < maxSegmentos; n++ {
 		s := leerCabecera(l)
 		resto := l.resto()
-		if s.largo == 0xFFFFFFFF {
+		if uint32(s.largo) == 0xFFFFFFFF {
 			s.indefinido, s.largo = true, largoDesconocido(s.tipo, resto)
 		}
 		s.datos = resto[:min(s.largo, len(resto))]
@@ -294,7 +294,7 @@ func (q *deco) pagina(l *lector) {
 	f := l.u8()
 	l.u16()
 	q.negro = f&4 != 0
-	if h == 0xFFFFFFFF {
+	if uint32(h) == 0xFFFFFFFF {
 		q.crece, h = true, 0
 	}
 	q.cabe(w, h)

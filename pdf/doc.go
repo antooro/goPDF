@@ -239,7 +239,7 @@ func (d *Doc) xrefClasica(i int) (Dict, error) {
 		c, j2, ok2 := LeerNumero(b, SaltarBlancos(b, j))
 		primero, okA := a.(int)
 		cuenta, okC := c.(int)
-		if !ok2 || !okA || !okC || cuenta < 0 || primero < 0 || primero > 1<<31-cuenta {
+		if !ok2 || !okA || !okC || cuenta < 0 || primero < 0 || int64(primero)+int64(cuenta) > 1<<31 {
 			return nil, errors.New("subsección xref inválida")
 		}
 		i = j2

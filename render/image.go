@@ -906,7 +906,7 @@ func volcarSumas(o []float32, acc []uint64, cx *cortesEje, filas int64, n int) {
 }
 
 // maxMuestrasPesadas: las de una imagen, como mucho, para pesar cada una con su opacidad.
-const maxMuestrasPesadas = 1 << 32
+const maxMuestrasPesadas = 1<<31 - 1
 
 // Una máscara de más de maxMascaraEntera muestras se lee reducida, a no menos de ladoMascara por lado.
 const (
