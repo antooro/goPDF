@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"runtime"
@@ -11,7 +12,7 @@ import (
 // Lector de JPEG secuenciales y progresivos.
 //
 // Da lo mismo, octeto a octeto, que image/jpeg (que no lee los de cuatro tintas sin marca de Adobe), pero reparte el trabajo: un hilo lee los códigos de Huffman y los demás
-// hacen las transformadas; con marcas de reinicio, cada tramo se lee aparte; y en los progresivos, cada pasada empieza en
+// hacen las transformadas; con marcas de reinicio, o si se encuentra por dónde cortar (ver arranques), cada tramo se lee aparte; y en los progresivos, cada pasada empieza en
 // cuanto acaban las que tocan sus mismos coeficientes. Los colores no se convierten hasta que alguien pide las filas.
 //
 // Solo lee archivos correctos y corrientes. Ante cualquier otra cosa da un error, y quien llama recurre a image/jpeg.
@@ -226,13 +227,15 @@ func (r *bitsJPEG) pasado() bool { return r.n < r.falsos }
 
 // finTramo: dónde acaban los datos comprimidos que empiezan en p, en una marca.
 func finTramo(b []byte, p int) int {
-	for ; p+1 < len(b); p++ {
-		if b[p] == 0xFF {
-			if b[p+1] != 0 {
-				return p
-			}
-			p++
+	for p < len(b) {
+		k := bytes.IndexByte(b[p:], 0xFF)
+		if k < 0 || p+k+1 >= len(b) {
+			break
 		}
+		if p += k; b[p+1] != 0 {
+			return p
+		}
+		p += 2
 	}
 	return -1
 }
@@ -566,7 +569,7 @@ func (l *lectorJPEG) pasada(d []byte, p int) (int, error) {
 				return 0, errJPEG
 			}
 			if c.plano == nil {
-				c.plano = make([]byte, 64*c.bw*c.bh)
+				c.plano = planosJPEG.tomar(64 * c.bw * c.bh)
 			}
 		}
 		return p, l.directa(s)
@@ -645,6 +648,35 @@ func (l *lectorJPEG) directa(s *pasadaJPEG) error {
 				r, ant := bitsJPEG{b: s.tramos[k]}, [4]int32{}
 				fin := min((k+1)*s.porTramo, s.total)
 				for m := k * s.porTramo; m < fin; m += cabe {
+					if !leer(&r, &ant, t, m, min(cabe, fin-m)) {
+						l.fallo.Store(true)
+						return
+					}
+					l.transformar(s, t)
+				}
+			}
+		})
+		if l.fallo.Load() {
+			return errJPEG
+		}
+		return nil
+	}
+	jpegEnCurso.Add(1)
+	defer jpegEnCurso.Add(-1)
+	as := l.arranques(s)
+	if espiaArranques != nil {
+		espiaArranques(s, as)
+	}
+	if as != nil {
+		paralelo(0, len(as), 64*porMCU*s.total, func(ka, kb int) {
+			t := nuevo()
+			defer lotesJPEG.devolver(t)
+			for k := ka; k < kb && !l.fallo.Load(); k++ {
+				r, ant, fin := as[k].r, as[k].ant, s.total
+				if k+1 < len(as) {
+					fin = as[k+1].m
+				}
+				for m := as[k].m; m < fin; m += cabe {
 					if !leer(&r, &ant, t, m, min(cabe, fin-m)) {
 						l.fallo.Store(true)
 						return
@@ -1129,4 +1161,59 @@ func (m *imagenJPEG) pixeles() []byte {
 		}
 	})
 	return out
+}
+
+// almacenPlanos guarda planos de fotos ya usadas para las siguientes. Uno nuevo de varios MB, en Go, se pone a cero en un
+// solo hilo o estrena memoria del sistema, y aquí se escribe entero.
+type almacenPlanos struct {
+	mu    sync.Mutex
+	libre [][]byte
+	total int
+}
+
+var planosJPEG almacenPlanos
+
+const (
+	minPlanoGuardado = 1 << 16
+	maxPlanos        = 32 << 20 // octetos guardados como mucho
+)
+
+// tomar da n octetos con lo que tuvieran.
+func (a *almacenPlanos) tomar(n int) []byte {
+	a.mu.Lock()
+	mejor := -1
+	for i, b := range a.libre {
+		if cap(b) >= n && cap(b) <= 2*n && (mejor < 0 || cap(b) < cap(a.libre[mejor])) {
+			mejor = i
+		}
+	}
+	if mejor < 0 {
+		a.mu.Unlock()
+		return make([]byte, n)
+	}
+	b, u := a.libre[mejor], len(a.libre)-1
+	a.libre[mejor], a.libre[u] = a.libre[u], nil
+	a.libre = a.libre[:u]
+	a.total -= cap(b)
+	a.mu.Unlock()
+	return b[:n]
+}
+
+// soltar deja los planos para otra foto. Ya no se pueden pedir filas.
+func (m *imagenJPEG) soltar() {
+	a := &planosJPEG
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for i := range m.comp {
+		b := m.comp[i].plano
+		m.comp[i].plano = nil
+		if n := cap(b); n >= minPlanoGuardado && n <= maxPlanos {
+			for a.total+n > maxPlanos { // fuera los más antiguos
+				a.total -= cap(a.libre[0])
+				a.libre = append(a.libre[:0], a.libre[1:]...)
+			}
+			a.libre = append(a.libre, b)
+			a.total += n
+		}
+	}
 }

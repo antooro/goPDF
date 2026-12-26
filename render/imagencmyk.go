@@ -1,6 +1,9 @@
 package render
 
-import "io"
+import (
+	"io"
+	"sync"
+)
 
 // lectorTintas lee filas de píxeles CMYK de 8 bits y las da en RGB de 8 bits, convertidas en paralelo por bloques. Así
 // una foto de imprenta sigue por el mismo camino que una en RGB.
@@ -60,6 +63,14 @@ func convertirTintas(esp EspacioColor, dmin, dmax []float64) func(rgb, cmyk []by
 				cubre[j][v] = cubierto(j, valor[j][v])
 			}
 		}
+		if hayTintasN {
+			t, luz := nuevasTablasTintas(&cubre), luzAOcteto()
+			return func(rgb, cmyk []byte) {
+				if n := min(len(cmyk)/4, len(rgb)/3); n > 0 {
+					fundirTintasN(&rgb[0], &cmyk[0], n, t, luz)
+				}
+			}
+		}
 		uno = func(p [4]byte, _ []float64) (r, g, b float32) {
 			return fundirTintas(&cubre[0][p[0]], &cubre[1][p[1]], &cubre[2][p[2]], &cubre[3][p[3]])
 		}
@@ -87,3 +98,42 @@ func convertirTintas(esp EspacioColor, dmin, dmax []float64) func(rgb, cmyk []by
 		}
 	}
 }
+
+// tablasTintas: lo que usa fundirTintasN, con un carril por canal. Lee los campos por su orden.
+type tablasTintas struct {
+	base, negro [8][4]float32 // la luz de cada combinación de cian, magenta y amarillo, y lo que cambia con negro
+	pasos, uno  [4]float32
+	cubre       [4][256][4]float32
+}
+
+func nuevasTablasTintas(cubre *[4][256][3]float32) *tablasTintas {
+	t := new(tablasTintas)
+	for q := range mezclaTintas {
+		for i := range t.base {
+			t.base[i][q] = mezclaTintas[q][2*i]
+			t.negro[i][q] = mezclaTintas[q][2*i+1] - mezclaTintas[q][2*i]
+		}
+	}
+	for i := range t.uno {
+		t.pasos[i], t.uno[i] = pasosLuz, 1
+	}
+	for j := range cubre {
+		for v := range cubre[j] {
+			copy(t.cubre[j][v][:], cubre[j][v][:])
+		}
+	}
+	return t
+}
+
+// pasosLuz: con estos, el valor de antes de redondear a octeto cambia menos de 0,02.
+const pasosLuz = 1 << 14
+
+// luzAOcteto: el octeto sRGB de cada raíz de la luz.
+var luzAOcteto = sync.OnceValue(func() *[pasosLuz + 1]byte {
+	t := new([pasosLuz + 1]byte)
+	for i := range t {
+		v := float32(i) / pasosLuz
+		t[i] = aByte(luzASRGB(v * v))
+	}
+	return t
+})

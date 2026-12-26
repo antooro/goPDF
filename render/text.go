@@ -1373,13 +1373,19 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 	defer it.salir()
 	ts := &it.gs.Texto
 	m := f.matriz.Mul(Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}).Mul(it.txt.tm).Mul(it.gs.CTM)
+	b := it.c.contenido(it.doc, s)
+	if tr := f.contornoT3(code, b); tr != nil && m.Finita() {
+		if !tr.Vacio() {
+			it.pintarGlifo(tr, m, 0, &it.txt)
+		}
+		return
+	}
 	gs := it.gs
 	gs.CTM = m
 	rec := f.recT3
 	if rec == nil {
 		rec = it.recursos
 	}
-	b := it.c.contenido(it.doc, s)
 	// Sin recursos propios usa los de quien lo muestra, y puede no ser siempre lo mismo.
 	medir := it.enBandas != nil && !sinSaltos && len(b) < umbralLexPar && m.Finita() && f.recT3 != nil
 	if !medir && it.apunte != nil {

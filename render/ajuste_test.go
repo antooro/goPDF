@@ -54,7 +54,7 @@ func TestLeerCal(t *testing.T) {
 
 // Un parche de Coons es el tensorial con los puntos interiores que dice la norma: en una rejilla recta, los de la rejilla.
 func TestInterioresParche(t *testing.T) {
-	var p, q [16]vertice
+	var p, q [16]vertice2
 	for i, fila := range ordenTensorial {
 		for j, k := range fila {
 			p[k].x, p[k].y = float64(i), float64(j)
@@ -62,7 +62,7 @@ func TestInterioresParche(t *testing.T) {
 	}
 	q = p
 	for k := 12; k < 16; k++ {
-		q[k] = vertice{}
+		q[k] = vertice2{}
 	}
 	interiores(&q)
 	for k := range p {
@@ -70,7 +70,8 @@ func TestInterioresParche(t *testing.T) {
 			t.Errorf("punto %d: sale (%v, %v) y debe ser (%v, %v)", k, q[k].x, q[k].y, p[k].x, p[k].y)
 		}
 	}
-	if v := tensorial(&p, 0.5, 0.25); math.Abs(v.x-1.5) > 1e-9 || math.Abs(v.y-0.75) > 1e-9 {
+	g := (&parche{p: p, n: 8}).triangulos(&rasTri{l: NuevoLienzo(IRect{0, 0, 1, 1}), sh: &Sombreado{Esp: esGray{}}, ncomp: 1}, nil)
+	if v := g[4*9+2]; math.Abs(v.x-1.5) > 1e-9 || math.Abs(v.y-0.75) > 1e-9 {
 		t.Errorf("sale (%v, %v)", v.x, v.y)
 	}
 	if n := trozosParche(&p); n != 8 {

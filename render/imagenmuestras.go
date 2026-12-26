@@ -169,3 +169,39 @@ func (m *muestrasImagen) esClave(fila []byte, x int) bool {
 	}
 	return true
 }
+
+// filasDePaleta da las filas de una imagen de un componente ya en RGB, con el color de cada valor redondeado a octetos: así
+// se suman como las demás. Nil si algún color no es un número.
+func filasDePaleta(f *filasImagen, tabla [][3]float32, w, bpc int) *filasImagen {
+	pal := make([][3]byte, len(tabla), 256)
+	for i, c := range tabla {
+		for k, v := range c {
+			if v != v {
+				return nil
+			}
+			pal[i][k] = aByte(v)
+		}
+	}
+	for len(pal) < 256 {
+		pal = append(pal, [3]byte{}) // un índice de menos de 8 bits no llega
+	}
+	return &filasImagen{n: 3, nueva: func() func(int, []byte) {
+		dar, fila := f.nueva(), make([]byte, f.octetos(w))
+		pal := (*[256][3]byte)(pal)
+		return func(y int, dst []byte) {
+			dar(y, fila)
+			if bpc == 8 && len(fila) >= w {
+				dst := dst[:3*w]
+				for x, v := range fila[:w] {
+					p := &pal[v]
+					q := dst[3*x : 3*x+3 : 3*x+3]
+					q[0], q[1], q[2] = p[0], p[1], p[2]
+				}
+				return
+			}
+			for x := range w {
+				*(*[3]byte)(dst[3*x:]) = pal[leerMuestra(fila, x, bpc)&255]
+			}
+		}
+	}}
+}

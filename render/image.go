@@ -468,6 +468,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	var bitsJB []byte
 	var enMemoria []byte      // los píxeles, si están ya enteros
 	var porFilas *filasImagen // o quien da cualquier fila
+	var foto *imagenJPEG
 	if filtro == "DCTDecode" || filtro == "DCT" {
 		r, err = d.Lector(s)
 		if err != nil {
@@ -478,6 +479,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		var nc int
 		if m, err := leerJPEGPropio(raw); err == nil {
 			nc, w, h = m.nc, m.w, m.h
+			foto = m
 			porFilas = &filasImagen{n: nc, nueva: func() func(int, []byte) { return m.lector().fila }}
 			r = &lectorFilas{f: porFilas, w: w, h: h}
 		} else {
@@ -792,7 +794,15 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		} else {
 			pedirPx()
 			m := &muestrasImagen{n: n, bpc: bpc, esp: esp, dmin: dmin, dmax: dmax, maxv: maxv, tabla: tablaIdx, claves: claves, pesos: pesos, w: w, h: h}
-			m.reducir(img, f, leidas)
+			var q *filasImagen
+			if tablaIdx != nil && claves == nil && pesos == nil && !seguidas {
+				q = filasDePaleta(f, tablaIdx, w, bpc)
+			}
+			if q != nil {
+				q.reducir(img, w, leidas)
+			} else {
+				m.reducir(img, f, leidas)
+			}
 		}
 		if seguidas && leidas < h {
 			clear(img.px[4*ow*min(int(cy.de[leidas])+1, oh):])
@@ -800,6 +810,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	if pesos != nil {
 		pesos.dividir(img, w, h)
+	}
+	if foto != nil && img.bits == nil {
+		foto.soltar()
 	}
 	if icc != nil && rapido && img.bits == nil {
 		icc.convertir(img.px)

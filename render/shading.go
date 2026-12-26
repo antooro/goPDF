@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"os"
@@ -503,6 +504,11 @@ func (l *lectorBits) leer(n int) (uint64, bool) {
 		l.pos += 16
 		return v, true
 	}
+	if i := l.pos >> 3; n <= 56 && i+8 <= len(l.b) {
+		v := binary.BigEndian.Uint64(l.b[i:]) << (l.pos & 7) >> (64 - n)
+		l.pos += n
+		return v, true
+	}
 	var v uint64
 	for k := 0; k < n; k++ {
 		i := l.pos >> 3
@@ -753,24 +759,60 @@ func (r *rasTri) tri(a, b, c *vertice) {
 	}
 }
 
+// parche: los puntos de control, ya en píxeles, y los colores de las esquinas.
+type parche struct {
+	p      [16]vertice2
+	col    [4][8]float64
+	n      int     // trozos por lado
+	y0, y1 float64 // entre qué filas cae
+}
+
+type vertice2 struct{ x, y float64 }
+
+// loteParches: cuántos se leen antes de dibujarlos. Todos de una vez serían muchos megas en una malla enorme.
+const loteParches = 2048
+
 // parches convierte los parches de Coons (6) y tensoriales (7) en triángulos.
 func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz, ras *rasTri) {
 	npts := 12
 	if sh.Tipo == 7 {
 		npts = 16
 	}
-	var prev [16]vertice
-	var prevCol [4][8]float64
+	l := nuevoLectorParches(it.doc, sh, lb, ctm, ras.ncomp)
+	if l == nil {
+		return
+	}
+	R := ras.l.R
+	lote := make([]parche, 0, 64)
+	dibujar := func() {
+		puntos := 0
+		for i := range lote {
+			puntos += (lote[i].n + 1) * (lote[i].n + 1)
+		}
+		// Cada hilo, unas filas: dentro de ellas van en su orden, que es el que dice cuál tapa a cuál.
+		alto := max(32, (R.H()+4*runtime.NumCPU()-1)/(4*runtime.NumCPU())) // cada parche se subdivide en todas las que toca
+		paralelo(0, (R.H()+alto-1)/alto, 64*puntos, func(fa, fb int) {
+			ya, yb := R.Y0+fa*alto, min(R.Y0+fb*alto, R.Y1)
+			r := &rasTri{l: ras.l, sh: sh, ncomp: ras.ncomp, y0: ya, y1: yb}
+			var g []vertice
+			for i := range lote {
+				if q := &lote[i]; q.y1 >= float64(ya) && q.y0 <= float64(yb) {
+					g = q.triangulos(r, g)
+				}
+			}
+		})
+		lote = lote[:0]
+	}
+	defer func() { dibujar() }()
+	var prev parche
 	hay := false
 	for {
 		f, ok := lb.leer(bpf)
 		if !ok {
 			return
 		}
-		var p [16]vertice
-		var col [4][8]float64
-		ini := 0
-		ncol := 0
+		var q parche
+		ini, ncol := 0, 0
 		if f != 0 && hay {
 			// Comparte un borde con el parche anterior.
 			var idx [4]int
@@ -787,95 +829,157 @@ func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz
 				cidx = [2]int{3, 0}
 			}
 			for k := 0; k < 4; k++ {
-				p[k] = prev[idx[k]]
+				q.p[k] = prev.p[idx[k]]
 			}
-			col[0] = prevCol[cidx[0]]
-			col[1] = prevCol[cidx[1]]
-			ini = 4
-			ncol = 2
+			q.col[0] = prev.col[cidx[0]]
+			q.col[1] = prev.col[cidx[1]]
+			ini, ncol = 4, 2
 		}
-		ok = true
+		// Las coordenadas van seguidas; los colores, al final.
 		for k := ini; k < npts; k++ {
-			// Las coordenadas van seguidas; los colores, al final.
-			var v vertice
-			if !leerSoloPunto(lb, &v, it, sh, ctm) {
-				ok = false
-				break
-			}
-			p[k] = v
-		}
-		if !ok {
-			return
-		}
-		for k := ncol; k < 4; k++ {
-			if !leerSoloColor(lb, col[k][:], ras.ncomp, sh, it) {
+			if !l.punto(&q.p[k]) {
 				return
 			}
 		}
-		prev = p
-		prevCol = col
-		hay = true
+		for k := ncol; k < 4; k++ {
+			if !l.color(q.col[k][:]) {
+				return
+			}
+		}
+		prev, hay = q, true
 		if sh.Tipo == 6 {
-			interiores(&p)
+			interiores(&q.p)
 		}
-		// Subdivisión del parche en una rejilla.
-		N := trozosParche(&p)
-		g := make([][]vertice, N+1)
-		for i := range g {
-			g[i] = make([]vertice, N+1)
-			for j := range g[i] {
-				u, v := float64(i)/float64(N), float64(j)/float64(N)
-				g[i][j] = tensorial(&p, u, v)
-				for k := 0; k < ras.ncomp; k++ {
-					// Esquinas: 0 (0,0), 1 (0,1), 2 (1,1), 3 (1,0) según el orden del parche.
-					c00, c01, c11, c10 := col[0][k], col[1][k], col[2][k], col[3][k]
-					g[i][j].c[k] = (1-u)*(1-v)*c00 + (1-u)*v*c01 + u*v*c11 + u*(1-v)*c10
-				}
-			}
+		if !q.medir(R) {
+			continue
 		}
-		// Donde el parche se pliega queda encima lo de mayor v y, a igual v, lo de mayor u (8.7.4.5.7).
-		for j := 0; j < N; j++ {
-			for i := 0; i < N; i++ {
-				ras.tri(&g[i][j], &g[i+1][j], &g[i][j+1])
-				ras.tri(&g[i+1][j], &g[i+1][j+1], &g[i][j+1])
-			}
+		if lote = append(lote, q); len(lote) == loteParches {
+			dibujar()
 		}
 	}
 }
 
-func leerSoloPunto(lb *lectorBits, v *vertice, it *Interprete, sh *Sombreado, ctm Matriz) bool {
-	d := it.doc
-	bpc, _ := pdf.Int(d.Resolver(sh.Dict["BitsPerCoordinate"]))
-	dec := d.Nums(sh.Dict["Decode"])
-	maxC := math.Pow(2, float64(bpc)) - 1
-	xr, ok1 := lb.leer(bpc)
-	yr, ok2 := lb.leer(bpc)
-	if !ok1 || !ok2 || len(dec) < 4 {
+// medir calcula en cuántos trozos se parte y dónde cae; falso si queda fuera de R (no se sale de sus puntos de control).
+func (q *parche) medir(R IRect) bool {
+	x0, y0, x1, y1 := q.p[0].x, q.p[0].y, q.p[0].x, q.p[0].y
+	for _, v := range q.p[1:] {
+		x0, x1 = min(x0, v.x), max(x1, v.x)
+		y0, y1 = min(y0, v.y), max(y1, v.y)
+	}
+	if x1 < float64(R.X0) || x0 > float64(R.X1) || y1 < float64(R.Y0) || y0 > float64(R.Y1) {
 		return false
 	}
-	v.x = dec[0] + float64(xr)*(dec[1]-dec[0])/maxC
-	v.y = dec[2] + float64(yr)*(dec[3]-dec[2])/maxC
-	v.x, v.y = ctm.Aplicar(v.x, v.y)
+	q.y0, q.y1 = y0, y1
+	q.n = trozosParche(&q.p)
+	if lado := max(x1-x0, y1-y0); lado < minTrozosParche {
+		q.n = min(q.n, max(1, int(math.Ceil(lado)))) // más menudos que un píxel no se verían
+	}
 	return true
 }
 
-func leerSoloColor(lb *lectorBits, c []float64, n int, sh *Sombreado, it *Interprete) bool {
-	d := it.doc
-	bpcomp, _ := pdf.Int(d.Resolver(sh.Dict["BitsPerComponent"]))
-	dec := d.Nums(sh.Dict["Decode"])
-	maxK := math.Pow(2, float64(bpcomp)) - 1
-	for k := 0; k < n; k++ {
-		cr, ok := lb.leer(bpcomp)
-		if !ok || len(dec) < 6+2*k {
+// triangulos subdivide el parche en una rejilla y la pinta. g es memoria para ella, que devuelve para el siguiente.
+func (q *parche) triangulos(ras *rasTri, g []vertice) []vertice {
+	N := q.n
+	if len(g) < (N+1)*(N+1) {
+		g = make([]vertice, (N+1)*(N+1))
+	}
+	pesos := pesosBernstein(N)
+	c00, c01, c11, c10 := &q.col[0], &q.col[1], &q.col[2], &q.col[3]
+	for i := 0; i <= N; i++ {
+		u, bu := float64(i)/float64(N), &pesos[i]
+		var a [4]vertice2 // la curva por v que queda en esa u
+		for j := range a {
+			for k := range bu {
+				p := &q.p[ordenTensorial[k][j]]
+				a[j].x += bu[k] * p.x
+				a[j].y += bu[k] * p.y
+			}
+		}
+		for j := 0; j <= N; j++ {
+			v, bv := float64(j)/float64(N), &pesos[j]
+			r := &g[i*(N+1)+j]
+			r.x = bv[0]*a[0].x + bv[1]*a[1].x + bv[2]*a[2].x + bv[3]*a[3].x
+			r.y = bv[0]*a[0].y + bv[1]*a[1].y + bv[2]*a[2].y + bv[3]*a[3].y
+			for k := 0; k < ras.ncomp; k++ {
+				// Esquinas: 0 (0,0), 1 (0,1), 2 (1,1), 3 (1,0) según el orden del parche.
+				r.c[k] = (1-u)*(1-v)*c00[k] + (1-u)*v*c01[k] + u*v*c11[k] + u*(1-v)*c10[k]
+			}
+		}
+	}
+	// Donde el parche se pliega queda encima lo de mayor v y, a igual v, lo de mayor u (8.7.4.5.7).
+	for j := 0; j < N; j++ {
+		for i := 0; i < N; i++ {
+			a, b := g[i*(N+1)+j:], g[(i+1)*(N+1)+j:]
+			ras.tri(&a[0], &b[0], &a[1])
+			ras.tri(&b[0], &b[1], &a[1])
+		}
+	}
+	return g
+}
+
+// pesosBernstein: los de los cuatro puntos de una cúbica en cada i/n.
+func pesosBernstein(n int) [][4]float64 {
+	if p := bernsteinHechos[n].Load(); p != nil {
+		return *p
+	}
+	p := make([][4]float64, n+1)
+	for i := range p {
+		t := float64(i) / float64(n)
+		s := 1 - t
+		p[i] = [4]float64{s * s * s, 3 * s * s * t, 3 * s * t * t, t * t * t}
+	}
+	bernsteinHechos[n].Store(&p)
+	return p
+}
+
+var bernsteinHechos [maxTrozosParche + 1]atomic.Pointer[[][4]float64]
+
+// lectorParches lee los puntos y los colores, que van por separado.
+type lectorParches struct {
+	lb          *lectorBits
+	ctm         Matriz
+	bpc, bpcomp int
+	ncomp       int
+	dec         []float64
+	maxC, maxK  float64
+}
+
+func nuevoLectorParches(d *pdf.Doc, sh *Sombreado, lb *lectorBits, ctm Matriz, ncomp int) *lectorParches {
+	l := &lectorParches{lb: lb, ctm: ctm, ncomp: ncomp, dec: d.Nums(sh.Dict["Decode"])}
+	l.bpc, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerCoordinate"]))
+	l.bpcomp, _ = pdf.Int(d.Resolver(sh.Dict["BitsPerComponent"]))
+	l.maxC, l.maxK = math.Pow(2, float64(l.bpc))-1, math.Pow(2, float64(l.bpcomp))-1
+	if len(l.dec) < 4+2*ncomp {
+		return nil
+	}
+	return l
+}
+
+func (l *lectorParches) punto(v *vertice2) bool {
+	xr, ok1 := l.lb.leer(l.bpc)
+	yr, ok2 := l.lb.leer(l.bpc)
+	if !ok1 || !ok2 {
+		return false
+	}
+	x := l.dec[0] + float64(xr)*(l.dec[1]-l.dec[0])/l.maxC
+	y := l.dec[2] + float64(yr)*(l.dec[3]-l.dec[2])/l.maxC
+	v.x, v.y = l.ctm.Aplicar(x, y)
+	return true
+}
+
+func (l *lectorParches) color(c []float64) bool {
+	for k := 0; k < l.ncomp; k++ {
+		cr, ok := l.lb.leer(l.bpcomp)
+		if !ok {
 			return false
 		}
-		c[k] = dec[4+2*k] + float64(cr)*(dec[5+2*k]-dec[4+2*k])/maxK
+		c[k] = l.dec[4+2*k] + float64(cr)*(l.dec[5+2*k]-l.dec[4+2*k])/l.maxK
 	}
 	return true
 }
 
 // interiores pone los cuatro puntos de control de dentro de un parche de Coons, que lo hacen tensorial (8.7.4.5.8).
-func interiores(p *[16]vertice) {
+func interiores(p *[16]vertice2) {
 	poner := func(k, a, b, c, d, e, f, g, h int) {
 		q := func(v func(int) float64) float64 {
 			return (-4*v(a) + 6*(v(b)+v(c)) - 2*(v(d)+v(e)) + 3*(v(f)+v(g)) - v(h)) / 9
@@ -892,7 +996,7 @@ func interiores(p *[16]vertice) {
 var ordenTensorial = [4][4]int{{0, 1, 2, 3}, {11, 12, 13, 4}, {10, 15, 14, 5}, {9, 8, 7, 6}}
 
 // trozosParche: en cuántos trozos por lado se parte un parche, ya en píxeles, para que cada uno sea casi recto.
-func trozosParche(p *[16]vertice) int {
+func trozosParche(p *[16]vertice2) int {
 	d := 0.0
 	for i := range 4 {
 		for j := range 2 {
@@ -904,26 +1008,10 @@ func trozosParche(p *[16]vertice) int {
 		}
 	}
 	// La cuerda de un trozo de cúbica se aparta 6·d/(8·N²) como mucho: hasta un cuarto de píxel.
-	return int(recortar(math.Ceil(math.Sqrt(3*d)), 8, 64))
+	return int(recortar(math.Ceil(math.Sqrt(3*d)), minTrozosParche, maxTrozosParche))
 }
 
-// tensorial evalúa el parche en (u, v).
-func tensorial(p *[16]vertice, u, v float64) vertice {
-	bernstein := func(t float64) [4]float64 {
-		s := 1 - t
-		return [4]float64{s * s * s, 3 * s * s * t, 3 * s * t * t, t * t * t}
-	}
-	bu, bv := bernstein(u), bernstein(v)
-	var r vertice
-	for i, fila := range &ordenTensorial {
-		for j, k := range fila {
-			w := bu[i] * bv[j]
-			r.x += w * p[k].x
-			r.y += w * p[k].y
-		}
-	}
-	return r
-}
+const minTrozosParche, maxTrozosParche = 8, 64
 
 // FuenteFilas es una fuente que sabe calcular varias filas de una vez (más barato que fila a fila).
 type FuenteFilas interface {

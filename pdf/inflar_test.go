@@ -212,3 +212,57 @@ func TestSiguienteDinamico(t *testing.T) {
 		t.Fatalf("solo %d comienzos: la prueba no prueba nada", hay)
 	}
 }
+
+// La tabla llenada por copias es la misma que código a código.
+func TestTablaLlenar(t *testing.T) {
+	az := rand.New(rand.NewSource(5))
+	for range 3000 {
+		// Un código completo al azar: partir hojas de una en una.
+		hojas := []uint8{1, 1}
+		for n := 2 + az.Intn(280); len(hojas) < n; {
+			i := az.Intn(len(hojas))
+			if hojas[i] >= uint8(3+az.Intn(9)) {
+				if az.Intn(50) == 0 {
+					break
+				}
+				continue
+			}
+			hojas[i]++
+			hojas = append(hojas, hojas[i])
+		}
+		long := make([]uint8, 288)
+		for i, p := range az.Perm(288)[:len(hojas)] {
+			long[p] = hojas[i]
+		}
+		var a tablaH
+		if err := a.construir(long, bitsLit, valLit[:]); err != nil {
+			t.Fatal(err)
+		}
+		// Uno a uno.
+		b := make([]uint32, 1<<bitsLit)
+		var cod [17]uint32
+		c := uint32(0)
+		for l := 1; l <= 15; l++ {
+			cod[l] = c
+			for _, x := range long {
+				if int(x) == l {
+					c++
+				}
+			}
+			c <<= 1
+		}
+		for s, l := range long {
+			if l > 0 && l <= bitsLit {
+				for i := invertir(cod[l], uint(l)); i < 1<<bitsLit; i += 1 << l {
+					b[i] = valLit[s]<<8 | uint32(l)
+				}
+				cod[l]++
+			}
+		}
+		for i := range b {
+			if b[i] != 0 && a.prim[i] != b[i] {
+				t.Fatalf("entrada %d: %x y %x", i, a.prim[i], b[i])
+			}
+		}
+	}
+}

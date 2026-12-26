@@ -134,6 +134,10 @@ func (t *tablaH) construir(long []uint8, bitsP uint, val []uint32) error {
 	t.prim = t.prim[:1<<bitsP]
 	clear(t.prim)
 	t.sub = t.sub[:0]
+	if izq == 0 && maxL <= bitsP {
+		t.llenar(long, &cuenta, maxL, val)
+		return nil
+	}
 	// Primero los códigos cortos (directos en la tabla primaria).
 	type largo struct {
 		cod uint32
@@ -201,6 +205,43 @@ func (t *tablaH) construir(long []uint8, bitsP uint, val []uint32) error {
 	return nil
 }
 
+// llenar es construir para un código sin huecos que cabe en la tabla primaria. Los códigos van del más corto al más largo:
+// al pasar a uno más largo, lo que hay vale también para los índices con otro bit delante, y se copia de una vez.
+func (t *tablaH) llenar(long []uint8, cuenta *[16]int, maxL uint, val []uint32) {
+	var pos [17]int
+	for l := 1; l <= 15; l++ {
+		pos[l+1] = pos[l] + cuenta[l]
+	}
+	var orden [320]uint16
+	for sym, l := range long {
+		if l > 0 {
+			orden[pos[l]] = uint16(sym)
+			pos[l]++
+		}
+	}
+	k, cod, hechos := 0, uint32(0), 1
+	for l := uint(1); l <= maxL; l++ {
+		copy(t.prim[hechos:2*hechos], t.prim[:hechos])
+		hechos *= 2
+		for range cuenta[l] {
+			v := uint32(orden[k])
+			if val != nil {
+				v = val[v]
+			}
+			k++
+			t.prim[cod] = v<<8 | uint32(l)
+			// El siguiente, sumando uno por el bit alto (van del revés).
+			if q := cod ^ uint32(hechos-1); q != 0 {
+				b := uint32(1) << (bits.Len32(q) - 1)
+				cod = cod&(b-1) | b
+			}
+		}
+	}
+	for ; hechos < len(t.prim); hechos *= 2 {
+		copy(t.prim[hechos:], t.prim[:hechos])
+	}
+}
+
 // Entradas de literales de la tabla primaria tras parear: el bit 31, cuántos literales da (1 o 2) en los bits 24-25, y
 // los literales en los bits 8-15 y 16-23. La longitud (bits 0-7) es la de los dos códigos juntos.
 const esLiteral = 1 << 31
@@ -223,14 +264,7 @@ func (t *tablaH) parear() {
 	}
 }
 
-func invertir(c uint32, l uint) uint32 {
-	var r uint32
-	for i := uint(0); i < l; i++ {
-		r = r<<1 | c&1
-		c >>= 1
-	}
-	return r
-}
+func invertir(c uint32, l uint) uint32 { return bits.Reverse32(c) >> (32 - l) }
 
 // Tabla de tramos: cada entrada da de una vez lo que haya en los próximos bitsTramo bits: hasta tres literales y, si
 // cabe entera, la longitud de la copia que los sigue. En el texto de un plano lo que hay entre copia y copia son cero,
@@ -1098,12 +1132,23 @@ func InflarParalelo(datos []byte, consumir func(off int64, b []byte)) (int64, er
 // marcas se resuelven directamente ahí (y consumir recibe ese mismo trozo), sin pasar por un búfer. avance (si no
 // es nil) recibe, según se sabe, cuántos bytes de datos han dado cuántos de salida.
 func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumir func(off int64, b []byte), avance func(leido, salido int64)) (int64, error) {
+	return repartoInflar{trozo: int64(tamTrozoInflar), tope: maxPorTrozo, escalones: true}.inflar(datos, destino, consumir, avance)
+}
+
+// repartoInflar: cómo se reparte un flujo.
+type repartoInflar struct {
+	trozo     int64 // octetos comprimidos por trozo
+	tope      int   // octetos que puede dar uno
+	escalones bool  // los primeros, más pequeños; y si alguno se pasa de tope, se sigue en serie
+}
+
+func (rp repartoInflar) inflar(datos []byte, destino func(off int64, n int) []byte, consumir func(off int64, b []byte), avance func(leido, salido int64)) (int64, error) {
 	ini := int64(0)
 	if len(datos) >= 2 && (uint16(datos[0])<<8|uint16(datos[1]))%31 == 0 && datos[0]&0x0F == 8 {
 		ini = 16
 	}
 	nw := runtime.NumCPU()
-	tamTrozo := int64(tamTrozoInflar) // bytes comprimidos por trozo
+	tamTrozo := rp.trozo
 	n := int((int64(len(datos)) + tamTrozo - 1) / tamTrozo)
 	if n < 2 || nw < 2 {
 		return inflarSecuencial(datos, ini, consumir)
@@ -1117,7 +1162,7 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 	// está entero, y quien la lee (el contenido de una página que se dibuja según llega) espera al primero.
 	cortes := []int64{0}
 	for _, c := range []int64{tamTrozo / 16, tamTrozo / 8, tamTrozo / 4, tamTrozo / 2} {
-		if c > 0 && c < int64(len(datos)) {
+		if rp.escalones && c > 0 && c < int64(len(datos)) {
 			cortes = append(cortes, c)
 		}
 	}
@@ -1220,7 +1265,7 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 			}
 			if j <= dePar || ta.fin < 0 {
 				go func() {
-					ta.final, ta.err = descomprimirTrozo(datos, ta.ini, ta.fin, ta.primero, ta.o, maxPorTrozo)
+					ta.final, ta.err = descomprimirTrozo(datos, ta.ini, ta.fin, ta.primero, ta.o, rp.tope)
 					close(ta.hecho)
 				}()
 				orden <- ta
@@ -1238,7 +1283,7 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 			}
 			go func() {
 				par := [2]*tarea{ta, tb}
-				descomprimirDos(datos, [2]int64{ta.ini, tb.ini}, [2]int64{ta.fin, tb.fin}, [2]*salidaTrozo{ta.o, tb.o}, maxPorTrozo,
+				descomprimirDos(datos, [2]int64{ta.ini, tb.ini}, [2]int64{ta.fin, tb.fin}, [2]*salidaTrozo{ta.o, tb.o}, rp.tope,
 					func(k int, final bool, err error) {
 						par[k].final, par[k].err = final, err
 						close(par[k].hecho)
@@ -1343,6 +1388,9 @@ func inflarParalelo(datos []byte, destino func(off int64, n int) []byte, consumi
 		return off, errFinal
 	}
 	if enSerie >= 0 {
+		if !rp.escalones {
+			return off, errMucho // quien llama lo hará de otra manera
+		}
 		return inflarSecuencialDesde(datos, enSerie, vent[ventana-min(off, ventana):], off, consumir)
 	}
 	return off, nil
@@ -1670,6 +1718,11 @@ func inflarRapido(datos []byte, tope int) ([]byte, error) {
 	ini := int64(0)
 	if len(datos) >= 2 && (uint16(datos[0])<<8|uint16(datos[1]))%31 == 0 && datos[0]&0x0F == 8 {
 		ini = 16
+	}
+	if len(datos) >= minMediana && tope >= 6*len(datos) {
+		if out, total := repartirMediana(datos, 6*len(datos)); total >= 0 && total <= int64(len(out)) {
+			return out[:total], nil
+		}
 	}
 	o := salidaTrozo{post: make([]byte, 0, 4*len(datos)+1024)}
 	if _, err := descomprimirTrozo(datos, ini, -1, true, &o, tope); err != nil && err != errMucho {
