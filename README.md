@@ -44,30 +44,30 @@ DeviceN, Lab, CalRGB/CalGray), sombreados de todos los tipos (también de malla)
 transparencia, máscaras suaves, modos de fusión, imágenes en línea, texto con fuentes TrueType, OpenType, CFF
 (también CID), Type 1 y Type 3, y contenido opcional (capas OCG y OCMD).
 
-A 25 de diciembre de 2026, en mi Mac, la versión 0.1.7 pasa las 99 pruebas de conformidad de la arena, sus 320 páginas
-corrientes y las 805 de PDFs reales que juzgo aquí, y aguanta sus 127 PDFs hostiles y 150 mutaciones de fuzzing sin
+A 26 de diciembre de 2026, en mi Mac, la versión 0.1.8 pasa las 99 pruebas de conformidad de la arena, sus 320 páginas
+corrientes y las 785 de PDFs reales que juzgo aquí, y aguanta sus 142 PDFs hostiles y 150 mutaciones de fuzzing sin
 caerse, sin colgarse y sin quedarse sin memoria.
 
 ## Números
 
-Las pruebas de pdf-arena en un Mac con Apple M5 (10 núcleos), con la versión 0.1.7 y la página a 1008 px. Mediana de
+Las pruebas de pdf-arena en un Mac con Apple M5 (10 núcleos), con la versión 0.1.8 y la página a 1008 px. Mediana de
 cinco veces:
 
 | Prueba | Qué tiene | Tiempo |
 |---|---|---|
-| enigma | 100.000 rondas de Feistel por píxel | 1,73 s |
-| gigapixel | imagen de 46.341 × 46.341 px | 1,85 s |
-| helipuerto | 22,5 millones de puntos sueltos | 0,66 s |
-| cebolla | 100.000 recortes encadenados | 0,54 s |
-| abismo | plano urbano de 381 km, 550 MB de contenido | 0,22 s |
-| ovillo | un path de 1.000.002 aristas | 0,27 s |
+| enigma | 100.000 rondas de Feistel por píxel | 1,76 s |
+| gigapixel | imagen de 46.341 × 46.341 px | 2,15 s |
+| helipuerto | 22,5 millones de puntos sueltos | 0,72 s |
+| cebolla | 100.000 recortes encadenados | 0,55 s |
+| abismo | plano urbano de 381 km, 550 MB de contenido | 0,24 s |
+| ovillo | un path de 1.000.002 aristas | 0,39 s |
 | malla | 36 millones de triángulos | 0,21 s |
-| infinito | página 982.335 y 999.999 de un millón | 0,13 / 0,14 s |
-| babel | 42 niveles de patrones, y el zoom 10^20 | 0,03 / 0,13 s |
+| infinito | página 982.335 y 999.999 de un millón | 0,13 / 0,05 s |
+| babel | 42 niveles de patrones, y el zoom 10^20 | 0,02 / 0,12 s |
 | fractal | 11 niveles de formularios anidados | 0,09 s |
-| firmamento | Mandelbrot de 10.000 iteraciones con estrellas | 0,05 s |
+| firmamento | Mandelbrot de 10.000 iteraciones con estrellas | 0,06 s |
 | oráculo | Mandelbrot calculado por el propio PDF | 0,06 s |
-| guiones | 10^13 guiones | 0,013 s |
+| guiones | 10^13 guiones | 0,010 s |
 | pergamino | primera página de un documento largo | 0,002 s |
 
 Las mediciones oficiales las hace el mantenedor de la arena en su máquina; estas son solo orientativas.
