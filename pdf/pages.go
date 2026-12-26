@@ -43,7 +43,8 @@ func (d *Doc) NumPaginas() int {
 func (d *Doc) recuperarPaginas() Dict {
 	xref, trailer := d.xref, d.Trailer
 	d.mu.Lock()
-	d.cache, d.stms = map[int]any{}, map[int]*objStm{}
+	d.olvidar()
+	d.stms = map[int]*objStm{}
 	d.mu.Unlock()
 	if d.reconstruir() != nil {
 		d.xref, d.Trailer = xref, trailer

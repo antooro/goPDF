@@ -36,14 +36,17 @@ type Doc struct {
 	Trailer Dict
 	xref    []entrada
 
-	mu       sync.Mutex
-	cache    map[int]any
-	stms     map[int]*objStm
-	mapeo    bool
-	enCurso  sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
-	cif      *cifrado       // nil si no está cifrado
-	buscados atomic.Int32   // ver buscarObj
-	mirados  atomic.Int64   // octetos leídos por leerDirecto (ver topeMirados)
+	mu    sync.Mutex
+	cache map[int]any
+	// Los que se piden a menudo, para leerlos sin cerrojo: un «gs» en cada trazo, con una banda por hilo, son miles por
+	// segundo desde todos los hilos.
+	repetidos [256]atomic.Pointer[objRepetido]
+	stms      map[int]*objStm
+	mapeo     bool
+	enCurso   sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
+	cif       *cifrado       // nil si no está cifrado
+	buscados  atomic.Int32   // ver buscarObj
+	mirados   atomic.Int64   // octetos leídos por leerDirecto (ver topeMirados)
 
 	// PasosFuentes: los que llevan dados los programas de sus fuentes TrueType. Los cuenta quien los ejecuta.
 	PasosFuentes atomic.Int64
@@ -105,7 +108,7 @@ func abrir(d *Doc) (doc *Doc, err error) {
 		}
 		if d.cif != nil {
 			// Lo leído hasta ahora no se había descifrado.
-			d.cache = map[int]any{}
+			d.olvidar()
 			d.stms = map[int]*objStm{}
 		}
 	}
@@ -495,7 +498,8 @@ func (d *Doc) recuperarComprimidos(tr Dict) Dict {
 			return tr
 		}
 		d.mu.Lock()
-		d.cache, d.stms = map[int]any{}, map[int]*objStm{}
+		d.olvidar()
+		d.stms = map[int]*objStm{}
 		d.mu.Unlock()
 	}
 	sort.Slice(stms, func(i, j int) bool { return d.xref[stms[i]].off < d.xref[stms[j]].off })
@@ -524,7 +528,7 @@ func (d *Doc) recuperarComprimidos(tr Dict) Dict {
 		}
 	}
 	d.mu.Lock()
-	d.cache = map[int]any{} // lo leído hasta ahora podía ser una versión anterior
+	d.olvidar() // lo leído hasta ahora podía ser una versión anterior
 	d.mu.Unlock()
 	return tr
 }
@@ -532,13 +536,34 @@ func (d *Doc) recuperarComprimidos(tr Dict) Dict {
 // NumObjetos es el tamaño de la tabla xref.
 func (d *Doc) NumObjetos() int { return len(d.xref) }
 
+// objRepetido es un objeto que ya se ha pedido más de una vez.
+type objRepetido struct {
+	n int
+	o any
+}
+
+// olvidar vacía la caché de objetos. Se llama con d.mu cogido.
+func (d *Doc) olvidar() {
+	d.cache = map[int]any{}
+	for i := range d.repetidos {
+		d.repetidos[i].Store(nil)
+	}
+}
+
 // Obj devuelve el objeto indirecto número n (nil si no existe).
 func (d *Doc) Obj(n int) any {
 	if n <= 0 || n >= len(d.xref) {
 		return nil
 	}
+	hueco := &d.repetidos[n%len(d.repetidos)]
+	if r := hueco.Load(); r != nil && r.n == n {
+		return r.o
+	}
 	d.mu.Lock()
 	if o, ok := d.cache[n]; ok {
+		if hueco.Load() == nil { // con el cerrojo cogido, como al vaciarlos
+			hueco.Store(&objRepetido{n, o})
+		}
 		d.mu.Unlock()
 		return o
 	}

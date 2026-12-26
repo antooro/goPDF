@@ -209,6 +209,7 @@ var (
 	minPixBandas       = 4 << 20               // píxeles de la página para ir por bandas
 	minPixCopias       = 1 << 19               // lo mismo, si lleva imágenes, grupos o patrones (ver recursosBandas)
 	maxPocosBandas     = 30 * time.Millisecond // lo que se prueba así una página de menos de minPixBandas
+	pocosPorOcteto     = 25 * time.Nanosecond  // y si el contenido es largo, según lo que mida: lo que cuesta leerlo una vez
 	maxContenidoBandas = 1 << 20               // bytes de contenido (comprimido) como mucho: se ejecuta una vez por banda
 	// La segunda banda se cronometra: si (su tiempo x bandas / hilos) pasa de esto, el
 	// contenido es caro de ejecutar (repetirlo por banda saldría peor) y se dibuja la página entera.
@@ -426,7 +427,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	var caras atomic.Bool // las bandas cuestan demasiado: la página, entera
 	control := controlBandas{pixeles: float64(wpx) * float64(hpx)}
 	if pocos {
-		control.hasta = time.Now().Add(maxPocosBandas)
+		control.hasta = time.Now().Add(max(maxPocosBandas, time.Duration(len(contenido))*pocosPorOcteto))
 	}
 	// banda dibuja la banda k en buf y la pasa a RGB; false si se abandonó (ver salirDeBandas).
 	// Las bandas van a la vez: la primera apunta lo que toca cada trozo del contenido y las demás la siguen (ver

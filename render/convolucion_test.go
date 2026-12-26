@@ -34,3 +34,15 @@ func TestConvolucionar(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkConvolucionar(b *testing.B) {
+	o, src := make([]float32, 4*800), make([]float32, 4*900*9)
+	tomas := make([]toma, 32)
+	for i := range tomas {
+		tomas[i] = toma{16 * ((i/4-4)*900 + i%4), 1.0 / 32}
+	}
+	b.SetBytes(800)
+	for b.Loop() {
+		convolucionar(o, src, 4*(900*4+8), tomas)
+	}
+}

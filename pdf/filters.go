@@ -176,7 +176,11 @@ func (f *flatePerezoso) Read(p []byte) (int, error) {
 }
 
 func abrirFlate(r io.Reader) io.Reader {
-	br := bufio.NewReaderSize(r, 1<<16)
+	tam := 1 << 16
+	if m, ok := r.(interface{ Len() int }); ok { // ya en memoria
+		tam = min(tam, max(m.Len(), 16))
+	}
+	br := bufio.NewReaderSize(r, tam)
 	cab, err := br.Peek(2)
 	if err != nil {
 		return bytes.NewReader(nil)

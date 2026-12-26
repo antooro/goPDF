@@ -5,6 +5,9 @@ import (
 	"io"
 	"math/bits"
 	"sync"
+	"sync/atomic"
+
+	"gopdf/pdf"
 )
 
 // Imágenes de un bit por muestra (escaneos en CCITT o JBIG2, máscaras): cada píxel de salida solo necesita saber
@@ -139,7 +142,8 @@ var minFilasBits = 1 << 18
 // son cientos de MB que solo se leerían una vez.
 type filasBits struct {
 	datos      []byte
-	paso, w, h int // h: las filas que hay
+	llegan     *filasLlegando // si no es nil, datos aún se está llenando
+	paso, w, h int            // h: las filas que hay
 	val        [2]muestraBit
 	cortes     []corteBit
 	libres     sync.Pool // *filaDeBits
@@ -183,6 +187,7 @@ func (f *filasBits) entera(img *imagenDec) []float32 {
 				f.icc.convertir(t.px)
 			}
 		} else {
+			f.llegan.esperar(f.h - 1)
 			reducirBits(t, f.datos, f.paso, f.w, f.h, f.val)
 		}
 		f.px = t.px
@@ -227,6 +232,7 @@ func (b *filaDeBits) leer(img *imagenDec, j, k int) {
 			clear(o)
 			return
 		}
+		f.llegan.esperar(j)
 		var val [2][4]float32
 		for i, m := range f.val {
 			if m.a > 0 {
@@ -241,6 +247,7 @@ func (b *filaDeBits) leer(img *imagenDec, j, k int) {
 	}
 	clear(o)
 	ini, fin := img.cy.e[j], img.cy.e[j+1]
+	f.llegan.esperar(min(int((fin+unCorte-1)/unCorte), f.h) - 1)
 	for y := int(ini / unCorte); y < f.h && int64(y)*unCorte < fin; y++ {
 		b.r.sumar(f.datos[y*f.paso:(y+1)*f.paso], uint64(min(int64(y+1)*unCorte, fin)-max(int64(y)*unCorte, ini)))
 	}
@@ -299,4 +306,55 @@ func leerPalabras(pal []uint64, antes []uint32, f []byte, w int) int {
 func leerBits(r io.Reader, n int) []byte {
 	b, _ := io.ReadAll(io.LimitReader(r, int64(n)))
 	return b
+}
+
+// filasLlegando: cuántas filas de una imagen están ya descodificadas, si las lee un hilo mientras los demás la pintan. Un
+// escaneo en CCITT solo se puede leer seguido, y así nadie espera a que esté entero.
+type filasLlegando struct {
+	hechas atomic.Int64
+	mu     sync.Mutex
+	aviso  *sync.Cond
+}
+
+// filasPorAviso: cada cuántas se avisa.
+const filasPorAviso = 32
+
+// minBitsLlegando: las imágenes con menos octetos se leen antes de seguir.
+var minBitsLlegando = 1 << 17
+
+// esperar vuelve cuando está la fila y.
+func (l *filasLlegando) esperar(y int) {
+	if l == nil || l.hechas.Load() > int64(y) {
+		return
+	}
+	l.mu.Lock()
+	for l.hechas.Load() <= int64(y) {
+		l.aviso.Wait()
+	}
+	l.mu.Unlock()
+}
+
+func (l *filasLlegando) hay(n int) {
+	l.mu.Lock()
+	l.hechas.Store(int64(n))
+	l.mu.Unlock()
+	l.aviso.Broadcast()
+}
+
+// leerBitsLlegando lee de r, en otro hilo, h filas de paso octetos. r tiene que darlas todas: las que falten quedan a cero.
+func leerBitsLlegando(d *pdf.Doc, r io.Reader, paso, h int) ([]byte, *filasLlegando) {
+	datos, l := make([]byte, paso*h), &filasLlegando{}
+	l.aviso = sync.NewCond(&l.mu)
+	d.EnSegundoPlano(func() {
+		defer l.hay(h) // pase lo que pase
+		for y := 0; y < h; {
+			n := min(filasPorAviso, h-y)
+			if _, err := io.ReadFull(r, datos[y*paso:(y+n)*paso]); err != nil {
+				return
+			}
+			y += n
+			l.hay(y)
+		}
+	})
+	return datos, l
 }

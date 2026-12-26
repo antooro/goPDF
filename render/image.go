@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"runtime"
 	"sync"
 	"time"
 
@@ -630,7 +631,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if !porFilasBits && !porFilasOct {
 		pedirPx()
 	}
-	var br io.Reader = &lectorPerezoso{de: r}
+	var br io.Reader = &lectorPerezoso{de: r, tam: bytesFila * h}
 	fila := make([]byte, bytesFila)
 	// Atajo: 8 bits RGB o gris sin Decode raro y sin reducir de más: se acumulan bytes enteros.
 	rapido := bpc == 8 && !indexado && (n == 3 || n == 1) && esDecodeNormal(dmin, dmax)
@@ -680,7 +681,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 					return func(y int, dst []byte) { copy(dst, px[y*bytesFila:]) }
 				}}
 			}
-			br, enMemoria = &lectorPerezoso{de: nuevoLectorTintas(br, w, conv)}, nil
+			br, enMemoria = &lectorPerezoso{de: nuevoLectorTintas(br, w, conv), tam: 3 * w * h}, nil
 			if f != nil {
 				porFilas = &filasImagen{n: 3, nueva: func() func(int, []byte) {
 					fila, cmyk := f.nueva(), make([]byte, 4*w)
@@ -735,11 +736,15 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if bitsJB == nil && bytesFila*h > maxOctetosBits {
 			leidasBits = reducirBitsSeguido(img, br, bytesFila, w, h, val)
 		} else {
+			var llegan *filasLlegando
+			if bitsJB == nil && porFilasBits && (filtro == "CCITTFaxDecode" || filtro == "CCF") && bytesFila*h >= minBitsLlegando && runtime.NumCPU() >= 4 {
+				bitsJB, llegan = leerBitsLlegando(d, r, bytesFila, h)
+			}
 			if bitsJB == nil {
 				bitsJB = leerBits(br, bytesFila*h)
 			}
 			if porFilasBits {
-				img.bits = &filasBits{datos: bitsJB, paso: bytesFila, w: w, h: min(h, len(bitsJB)/bytesFila), val: val, cortes: nuevosCortesBits(cx)}
+				img.bits = &filasBits{datos: bitsJB, llegan: llegan, paso: bytesFila, w: w, h: min(h, len(bitsJB)/bytesFila), val: val, cortes: nuevosCortesBits(cx)}
 			} else {
 				reducirBits(img, bitsJB, bytesFila, w, h, val)
 			}
@@ -856,15 +861,17 @@ func aLaVez[V any](f func() V) func() V {
 	}
 }
 
-// lectorPerezoso es un bufio.Reader que no reserva su búfer hasta que se lee de él.
+// lectorPerezoso es un bufio.Reader que no reserva su búfer hasta que se lee de él. tam es lo que se espera leer: una página
+// puede llevar miles de imágenes de unos pocos octetos.
 type lectorPerezoso struct {
-	de io.Reader
-	br *bufio.Reader
+	de  io.Reader
+	tam int
+	br  *bufio.Reader
 }
 
 func (l *lectorPerezoso) Read(p []byte) (int, error) {
 	if l.br == nil {
-		l.br = bufio.NewReaderSize(l.de, 1<<20)
+		l.br = bufio.NewReaderSize(l.de, min(max(l.tam, 512), 1<<20))
 	}
 	return l.br.Read(p)
 }

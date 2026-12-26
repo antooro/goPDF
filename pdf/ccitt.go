@@ -1,6 +1,7 @@
 package pdf
 
 import (
+	"encoding/binary"
 	"errors"
 	"io"
 )
@@ -216,6 +217,9 @@ func (z *lectorCCITT) Read(p []byte) (int, error) {
 // ver devuelve los próximos n bits (n <= 25), con ceros pasado el final.
 func (z *lectorCCITT) ver(n int) uint32 {
 	i := z.bit >> 3
+	if i+4 <= len(z.datos) {
+		return binary.BigEndian.Uint32(z.datos[i:]) << (z.bit & 7) >> (32 - n)
+	}
 	var v uint32
 	for j := 0; j < 4; j++ {
 		v <<= 8
