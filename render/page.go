@@ -270,6 +270,7 @@ func copiaBandas[K comparable, V any](it *Interprete, m map[K]V, k K, hacer func
 			return hacer()
 		}
 		if !it.enCopia {
+			defer it.pagadoUnaVez(time.Now())
 			return unaVez(c, m, k, nueva, usar)
 		}
 	}
@@ -461,6 +462,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		it.colaParaQuienLlama = true
 		it.guia = guia
 		it.covs = &covsBanda{}
+		it.unaSola = new(atomic.Int64)
 		it.Ejecutar(contenido)
 		it.pintarFondo()
 		if p.Dict["Annots"] != nil {
@@ -478,7 +480,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		it.soltarMarcos()
 		it.devolverMemoria()
 		// Lo que costará cada banda lo dice la segunda, que va a la vez que las demás.
-		if k == 1 && (time.Since(t0)-it.espera)*time.Duration(nb)/time.Duration(nh) > maxEstimadoBandas {
+		if k == 1 && (time.Since(t0)-it.espera-time.Duration(it.unaSola.Load()))*time.Duration(nb)/time.Duration(nh) > maxEstimadoBandas {
 			caras.Store(true)
 		}
 		return true

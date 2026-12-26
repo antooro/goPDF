@@ -102,6 +102,14 @@ func (c *Lienzo) apuntarFilas(cov *Cobertura, r IRect) *ladoRelleno {
 					}
 					if k+w < len(cov.A) {
 						ab = cov.A[k+w]
+					} else if k < w {
+						// Una sola fila. Si es porque el lienzo se acaba ahí (una banda), la figura sigue por ese lado, y
+						// por el otro no hay nada.
+						if y+1 == c.R.Y1 && y > c.R.Y0 {
+							ar = 0
+						} else if y == c.R.Y0 && y+1 < c.R.Y1 {
+							ab = 0
+						}
 					}
 					l.g = append(l.g, [2]float32{de - iz, ab - ar})
 					l.x = append(l.x, int32(x0+i))

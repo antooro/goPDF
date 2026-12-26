@@ -430,6 +430,9 @@ func (it *Interprete) saltar(i, k int) (int, int, int) {
 			p := &s.textos[x.texto]
 			it.txt.tm, it.txt.tlm, it.txt.dentro = p.tm, p.tlm, p.dentro
 		}
+		if x.y0 <= x.y1 {
+			it.pintarFondo() // de haberlo pintado, el fondo iría delante
+		}
 		i = int(fin)
 	}
 }

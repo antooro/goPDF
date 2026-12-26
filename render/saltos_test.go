@@ -142,3 +142,45 @@ func TestSaltosIguales(t *testing.T) {
 		}
 	}
 }
+
+// TestBandasLados: dos trozos de una foto que comparten una fila a medio píxel, y un fondo de página entera detrás de un
+// dibujo suelto, salen igual por bandas de cualquier alto que en la página entera.
+func TestBandasLados(t *testing.T) {
+	a, b, c, e := sinBandas, bytesBanda, maxEstimadoBandas, minPixBandas
+	defer func() { sinBandas, bytesBanda, maxEstimadoBandas, minPixBandas = a, b, c, e }()
+	const ancho = 1200
+	maxEstimadoBandas = time.Hour
+	minPixBandas = 1 << 20
+	foto := func(y, h float64) string {
+		return fmt.Sprintf("q 0 %.3f 300 %.3f re W n 300 0 0 %.3f 0 %.3f cm /I2 Do Q\n", y, h, h, y)
+	}
+	s := strings.Repeat("% relleno para que haya saltos\n", 10) +
+		"1 0 0 rg 20 20 30 30 re f\n0.9 0.8 0.7 rg 0 0 300 300 re f\n" + foto(230.19, 60) + foto(150.19, 80) + foto(70.19, 80)
+	ruta := filepath.Join(t.TempDir(), "lados.pdf")
+	if err := os.WriteFile(ruta, pdfAzar(s), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dibujar := func() []byte {
+		d, err := pdf.Abrir(ruta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Cerrar()
+		p, err := d.Pagina(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return DibujarPagina(d, p, ancho, ancho, NuevasCaches())
+	}
+	sinBandas = true
+	bien := dibujar()
+	sinBandas = false
+	for alto := 16; alto < 80; alto++ {
+		bytesBanda = 2 * 16 * ancho * alto
+		for i, v := range dibujar() {
+			if d := int(v) - int(bien[i]); d < -1 || d > 1 {
+				t.Fatalf("bandas de %d filas: fila %d, columna %d: %d, no %d", alto, i/3/ancho, i/3%ancho, v, bien[i])
+			}
+		}
+	}
+}

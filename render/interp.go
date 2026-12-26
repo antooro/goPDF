@@ -100,6 +100,8 @@ type Interprete struct {
 	covs   *covsBanda    // las de los recortes, para devolver su memoria al acabar
 	guia   *guiaSaltos   // la del contenido de la página, hasta que empieza
 	espera time.Duration // lo que se ha estado parado esperándola
+	// unaSola: lo que la banda ha gastado (o esperado) en lo que solo se hace una vez por página, en nanosegundos.
+	unaSola *atomic.Int64
 	// colaParaQuienLlama: al acabar el contenido no se vacía la cola del lienzo; la pinta quien llama (la
 	// página la pinta y la convierte a RGB en una sola pasada, ver Lienzo.vaciarYConvertir).
 	colaParaQuienLlama bool
@@ -231,6 +233,13 @@ func (it *Interprete) devolverMemoria() {
 	}
 	it.tr, it.lineas = Trazado{}, Lineas{}
 	poolMemoria.Put(m)
+}
+
+// pagadoUnaVez apunta que lo hecho desde t no se repite en cada banda.
+func (it *Interprete) pagadoUnaVez(t time.Time) {
+	if it.unaSola != nil && !it.enCopia {
+		it.unaSola.Add(int64(time.Since(t)))
+	}
 }
 
 // covsBanda: las coberturas de los recortes de intervalos que se han hecho en una banda.
