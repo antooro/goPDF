@@ -1,0 +1,37 @@
+# Prueba goPDF en varios sistemas y guarda lo que dibuja en cada uno.
+name: sistemas
+on:
+  push:
+    branches: [multiplataforma]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probar:
+    strategy:
+      fail-fast: false
+      matrix:
+        maquina: [windows-latest, windows-11-arm, ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.maquina }}
+    timeout-minutes: 25
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Dibujar la muestra
+        shell: bash
+        run: |
+          go build -trimpath -o gopdf.exe ./cmd/gopdf
+          mkdir sal
+          ./gopdf.exe herramientas/muestra.pdf 900 sal/m 1 2
+          sha256sum sal/* 2>/dev/null || shasum -a 256 sal/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dibujos-${{ matrix.maquina }}
+          path: sal
+      - name: Pruebas
+        run: go test ./...
