@@ -311,6 +311,11 @@ func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
 		}
 		return
 	}
+	if fd == nil || d.Nombre(fd["Subtype"]) != "Type0" { // en las compuestas los códigos no son los de la fuente
+		if f.prog = simbolosDeDentro(e.familia); f.prog != nil {
+			return
+		}
+	}
 	f.sf = fuenteGoPara(base)
 }
 
