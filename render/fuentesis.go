@@ -8,9 +8,10 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 
 	"golang.org/x/image/font/sfnt"
+
+	"gopdf/internal/fichero"
 )
 
 // Fuentes que el PDF no trae incrustadas. Se usan las del sistema con las mismas métricas que las 14 estándar
@@ -56,7 +57,7 @@ func abrirFichero(ruta string) *fuenteSis {
 	if err != nil || st.Size() <= 0 || st.Size() > 1<<30 {
 		return nil
 	}
-	b, err := syscall.Mmap(int(a.Fd()), 0, int(st.Size()), syscall.PROT_READ, syscall.MAP_PRIVATE)
+	b, err := fichero.Proyectar(a, st.Size(), false)
 	if err != nil {
 		return nil
 	}
@@ -121,6 +122,26 @@ func abrirSis(llano string) *fuenteSis {
 	return deSistema(ruta, func() *fuenteSis { return abrirFichero(ruta) })
 }
 
+// deWindows: los ficheros de Windows tienen nombres cortos; aquí, el nombre llano de la fuente que hay en cada uno.
+var deWindows = map[string]string{"ariblk": "arialblack", "trebuc": "trebuchetms"}
+
+func init() {
+	for corto, n := range map[string]string{"arial": "arial", "arialn": "arialnarrow", "times": "timesnewroman", "cour": "couriernew",
+		"georgia": "georgia", "verdana": "verdana", "calibri": "calibri", "tahoma": "tahoma", "segoeui": "segoeui"} {
+		deWindows[corto] = n
+		b, i, z := "bd", "i", "bi"
+		switch corto {
+		case "arialn", "georgia", "verdana", "calibri", "segoeui":
+			b, z = "b", "z"
+		}
+		if corto == "arialn" {
+			z = "bi"
+		}
+		deWindows[corto+b], deWindows[corto+i], deWindows[corto+z] = n+"bold", n+"italic", n+"bolditalic"
+	}
+	deWindows["trebucbd"], deWindows["trebucit"], deWindows["trebucbi"] = "trebuchetmsbold", "trebuchetmsitalic", "trebuchetmsbolditalic"
+}
+
 // listarFuentes da la ruta de cada fuente del sistema por su nombre llano.
 func listarFuentes() map[string]string {
 	m := map[string]string{}
@@ -130,6 +151,9 @@ func listarFuentes() map[string]string {
 			n := e.Name()
 			if ext := filepath.Ext(n); strings.EqualFold(ext, ".ttf") {
 				l := nombreLlano(strings.TrimSuffix(n, ext))
+				if largo := deWindows[l]; largo != "" && runtime.GOOS == "windows" {
+					m[largo] = filepath.Join(c, n)
+				}
 				if _, ya := m[l]; !ya {
 					m[l] = filepath.Join(c, n)
 				}

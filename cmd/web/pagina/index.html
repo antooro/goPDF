@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>goPDF en el navegador</title>
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<header>
+  <strong>goPDF</strong>
+  <span id="nombre"></span>
+  <span class="hueco"></span>
+  <span id="cual" aria-live="polite"></span>
+  <button id="menos" aria-label="Alejar" disabled>−</button>
+  <button id="ajustar" aria-label="Ajustar al ancho" disabled>100 %</button>
+  <button id="mas" aria-label="Acercar" disabled>+</button>
+  <label class="abrir">Abrir PDF<input id="fichero" type="file" accept="application/pdf,.pdf"></label>
+</header>
+<main id="hojas" tabindex="0">
+  <div id="inicio">
+    <h1>Suelta aquí un PDF</h1>
+    <p>Lo lee goPDF, un motor escrito en Go, dentro de tu navegador. El fichero no sale de tu aparato.</p>
+  </div>
+</main>
+<p id="aviso" role="status" hidden></p>
+<script src="visor.js"></script>
+</body>
+</html>

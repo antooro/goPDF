@@ -10,7 +10,8 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
-	"syscall"
+
+	"gopdf/internal/fichero"
 )
 
 // Entrada de la tabla xref. tipo 1: off es la posición en el fichero; tipo 2: off es el número del object
@@ -72,7 +73,7 @@ func Abrir(ruta string) (doc *Doc, err error) {
 	if n == 0 {
 		return nil, errors.New("fichero vacío")
 	}
-	datos, err := syscall.Mmap(int(f.Fd()), 0, int(n), syscall.PROT_READ, syscall.MAP_SHARED)
+	datos, err := fichero.Proyectar(f, n, true)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +120,7 @@ func abrir(d *Doc) (doc *Doc, err error) {
 func (d *Doc) Cerrar() {
 	d.enCurso.Wait()
 	if d.mapeo {
-		syscall.Munmap(d.Datos)
+		fichero.Soltar(d.Datos)
 		d.mapeo = false
 	}
 }

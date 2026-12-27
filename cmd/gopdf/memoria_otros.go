@@ -1,5 +1,12 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package main
 
-func memoriaTotal() int64 { return 0 }
+import "runtime"
+
+func memoriaTotal() int64 {
+	if runtime.GOARCH == "wasm" {
+		return 4 << 30 // no puede direccionar más
+	}
+	return 0
+}
