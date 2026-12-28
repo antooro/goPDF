@@ -1244,7 +1244,8 @@ func (it *Interprete) trazar() {
 	if tiempos {
 		t1 = time.Now()
 	}
-	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok {
+	pisado, sePisa := trazoPisado(l)
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok && !sePisa {
 		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
 			return
 		}
@@ -1254,6 +1255,9 @@ func (it *Interprete) trazar() {
 	cov := Rasterizar(l, lim, false)
 	if cov == nil {
 		return
+	}
+	if sePisa {
+		quitarPisado(pisado, cov)
 	}
 	if tiempos {
 		t2 = time.Now()
