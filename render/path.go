@@ -302,6 +302,9 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 	return out, buf
 }
 
+// aplanarCubica añade a cur la curva partida en rectas que se apartan de ella menos de tol. Con los puntos en la curva,
+// las rectas de un círculo quedan siempre por dentro, y en miles de recortes encajados eso se acumula: los puntos van algo
+// hacia fuera, lo justo para que las rectas encierren la misma área que la curva.
 func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) []float64 {
 	if (x1 == x0 && y1 == y0 || x1 == x3 && y1 == y3) && (x2 == x3 && y2 == y3 || x2 == x0 && y2 == y0) {
 		return append(cur, x3, y3) // los puntos de control en los extremos: es el segmento
@@ -330,7 +333,9 @@ func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) [
 		t := float64(k) * dt
 		u := 1 - t
 		a, b, c, d := u*u*u, 3*u*u*t, 3*u*t*t, t*t*t
-		cur = append(cur, a*x0+b*x1+c*x2+d*x3, a*y0+b*y1+c*y2+d*y3)
+		// Hacia fuera, dos tercios de la flecha del tramo.
+		e, f := u*dt*dt/2, t*dt*dt/2
+		cur = append(cur, a*x0+b*x1+c*x2+d*x3-e*(x0-2*x1+x2)-f*(x1-2*x2+x3), a*y0+b*y1+c*y2+d*y3-e*(y0-2*y1+y2)-f*(y1-2*y2+y3))
 	}
 	return append(cur, x3, y3)
 }
