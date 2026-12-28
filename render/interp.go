@@ -94,6 +94,7 @@ type Interprete struct {
 	enBandas  *controlBandas
 	vecesHora int  // operadores desde que empezó la banda (ver mirarHora)
 	enCopia   bool // dibuja una copia para las cachés (ver copiaBandas)
+	alDoble   bool // dentro de un grupo que ya se dibuja al doble (ver grupoDoble)
 	// En una banda, lo que se puede saltar del contenido en curso, o lo que se va apuntando de él (ver saltos.go).
 	saltos *saltosContenido
 	apunte *apunteSaltos

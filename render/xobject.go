@@ -34,7 +34,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		gs.Rec.compartido = true
 	}
 	it.vaciarPend()
-	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo}
+	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo}
 	if dest == it.dest {
 		h.borde = it.borde
 	}
@@ -173,6 +173,9 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 			it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), lim)
 			return
 		}
+	}
+	if extra == nil && !excluye && aislado && !it.dest.ko && it.grupoDoble(ctm, lim, recursos, contenido, caja) {
+		return
 	}
 	g := NuevoLienzo(lim)
 	g.ko = excluye
