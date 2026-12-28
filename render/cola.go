@@ -33,7 +33,7 @@ type elemCola struct {
 	alfa  float32
 	modo  uint8
 	tipo  uint8
-	rec   uint16 // recorte por el que se multiplica su cobertura: cola.recs[rec-1]; 0, ninguno (solo elemSegs y elemFuturo)
+	rec   uint16 // recorte por el que se multiplica su cobertura: cola.recs[rec-1]; 0, ninguno (solo elemSegs, elemFuturo y elemJunta)
 }
 
 const (
@@ -47,6 +47,7 @@ const (
 	elemGlifo           // una letra sin aplanar, en cola.glifos (s0): cada franja que la toca saca sus segmentos
 	elemPar             // dos píxeles seguidos (en fila o en columna), con sus coberturas en s0 y s1
 	elemCuadrado        // un rectángulo diminuto (ver encolarCuadrado)
+	elemJunta           // el lado que comparten dos rellenos (ver juntas.go)
 )
 
 // cajaCola es un IRect en 16 bytes.
@@ -1092,6 +1093,10 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 		w := r.W()
 		if e.tipo == elemCuadrado {
 			c.pintarCuadrado(e, y0, y1, c.vez)
+			continue
+		}
+		if e.tipo == elemJunta {
+			c.pintarJunta(q, e, y0, y1, t)
 			continue
 		}
 		if e.tipo == elemPunto {

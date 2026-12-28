@@ -92,9 +92,10 @@ type Interprete struct {
 	// enBandas: dibuja una banda de la página (ver dibujarPorBandas). Las cachés cuyo contenido depende de
 	// quién las llena primero (grupos, teselas) no se usan: ver salirDeBandas.
 	enBandas  *controlBandas
-	vecesHora int  // operadores desde que empezó la banda (ver mirarHora)
-	enCopia   bool // dibuja una copia para las cachés (ver copiaBandas)
-	alDoble   bool // dentro de un grupo que ya se dibuja al doble (ver grupoDoble)
+	vecesHora int         // operadores desde que empezó la banda (ver mirarHora)
+	enCopia   bool        // dibuja una copia para las cachés (ver copiaBandas)
+	liso      rellenoLiso // ver juntas.go
+	alDoble   bool        // dentro de un grupo que ya se dibuja al doble (ver grupoDoble)
 	// En una banda, lo que se puede saltar del contenido en curso, o lo que se va apuntando de él (ver saltos.go).
 	saltos *saltosContenido
 	apunte *apunteSaltos
@@ -426,6 +427,7 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 			if a := it.apunte; a != nil {
 				a.imagenEnLinea(it)
 			}
+			it.liso.vale = false
 			i = it.imagenEnLinea(b, i)
 			if a := it.apunte; a != nil {
 				a.previo = int32(i)
@@ -720,6 +722,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	if it.pend != nil && !opSinPintura(op) {
 		it.vaciarPend()
 	}
+	if it.liso.vale && !opSinPintura(op) {
+		it.liso.vale = false
+	}
 	switch string(op) {
 	// ------------------------------------------------ trazados
 	case "m":
@@ -973,6 +978,8 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if it.tr.Vacio() {
 		return
 	}
+	conLiso := it.liso.vale
+	it.liso.vale = false
 	if it.fondo != nil {
 		if it.hueco == nil && it.rellenoDeFondo() {
 			return
@@ -1037,7 +1044,12 @@ func (it *Interprete) rellenar(parImpar bool) {
 		t2 = time.Now()
 	}
 	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && !seSolapa && it.hueco == nil {
+		if it.liso.vale = conLiso; conLiso {
+			it.antesDeLiso(ps, lim, rec)
+			it.liso.vale = false
+		}
 		if it.dest.encolarLineas(l, lim, modo, col, it.gs.AlfaR, rec) {
+			it.trasLiso(ps, col)
 			return
 		}
 	} else {
@@ -1472,6 +1484,7 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 
 // recortar interseca el recorte con el trazado actual.
 func (it *Interprete) recortar(parImpar bool) {
+	it.liso.vale = false
 	if rc := it.gs.Rec; it.gs.recCortado && (rc.tr != nil || rc.marco != nil) {
 		it.recorteCortado = true
 	}
