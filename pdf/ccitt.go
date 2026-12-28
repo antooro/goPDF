@@ -457,9 +457,20 @@ func (z *lectorCCITT) empaquetar() {
 		if i+1 < len(z.cur) {
 			x1 = z.cur[i+1]
 		}
-		for x := x0; x < x1; x++ {
-			f[x>>3] ^= 0x80 >> (x & 7)
+		if x0 >= x1 {
+			continue
 		}
+		a, b := x0>>3, (x1-1)>>3
+		ini, fin := byte(0xFF)>>(x0&7), byte(0xFF)<<(7-(x1-1)&7)
+		if a == b {
+			f[a] ^= ini & fin
+			continue
+		}
+		f[a] ^= ini
+		for j := a + 1; j < b; j++ {
+			f[j] = ^blanco
+		}
+		f[b] ^= fin
 	}
 	z.pend = f[:z.salida]
 }

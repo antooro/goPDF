@@ -244,7 +244,7 @@ func (a *adelanto) objeto(s *pdf.Stream, recursos pdf.Dict, ctm Matriz, prof int
 		if pix.Interseca(a.pagina).Vacio() {
 			return
 		}
-		g, ok := rejillaImagen(d, s, exacta, ctm, pix)
+		g, ok := rejillaImagen(d, s, exacta, ctm, pix, pix.Interseca(a.pagina))
 		k := imgClave{s, g}
 		if !ok || a.vistas[k] {
 			return

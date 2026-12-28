@@ -28,6 +28,8 @@ type rejilla struct {
 	porFilas bool
 	// prestada: quien la pide devuelve los píxeles a poolPix (una máscara, en cuanto se aplica).
 	prestada bool
+	// ven: solo esta parte de la imagen (ver asomar).
+	ven ventana
 }
 
 // ladoExacta: lado mínimo en píxeles para reducir de forma exacta. Cada posición de la imagen necesita su propia

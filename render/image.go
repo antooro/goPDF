@@ -34,6 +34,7 @@ type imagenDec struct {
 	opaca      bool // toda: el alfa de cada elemento es 1
 	cx, cy     *cortesEje
 	bits       *filasBits // en vez de px (ver rejilla.porFilas)
+	ven        ventana    // si no es la imagen entera
 }
 
 // imagen dibuja un Image XObject con la CTM actual.
@@ -53,7 +54,11 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 		return
 	}
 	pix := caja.Pixeles()
-	g, ok := rejillaImagen(it.doc, s, exacta, ctm, pix)
+	ven := pix.Interseca(it.pagina) // no lim: el trozo vale para todas las bandas
+	if ven.Interseca(lim) != lim {
+		ven = lim
+	}
+	g, ok := rejillaImagen(it.doc, s, exacta, ctm, pix, ven)
 	if !ok {
 		return
 	}
@@ -69,8 +74,8 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 }
 
 // rejillaImagen decide cómo se reduce la imagen s, que cae en pix. exacta es su transformación y ctm la ajustada a píxeles
-// enteros.
-func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix IRect) (rejilla, bool) {
+// enteros. ven, los píxeles que se ven.
+func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix, ven IRect) (rejilla, bool) {
 	w, _ := pdf.Int(d.Resolver(s.Dict["Width"]))
 	h, _ := pdf.Int(d.Resolver(s.Dict["Height"]))
 	if w <= 0 || h <= 0 {
@@ -96,6 +101,16 @@ func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix IRect) (re
 		}
 	}
 	g.porFilas = true
+	if inv, ok := ctm.Inversa(); ok && w > minVentana/h && !esJPX(d, s) && mascaraIgual(d, s, w, h) {
+		bpc, _ := pdf.Int(d.Resolver(s.Dict["BitsPerComponent"]))
+		if f, _ := d.UltimoFiltro(s); f == "CCITTFaxDecode" || f == "CCF" || f == "JBIG2Decode" || d.Resolver(s.Dict["ImageMask"]) == true {
+			bpc = 1
+		}
+		if mk != nil {
+			bpc = 8 // con máscara no se guarda empaquetada
+		}
+		g = g.asomar(w, h, bpc, inv, ven)
+	}
 	return g, true
 }
 
@@ -196,6 +211,9 @@ func potenciaDeDos(v float64) int {
 
 // dibujarImagen pinta img dentro de borde. pix son los píxeles de la imagen entera (solo hacen falta si es exacta).
 func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix IRect) {
+	if !img.ven.entera() {
+		ctm = img.ven.matriz().Mul(ctm)
+	}
 	inv, ok := ctm.Inversa()
 	if !ok {
 		return
@@ -574,6 +592,20 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		n = 1
 		esp = esGray{}
 	}
+	ven := g.ven
+	g.ven = ventana{}
+	if ven.w != w || ven.h != h || jp != nil {
+		ven = ventana{} // los datos miden otra cosa que el diccionario
+	}
+	if !ven.entera() {
+		l := &lectorVentana{r: r, paso: (w*n*bpc + 7) / 8, a: ven.x0 * n * bpc / 8, salta: ven.y0, filas: ven.y1 - ven.y0}
+		if porFilas != nil {
+			porFilas = porFilas.asomada(ven)
+		}
+		w, h = ven.x1-ven.x0, ven.y1-ven.y0
+		l.n = (w*n*bpc + 7) / 8
+		r, enMemoria, bitsJB = l, nil, nil
+	}
 	_, indexado := esp.(*esIndexado)
 	maxv := float64(int(1)<<uint(bpc) - 1)
 	if bpc >= 16 {
@@ -597,7 +629,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			dmin[c], dmax[c] = dec[2*c], dec[2*c+1]
 		}
 	}
-	img := &imagenDec{mascara: esMascara}
+	img := &imagenDec{mascara: esMascara, ven: ven}
 	img.suave, _ = get("Interpolate", "I").(bool)
 	if g.nx > 0 && (float64(w)*math.Abs(g.bx) < 1.01 || float64(h)*math.Abs(g.by) < 1.01) {
 		// Los datos (un JPEG, una máscara) tienen menos resolución de la que se esperaba: sin reducir.
@@ -662,18 +694,21 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		if m != nil {
 			gm := it.rejillaMascara(g, m)
+			if !ven.entera() {
+				gm = rejilla{rx: g.rx, ry: g.ry, ven: ven} // miden lo mismo (ver mascaraIgual)
+			}
 			gm.prestada = true
 			mascara = aLaVez(func() *imagenDec { return it.decodificar(m, sinMascaras(d, m.Dict), gm, recursos) })
 		}
 	}
 	var pesos *pesosMascara
-	if !esMascara && claves == nil && s != nil && w <= maxMuestrasPesadas/h && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
+	if !esMascara && claves == nil && s != nil && ven.entera() && w <= maxMuestrasPesadas/h && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
 		pesos = leerPesos(d, dic)
 	}
 	if n == 4 && bpc == 8 && claves == nil && w > 0 {
 		if conv := convertirTintas(esp, dmin, dmax); conv != nil {
 			f := porFilas
-			if f == nil && enMemoria == nil && s != nil && h*bytesFila <= maxImagenEntera {
+			if f == nil && enMemoria == nil && s != nil && ven.entera() && h*bytesFila <= maxImagenEntera {
 				enMemoria = d.ImagenEntera(s, h*bytesFila)
 			}
 			if px := enMemoria; f == nil && len(px) >= h*bytesFila {
@@ -705,7 +740,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	hecha := false // ya reducida, por otro camino
-	if rapido && pesos == nil && s != nil && len(s.Raw) > minReducirParalelo && flateSimple(d, s, w, n) {
+	if rapido && pesos == nil && s != nil && ven.entera() && len(s.Raw) > minReducirParalelo && flateSimple(d, s, w, n) {
 		pedirPx()
 		if reducirParalelo(s.Raw, img, w, h, n, conPredictor(d, s)) {
 			hecha = true
@@ -758,7 +793,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if porFilas == nil && enMemoria == nil {
 			// Entera en memoria se puede repartir. Si faltan datos, se sigue con los que hay.
 			if seguidas = h*len(fila) > maxImagenEntera; !seguidas {
-				if s != nil && filtro != "JBIG2Decode" && len(fila) == bytesFila {
+				if s != nil && ven.entera() && filtro != "JBIG2Decode" && len(fila) == bytesFila {
 					enMemoria = d.ImagenEntera(s, h*bytesFila)
 				}
 				if enMemoria == nil {
@@ -1255,6 +1290,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			if ge, ok := rejillaExacta(w, h, ctm, inv, pix, 0); ok {
 				g = ge
 			}
+			g = g.asomar(w, h, it.entero(dic, "BitsPerComponent", "BPC"), inv, lim)
 		}
 		if img := it.decodificar(st, dic, g, it.recursos); img != nil {
 			it.dibujarImagen(img, ctm, ctm, lim, pix)
