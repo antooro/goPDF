@@ -33,7 +33,7 @@ type elemCola struct {
 	alfa  float32
 	modo  uint8
 	tipo  uint8
-	rec   uint16 // recorte por el que se multiplica su cobertura: cola.recs[rec-1]; 0, ninguno (solo elemSegs, elemFuturo y elemJunta)
+	rec   uint16 // recorte por el que se multiplica su cobertura: cola.recs[rec-1]; 0, ninguno (solo elemSegs, elemFuturo, elemCeldas y elemJunta)
 }
 
 const (
@@ -309,16 +309,17 @@ func (c *Lienzo) encolarLleno(col Solida) bool {
 }
 
 // encolarCeldas guarda una cobertura ya calculada (w x h celdas desde r.X0, r.Y0).
-func (c *Lienzo) encolarCeldas(r IRect, cel []float32, col Solida, alfa float32) bool {
+func (c *Lienzo) encolarCeldas(r IRect, cel []float32, col Solida, alfa float32, rec *Cobertura) bool {
 	if sinCola || c.ko {
 		return false
 	}
 	q := c.cola()
+	nr := q.recorteCola(rec)
 	s0 := len(q.cel)
 	q.cel = append(q.cel, cel...)
-	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(s0), s1: int32(len(q.cel)), tipo: elemCeldas, col: col, alfa: alfa, grupo: -1})
+	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(s0), s1: int32(len(q.cel)), tipo: elemCeldas, col: col, alfa: alfa, grupo: -1, rec: nr})
 	q.coste += 8 + len(cel)
-	if q.coste > maxCosteCola || len(q.cel) > 1<<24 {
+	if len(q.recs) >= 1<<15 || q.coste > maxCosteCola || len(q.cel) > 1<<24 {
 		c.vaciarColaAsinc()
 	}
 	return true
@@ -354,7 +355,7 @@ func (c *Lienzo) encolarPoligono(r IRect, p []float64, col Solida, alfa float32)
 		var cel [4]float32
 		areasEnCeldas(p, r, &cel)
 		if w*h > 2 {
-			return c.encolarCeldas(r, cel[:], col, alfa)
+			return c.encolarCeldas(r, cel[:], col, alfa, nil)
 		}
 		q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(math.Float32bits(cel[0])), s1: int32(math.Float32bits(cel[1])),
 			tipo: elemPar, col: col, alfa: alfa, grupo: -1})
@@ -1163,7 +1164,19 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			cel := q.cel[e.s0:e.s1]
 			for y := y0; y < y1; y++ {
 				dst := c.P[4*((y-c.R.Y0)*W+(r.X0-c.R.X0)):]
-				componerSolidaCob(dst[:4*w], cel[(y-r.Y0)*w:(y-r.Y0+1)*w], e.col, e.alfa)
+				cv := cel[(y-r.Y0)*w : (y-r.Y0+1)*w]
+				if e.rec == 0 {
+					componerSolidaCob(dst[:4*w], cv, e.col, e.alfa)
+					continue
+				}
+				q.recortar(e, cv, r.X0, y) // cada fila es de una sola franja
+				if c.bordes {
+					t.arreglos = c.antesDeBorde(q.recs[e.rec-1], y, r.X0, cv, e.alfa, nil, nil, t.arreglos[:0])
+				}
+				componerSolidaCob(dst[:4*w], cv, e.col, e.alfa)
+				if c.bordes {
+					sumarArreglos(t.arreglos)
+				}
 			}
 			continue
 		}

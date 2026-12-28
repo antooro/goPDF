@@ -152,7 +152,7 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	for i, v := range celdas {
 		celdas[i] = min(v, 1)
 	}
-	if it.dest.encolarCeldas(IRect{x0, y0, x1, y1}, celdas, Solida{col.r, col.g, col.b}, alfa) {
+	if it.dest.encolarCeldas(IRect{x0, y0, x1, y1}, celdas, Solida{col.r, col.g, col.b}, alfa, nil) {
 		return true
 	}
 	sr, sg, sb := col.r, col.g, col.b
@@ -181,7 +181,8 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	return true
 }
 
-// diminutoEnBorde pinta el polígono p, que ocupa los píxeles r, cuando toca el borde del recorte: su cobertura por la del recorte.
+// diminutoEnBorde pinta el polígono p, que ocupa los píxeles r, cuando toca el borde del recorte. La cobertura va sin recortar, y con
+// ella el recorte: con muchos en el mismo píxel (planos rellenos a base de puntos) hay que cuidar su borde (ver bordes.go).
 func (it *Interprete) diminutoEnBorde(r IRect, p []float64, col Solida, alfa float32) bool {
 	rc := it.gs.Rec.cobertura()
 	lim := it.limite().Interseca(r).Interseca(rc.R)
@@ -200,11 +201,11 @@ func (it *Interprete) diminutoEnBorde(r IRect, p []float64, col Solida, alfa flo
 			if !ok {
 				return false
 			}
-			cel[k] = min(v, 1) * rc.A[(y-rc.R.Y0)*rc.R.W()+(x-rc.R.X0)]
+			cel[k] = min(v, 1)
 			k++
 		}
 	}
-	return it.dest.encolarCeldas(lim, cel[:k], col, alfa)
+	return it.dest.encolarCeldas(lim, cel[:k], col, alfa, rc)
 }
 
 // areaEnCelda: área (sin signo) de la parte del polígono p dentro del cuadrado [cx, cx+1] x [cy, cy+1], uno de los
