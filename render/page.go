@@ -120,6 +120,9 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 		// Con un contenido grande, no: la memoria de las fuentes se adelantaría a la de su búfer (ver flujo).
 		c.adelantarFuentes(d, recursos)
 	}
+	if out := dibujarPorPuntos(d, p, wpx, hpx, m, borde, recursos, c); out != nil {
+		return out
+	}
 	if out := dibujarPorBandas(d, p, wpx, hpx, m, borde, recursos, c); out != nil {
 		return out
 	}

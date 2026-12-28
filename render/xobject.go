@@ -34,7 +34,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		gs.Rec.compartido = true
 	}
 	it.vaciarPend()
-	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo}
+	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos}
 	if dest == it.dest {
 		h.borde = it.borde
 	}
@@ -178,6 +178,12 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 		return
 	}
 	repetible := !excluye && !it.soloAlfa
+	if it.puntos > 0 {
+		if extra == nil && repetible && it.grupoPorPuntos(s, ctm, lim, recursos, contenido, caja) {
+			return
+		}
+		repetible = false // las otras copias promedian
+	}
 	if extra == nil && repetible && it.grupoRemuestreado(s, ctm, lim, recursos, contenido, caja) {
 		return
 	}
