@@ -101,7 +101,9 @@ func (d *Doc) ContenidoFlujo(p *Pagina) *Flujo {
 	}
 	grande := false
 	est := 0
-	for _, s := range partes {
+	for i, s := range partes {
+		s = d.soloFlate(s)
+		partes[i] = s
 		grande = grande || len(s.Raw) > umbralParalelo && d.flateRapido(s)
 		est += d.estimar(s)
 	}

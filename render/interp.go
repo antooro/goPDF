@@ -172,6 +172,8 @@ type Interprete struct {
 		m   *Cobertura
 		res *Cobertura
 	}
+	// Últimas máscaras suaves de este contenido: suele elegir la misma varias veces seguidas (ver mascaraSuave).
+	ultMasc [2]mascHecha
 	// Interpretación por trozos (ver interpar.go). soloEstado: la pasada que solo lleva el estado, sin
 	// pintar. prefijo: las partes del trazado actual hechas en trozos anteriores, que se juntan con
 	// it.tr cuando hace falta su geometría.

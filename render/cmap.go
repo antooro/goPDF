@@ -10,6 +10,7 @@ import (
 // cmap: de los bytes de una cadena a los CID de una fuente Type0 (9.7.5).
 type cmap struct {
 	espacios []espacioCod
+	porLargo *indiceEspacios
 	rangos   []rangoCID // ordenados por (n, lo)
 	vertical bool
 	identico bool    // códigos de dos bytes que ya son el CID
@@ -50,6 +51,7 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	b, _ := pdf.DecodificarAcotado(s, d)
 	c.leer(b)
 	c.rangos = sinSolapes(c.rangos)
+	c.porLargo = indexarEspacios(c.espacios)
 	return c
 }
 
@@ -240,38 +242,70 @@ func (c *cmap) siguiente(s []byte) (cid, n int) {
 		return 0, 2
 	}
 	var v uint32
-	corto := 4
 	for n = 1; n <= 4 && n <= len(s); n++ {
 		v = v<<8 | uint32(s[n-1])
-		for _, e := range c.espacios {
-			if e.n != n {
-				continue
+		if c.porLargo.tiene(n, v) {
+			if g, ok := c.buscar(n, v); ok {
+				return g, n
 			}
-			// Cada byte, dentro del rango de su posición.
-			dentro := true
-			for k := 0; k < n; k++ {
-				sh := uint(8 * k)
-				x := v >> sh & 0xFF
-				if x < e.lo>>sh&0xFF || x > e.hi>>sh&0xFF {
-					dentro = false
-					break
-				}
+			if c.identico && n == 2 {
+				return int(v), n
 			}
-			if dentro {
-				if g, ok := c.buscar(n, v); ok {
-					return g, n
-				}
-				if c.identico && n == 2 {
-					return int(v), n
-				}
-				return 0, n
-			}
+			return 0, n
 		}
 	}
-	for _, e := range c.espacios {
-		corto = min(corto, e.n)
+	return 0, min(c.porLargo.corto, len(s)) // código fuera del espacio: se salta
+}
+
+// indiceEspacios dice qué códigos hay sin mirar todos los rangos: puede haber cientos de miles.
+type indiceEspacios struct {
+	sueltos [5]map[uint32]struct{} // por octetos del código: los rangos de uno solo
+	rangos  [5][]espacioCod        // y los demás, sin repetir
+	corto   int                    // octetos del código más corto
+}
+
+func indexarEspacios(l []espacioCod) *indiceEspacios {
+	ix := &indiceEspacios{corto: 4}
+	vistos := make(map[espacioCod]bool, len(l))
+	for _, e := range l {
+		ix.corto = min(ix.corto, e.n)
+		if vistos[e] {
+			continue
+		}
+		vistos[e] = true
+		if e.lo != e.hi {
+			ix.rangos[e.n] = append(ix.rangos[e.n], e)
+			continue
+		}
+		if ix.sueltos[e.n] == nil {
+			ix.sueltos[e.n] = map[uint32]struct{}{}
+		}
+		ix.sueltos[e.n][e.lo] = struct{}{}
 	}
-	return 0, min(corto, len(s)) // código fuera del espacio: se salta
+	return ix
+}
+
+func (ix *indiceEspacios) tiene(n int, v uint32) bool {
+	for _, e := range ix.rangos[n] {
+		// Cada byte, dentro del rango de su posición.
+		dentro := true
+		for k := 0; k < n; k++ {
+			sh := uint(8 * k)
+			x := v >> sh & 0xFF
+			if x < e.lo>>sh&0xFF || x > e.hi>>sh&0xFF {
+				dentro = false
+				break
+			}
+		}
+		if dentro {
+			return true
+		}
+	}
+	if ix.sueltos[n] == nil {
+		return false
+	}
+	_, ok := ix.sueltos[n][v]
+	return ok
 }
 
 func (c *cmap) buscar(n int, v uint32) (int, bool) {

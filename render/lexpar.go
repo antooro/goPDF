@@ -229,7 +229,7 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 		}
 		c := b[i]
 		if pdf.EsBlanco(c) {
-			i++
+			i = saltarIguales(b, i+1, len(b))
 			continue
 		}
 		if c == '%' {

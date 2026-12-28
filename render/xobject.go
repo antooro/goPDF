@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"reflect"
 
 	"gopdf/pdf"
 )
@@ -198,9 +199,30 @@ const maxRemuestreado = 300
 // maxCanonica: píxeles de una copia canónica, como mucho.
 const maxCanonica = 1 << 22
 
-// mascaraSuave dibuja la máscara de un /SMask de ExtGState con la CTM actual.
+// mascHecha: la máscara cov de sm, hecha con esa CTM para los píxeles lim.
+type mascHecha struct {
+	sm  pdf.Dict
+	ctm Matriz
+	lim IRect
+	cov *Cobertura
+}
 
+// mascaraSuave da la máscara de un /SMask de ExtGState con la CTM actual. Si es una de las últimas no se dibuja otra vez:
+// con máscaras dentro de máscaras, cada nivel que la repite multiplicaría el trabajo de todos los de dentro.
 func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
+	h := mascHecha{sm: sm, ctm: it.gs.CTM, lim: it.limite()}
+	for _, u := range it.ultMasc {
+		if u.cov != nil && u.ctm == h.ctm && u.lim == h.lim && reflect.ValueOf(u.sm).Pointer() == reflect.ValueOf(sm).Pointer() {
+			return u.cov
+		}
+	}
+	h.cov = it.dibujarMascara(sm)
+	it.ultMasc[1], it.ultMasc[0] = it.ultMasc[0], h
+	return h.cov
+}
+
+// dibujarMascara dibuja el grupo de sm y lo pasa a opacidades.
+func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	d := it.doc
 	g := d.Str(sm["G"])
 	if g == nil {

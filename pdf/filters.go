@@ -127,10 +127,33 @@ func DecodificarAcotado(s *Stream, d *Doc) ([]byte, error) {
 // Decodificar devuelve los datos del stream con sus filtros aplicados.
 func Decodificar(s *Stream, d *Doc) ([]byte, error) { return decodificar(s, d, math.MaxInt) }
 
+// soloFlate: si s lleva varios filtros y el último es un FlateDecode sin predictor, quita los demás y da uno igual que solo
+// tiene ese, para que lo lea el inflador propio. Si no, s.
+func (d *Doc) soloFlate(s *Stream) *Stream {
+	fs, ps := d.filtros(s)
+	k := len(fs) - 1
+	if k < 1 || fs[k] != "FlateDecode" && fs[k] != "Fl" || !sinPredictor(d, ps[k]) {
+		return s
+	}
+	antes := &Stream{Dict: Dict{}, Raw: s.Raw}
+	var f, p Array
+	for i := range k {
+		f = append(f, fs[i])
+		p = append(p, ps[i])
+	}
+	antes.Dict["Filter"], antes.Dict["DecodeParms"] = f, p
+	b, err := decodificar(antes, d, s.Tope())
+	if err != nil {
+		return s
+	}
+	return &Stream{Dict: Dict{"Filter": Name("FlateDecode")}, Raw: b}
+}
+
 func decodificar(s *Stream, d *Doc, tope int) ([]byte, error) {
 	if s == nil {
 		return nil, errors.New("stream nulo")
 	}
+	s = d.soloFlate(s)
 	// Atajo: un único FlateDecode sin predictor, con el inflador propio.
 	if fs, ps := d.filtros(s); len(fs) == 1 && (fs[0] == "FlateDecode" || fs[0] == "Fl") && sinPredictor(d, ps[0]) {
 		if b, err := inflarRapido(s.Raw, tope); err == nil {

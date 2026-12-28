@@ -106,6 +106,24 @@ func (s *mapaSep) leerSeguidas(b []byte, i, para int, t *fichas, finN, finX int)
 	return i, finN, finX
 }
 
+// saltarIguales salta los blancos iguales seguidos que haya en i, de 32 en 32 y sin pasar de para: un contenido puede traer
+// millones.
+func saltarIguales(b []byte, i, para int) int {
+	if i >= len(b) || !pdf.EsBlanco(b[i]) {
+		return i
+	}
+	w := uint64(b[i]) * 0x0101010101010101
+	for i+32 <= para {
+		p := (*[32]byte)(b[i:])
+		if binary.LittleEndian.Uint64(p[:])^w|binary.LittleEndian.Uint64(p[8:])^w|
+			binary.LittleEndian.Uint64(p[16:])^w|binary.LittleEndian.Uint64(p[24:])^w != 0 {
+			break
+		}
+		i += 32
+	}
+	return i
+}
+
 // leerMapa es leerSeguidas hasta el final del mapa (y entonces dice que sigue).
 //
 // Un número es, casi siempre, [signo], de 1 a 7 cifras, punto y de 1 a 8 cifras; o de 1 a 8 cifras. Las cifras de
