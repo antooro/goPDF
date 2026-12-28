@@ -101,6 +101,77 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 	})
 }
 
+// grupoFundido dibuja un grupo no aislado que se compone en un modo que no es Normal y que dentro también tiene modos. Se
+// pinta sobre una copia del fondo, se le quita luego el fondo al color (11.4.8) y lo que queda se funde con él. Para quitarlo
+// hace falta la opacidad del grupo solo: se dibuja otra vez aparte sin modos, que no la cambian (soloAlfa).
+func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64, excluye bool) {
+	lim = lim.Interseca(it.dest.R)
+	if lim.Vacio() {
+		return
+	}
+	h, ha := it.subinterprete(nil, it.estadoGrupo(ctm, it.gs.Rec), recursos), it.subinterprete(nil, it.estadoGrupo(ctm, it.gs.Rec), recursos)
+	ha.soloAlfa = true
+	alfa, modo, masc := it.gs.AlfaR, it.gs.Modo, it.gs.Mascara
+	masc.retener()
+	it.dest.directo(func(d *Lienzo) {
+		g, a := NuevoLienzo(lim), NuevoLienzo(lim)
+		w := 4 * lim.W()
+		for y := lim.Y0; y < lim.Y1; y++ {
+			copy(g.P[(y-lim.Y0)*w:][:w], d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):])
+		}
+		if excluye {
+			g.ko, a.ko = true, true
+			g.baseKO = tomarPix(len(g.P), false)
+			copy(g.baseKO, g.P)
+		}
+		for i, h := range [2]*Interprete{h, ha} {
+			h.dest = [2]*Lienzo{g, a}[i]
+			h.borde, h.baseFija = it.borde, &ctm
+			h.recortarCaja(caja)
+			h.Ejecutar(contenido)
+			h.vaciarPend()
+			h.dest.vaciarCola()
+		}
+		paralelo(lim.Y0, lim.Y1, 2*lim.W()*lim.H(), func(ya, yb int) {
+			for y := ya; y < yb; y++ {
+				dst := d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):][:w]
+				for x := range lim.W() {
+					i := (y-lim.Y0)*w + 4*x
+					ag := min(a.P[i+3], 1)
+					if ag <= 0 {
+						continue
+					}
+					k := alfa * ag
+					if masc != nil {
+						mx := x + lim.X0
+						if mx < masc.R.X0 || mx >= masc.R.X1 || y < masc.R.Y0 || y >= masc.R.Y1 {
+							continue
+						}
+						k *= masc.A[(y-masc.R.Y0)*masc.R.W()+mx-masc.R.X0]
+					}
+					s, t := g.P[i:i+4:i+4], dst[4*x:4*x+4:4*x+4]
+					if k <= 0 || s[3] <= 0 {
+						continue
+					}
+					var cs [3]float32
+					for c := range cs {
+						cs[c] = s[c] / s[3]
+						if t[3] > 0 {
+							cs[c] += (cs[c] - t[c]/t[3]) * (t[3]/ag - t[3])
+						}
+						cs[c] = min(max(cs[c], 0), 1)
+					}
+					mezclar(t, cs, k, modo)
+				}
+			}
+		})
+		poolPix.guardar(g.baseKO)
+		g.baseKO = nil
+		g.Liberar()
+		a.Liberar()
+	})
+}
+
 // usaFusion dice si un contenido con esos recursos puede pintar en un modo de fusión que no sea Normal (mira
 // también los formularios y patrones que usa).
 func usaFusion(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) bool {
@@ -132,12 +203,20 @@ func (c *Lienzo) ponerPapel() {
 
 // usaModo busca un modo de fusión que cumpla vale en los recursos y en los de sus formularios y patrones.
 func usaModo(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, vale func(pdf.Name) bool) bool {
-	for _, v := range d.Dic(recursos["ExtGState"]) {
-		bm := d.Resolver(d.Dic(v)["BM"])
+	return usaEstado(d, recursos, vistos, func(e pdf.Dict) bool {
+		bm := d.Resolver(e["BM"])
 		if a, ok := bm.(pdf.Array); ok && len(a) > 0 {
 			bm = d.Resolver(a[0])
 		}
-		if n, ok := bm.(pdf.Name); ok && vale(n) {
+		n, ok := bm.(pdf.Name)
+		return ok && vale(n)
+	})
+}
+
+// usaEstado busca un /ExtGState que cumpla vale en los recursos y en los de sus formularios y patrones.
+func usaEstado(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, vale func(pdf.Dict) bool) bool {
+	for _, v := range d.Dic(recursos["ExtGState"]) {
+		if e := d.Dic(v); e != nil && vale(e) {
 			return true
 		}
 	}
@@ -148,7 +227,7 @@ func usaModo(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, vale fu
 				continue
 			}
 			vistos[s] = true
-			if r := d.Dic(s.Dict["Resources"]); r != nil && len(vistos) < 1000 && usaModo(d, r, vistos, vale) {
+			if r := d.Dic(s.Dict["Resources"]); r != nil && len(vistos) < 1000 && usaEstado(d, r, vistos, vale) {
 				return true
 			}
 		}

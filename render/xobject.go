@@ -136,6 +136,9 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	gs := it.gs
 	gs.CTM = ctm
 	gs.Estilo.Guiones = append([]float64(nil), gs.Estilo.Guiones...)
+	if it.soloForma {
+		esGrupo = false
+	}
 	if esGrupo {
 		excluye, _ = d.Resolver(grupo["K"]).(bool)
 		aislado, _ = d.Resolver(grupo["I"]).(bool)
@@ -146,7 +149,7 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	}
 	if !esGrupo {
 		h := it.subinterprete(it.dest, gs, recursos)
-		h.baseFija = &ctm
+		h.baseFija, h.soloForma, h.soloAlfa = &ctm, it.soloForma, it.soloAlfa
 		h.recortarCaja(caja)
 		if extra != nil {
 			extra(h)
@@ -155,33 +158,43 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 		return
 	}
 	// Grupo de transparencia: se dibuja aparte y se compone con el alfa, el modo y la máscara actuales.
-	if it.gs.AlfaR <= 0 {
+	if it.gs.AlfaR <= 0 && !it.dest.ko {
 		return
 	}
 	if it.prof > 0 && !it.gastar(int64(min(lim.W()*lim.H(), 1<<20)/16)) {
+		return
+	}
+	aislado = aislado || it.soloAlfa // el fondo no cambia la opacidad del grupo
+	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || usaOpacidad(d, recursos) || !aislado && usaFusion(d, recursos, map[*pdf.Stream]bool{})) {
+		it.grupoEnExclusion(ctm, lim, recursos, contenido, caja, excluye, aislado)
 		return
 	}
 	if !aislado && extra == nil && !it.dest.ko && it.gs.Modo == FNormal && (excluye || usaFusion(d, recursos, map[*pdf.Stream]bool{})) {
 		it.grupoSobreFondo(ctm, lim, recursos, contenido, caja, excluye)
 		return
 	}
-	if extra == nil && !excluye && it.grupoRemuestreado(s, ctm, lim, recursos, contenido, caja) {
+	if !aislado && extra == nil && !it.dest.ko && usaFusion(d, recursos, map[*pdf.Stream]bool{}) {
+		it.grupoFundido(ctm, lim, recursos, contenido, caja, excluye)
 		return
 	}
-	if !excluye {
+	repetible := !excluye && !it.soloAlfa
+	if extra == nil && repetible && it.grupoRemuestreado(s, ctm, lim, recursos, contenido, caja) {
+		return
+	}
+	if repetible {
 		if g := it.grupoCacheado(s, ctm, lim, recursos, contenido, caja); g != nil {
 			it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), lim)
 			return
 		}
 	}
-	if extra == nil && !excluye && aislado && !it.dest.ko && it.grupoDoble(ctm, lim, recursos, contenido, caja) {
+	if extra == nil && repetible && aislado && !it.dest.ko && it.grupoDoble(ctm, lim, recursos, contenido, caja) {
 		return
 	}
 	g := NuevoLienzo(lim)
 	g.ko = excluye
 	gs = it.estadoGrupo(ctm, it.gs.Rec)
 	h := it.subinterprete(g, gs, recursos)
-	h.borde = it.borde
+	h.borde, h.soloAlfa = it.borde, it.soloAlfa
 	h.baseFija = &ctm
 	h.recortarCaja(caja)
 	if extra != nil {

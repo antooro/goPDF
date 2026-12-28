@@ -1060,10 +1060,11 @@ type imagenJPEG struct {
 	maxH     int
 	maxV     int
 	ycc      bool // los tres primeros son YCbCr
+	adobe    bool // lo dice la marca de Adobe
 }
 
 func (l *lectorJPEG) imagen() (*imagenJPEG, error) {
-	m := &imagenJPEG{w: l.w, h: l.h, nc: len(l.comp), comp: l.comp, maxH: l.maxH, maxV: l.maxV}
+	m := &imagenJPEG{w: l.w, h: l.h, nc: len(l.comp), comp: l.comp, maxH: l.maxH, maxV: l.maxV, adobe: l.adobe}
 	switch m.nc {
 	case 3:
 		c := l.comp
@@ -1075,6 +1076,13 @@ func (l *lectorJPEG) imagen() (*imagenJPEG, error) {
 		m.ycc = l.adobe && l.transf != 0 // sin marca, tintas
 	}
 	return m, nil
+}
+
+// sinTransformar: el PDF dice con /ColorTransform 0 que los tres colores ya son RGB. La marca de Adobe manda más (7.4.8).
+func (m *imagenJPEG) sinTransformar() {
+	if m.nc == 3 && !m.adobe {
+		m.ycc = false
+	}
 }
 
 // filasJPEG es lo que necesita un hilo para sacar filas.

@@ -188,11 +188,17 @@ func (it *Interprete) fuenteSombreadoEn(sh *Sombreado, ctm Matriz, n int) Fuente
 				return nil
 			}
 			copy(f.c[:4], coords)
+			if f.c[0] == f.c[2] && f.c[1] == f.c[3] {
+				return nil // sin eje no pinta nada (8.7.4.5.3)
+			}
 		} else {
 			if len(coords) < 6 {
 				return nil
 			}
 			copy(f.c[:], coords)
+			if f.c[0] == f.c[3] && f.c[1] == f.c[4] && f.c[2] == f.c[5] {
+				return nil // ni con los dos círculos iguales (8.7.4.5.4)
+			}
 		}
 		f.lut = it.c.degradado(sh.F, sh.Esp, f.t0, f.t1)
 		return f
@@ -605,6 +611,12 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 	ras := &rasTri{l: l, sh: sh, ncomp: ncomp}
 	switch sh.Tipo {
 	case 4:
+		// Cada vértice ocupa octetos enteros (8.7.4.5.5).
+		leerV := func(v *vertice) bool {
+			ok := leerV(v)
+			lb.alinear()
+			return ok
+		}
 		var a, b, c vertice
 		var nuevo vertice
 		hay := 0

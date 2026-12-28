@@ -223,7 +223,7 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 	if p.Mascara != nil {
 		r = r.Interseca(p.Mascara.R)
 	}
-	if r.Vacio() || p.Alfa <= 0 {
+	if r.Vacio() || p.Alfa <= 0 && !c.ko { // en un grupo de exclusión, lo transparente también borra
 		return
 	}
 	if c.ko {
@@ -639,7 +639,7 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 				if mk != nil {
 					a *= mk[x]
 				}
-				if a <= 0 {
+				if a <= 0 && !c.ko {
 					continue
 				}
 				if c.ko {

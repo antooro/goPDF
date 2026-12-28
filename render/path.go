@@ -1,10 +1,11 @@
 package render
 
 import (
+	"cmp"
 	"math"
 	"runtime"
 	"slices"
-	"sort"
+
 	"sync"
 )
 
@@ -408,14 +409,14 @@ func (l *Lineas) contorno(p []float64) {
 }
 
 // maxOrientar: subtrayectos a partir de los cuales no se mira la orientación (ver orientarDisjuntos).
-const maxOrientar = 4096
+const maxOrientar = 1 << 16
 
 // orientarDisjuntos dice qué subtrayectos de ps dar la vuelta para que todos giren en el mismo sentido, o nil
 // si no hace falta. La cobertura de cada píxel se calcula acumulando el área con signo de los segmentos: es
 // exacta con un solo sentido o con contornos anidados (un agujero resta), pero dos piezas que no se solapan y
 // giran en sentidos contrarios se restan en los píxeles que comparten (el borde común de dos piezas contiguas,
 // o dos rasgos de una letra más pequeña que un píxel). Los subtrayectos se agrupan con los que tocan, cortan o
-// contienen: los interiores de grupos distintos no se tocan, así que cada punto está dentro de uno a lo sumo, y
+// contienen, menos las piezas convexas que solo comparten el borde (ver separados): los interiores de grupos distintos no se tocan, así que cada punto está dentro de uno a lo sumo, y
 // dar la vuelta a un grupo entero no cambia el valor absoluto de su número de vueltas, ni por tanto lo que
 // pinta con ninguna de las dos reglas. Se ponen todos los grupos en el mismo sentido.
 func orientarDisjuntos(ps []Polilinea) []bool {
@@ -457,8 +458,8 @@ func orientarDisjuntos(ps []Polilinea) []bool {
 	if pos == 0 || neg == 0 {
 		return nil
 	}
-	// Grupos: conjuntos disjuntos sobre los pares cuyas cajas se cortan con área. Barrido por x, con un tope de
-	// comparaciones (muchas cajas en la misma franja vertical lo harían cuadrático).
+	// Grupos: conjuntos disjuntos sobre los pares que se pisan. Las cajas se reparten en franjas horizontales, y cada una se
+	// barre por x: así miles de piezas pegadas cuestan casi lo que son. Con un tope de comparaciones, por si se pisan todas.
 	padre := make([]int32, len(ps))
 	for i := range padre {
 		padre[i] = int32(i)
@@ -470,22 +471,63 @@ func orientarDisjuntos(ps []Polilinea) []bool {
 		}
 		return i
 	}
-	sort.Slice(cajas, func(a, b int) bool { return cajas[a].x0 < cajas[b].x0 })
-	pruebas, cortes := 0, 1<<18
-	for a := range cajas {
-		ca := &cajas[a]
-		for b := a + 1; b < len(cajas) && cajas[b].x0 < ca.x1; b++ {
-			if pruebas++; pruebas > 1<<16 {
-				return nil
-			}
-			cb := &cajas[b]
-			r := Rect{cb.x0, max(ca.y0, cb.y0), min(ca.x1, cb.x1), min(ca.y1, cb.y1)}
-			if r.Y1 <= r.Y0 {
-				continue
-			}
-			ra, rb := raiz(ca.i), raiz(cb.i)
-			if ra != rb && seTocan(ps[ca.i].P, ps[cb.i].P, r, &cortes) {
-				padre[ra] = int32(rb)
+	slices.SortFunc(cajas, func(a, b caja) int { return cmp.Compare(a.x0, b.x0) })
+	arriba, abajo, altos := math.Inf(1), math.Inf(-1), 0.0
+	for i := range cajas {
+		c := &cajas[i]
+		arriba, abajo = min(arriba, c.y0), max(abajo, c.y1)
+		altos += c.y1 - c.y0
+	}
+	nf := 1
+	if n := float64(len(cajas)); abajo > arriba && altos > 0 && altos < math.Inf(1) {
+		nf = int(recortar((abajo-arriba)*n/(2*altos), 1, n))
+	}
+	porFranja := float64(nf) / (abajo - arriba)
+	franja := func(y float64) int {
+		if nf == 1 {
+			return 0
+		}
+		return min(int((y-arriba)*porFranja), nf-1)
+	}
+	// Las franjas, seguidas en una sola lista. Las cajas suman como mucho 2·nf·(altura media)/(alto de franja) + n lugares.
+	ini := make([]int32, nf+1)
+	for i := range cajas {
+		for f, u := franja(cajas[i].y0), franja(cajas[i].y1); f <= u; f++ {
+			ini[f+1]++
+		}
+	}
+	for f := range nf {
+		ini[f+1] += ini[f]
+	}
+	lugar := make([]int32, ini[nf])
+	pon := slices.Clone(ini[:nf])
+	for i := range cajas {
+		for f, u := franja(cajas[i].y0), franja(cajas[i].y1); f <= u; f++ {
+			lugar[pon[f]] = int32(i)
+			pon[f]++
+		}
+	}
+	pruebas, cortes := 1<<16+32*len(cajas), 1<<18
+	for f := range nf {
+		en := lugar[ini[f]:ini[f+1]]
+		for a, ia := range en {
+			ca := &cajas[ia]
+			for _, ib := range en[a+1:] {
+				cb := &cajas[ib]
+				if cb.x0 >= ca.x1 {
+					break
+				}
+				if pruebas--; pruebas < 0 {
+					return nil
+				}
+				r := Rect{cb.x0, max(ca.y0, cb.y0), min(ca.x1, cb.x1), min(ca.y1, cb.y1)}
+				if r.Y1 <= r.Y0 || franja(r.Y0) != f { // o ya se han visto en otra franja
+					continue
+				}
+				ra, rb := raiz(ca.i), raiz(cb.i)
+				if ra != rb && !separados(ps[ca.i].P, ps[cb.i].P) && seTocan(ps[ca.i].P, ps[cb.i].P, r, &cortes) {
+					padre[ra] = int32(rb)
+				}
 			}
 		}
 	}
@@ -511,6 +553,72 @@ func orientarDisjuntos(ps []Polilinea) []bool {
 		inv[i] = a != 0 && (a > 0) != (pos >= neg)
 	}
 	return inv
+}
+
+// maxLadosPieza: vértices de una pieza para la que se mira si es convexa.
+const maxLadosPieza = 8
+
+// separados dice si a y b son dos piezas convexas cuyos interiores no se pisan, aunque compartan un borde: alguno de sus
+// lados deja a la otra fuera. Con holgura para lo que redondean las coordenadas del fichero, mucho menos que un píxel.
+func separados(a, b []float64) bool {
+	const holgura = 1e-3
+	if len(a) > 2*maxLadosPieza+2 || len(b) > 2*maxLadosPieza+2 {
+		return false
+	}
+	ga, gb := giroConvexo(a), giroConvexo(b)
+	return ga != 0 && gb != 0 && (ladoSepara(a, b, ga, holgura) || ladoSepara(b, a, gb, holgura))
+}
+
+// giroConvexo: 1 o -1 según el sentido en que gira un contorno convexo, y 0 si no lo es.
+func giroConvexo(p []float64) float64 {
+	n := len(p) / 2
+	giro, vuelta := 0.0, 0.0
+	ax, ay := 0.0, 0.0
+	for k := n - 1; k >= 0 && ax == 0 && ay == 0; k-- { // el último lado que no sea un punto
+		j := (k + 1) % n
+		ax, ay = p[2*j]-p[2*k], p[2*j+1]-p[2*k+1]
+	}
+	for k := range n {
+		j := (k + 1) % n
+		bx, by := p[2*j]-p[2*k], p[2*j+1]-p[2*k+1]
+		if bx == 0 && by == 0 {
+			continue
+		}
+		c := ax*by - ay*bx
+		if c*giro < 0 || c == 0 && ax*bx+ay*by < 0 {
+			return 0
+		}
+		if c != 0 {
+			giro = math.Copysign(1, c)
+		}
+		vuelta += math.Atan2(c, ax*bx+ay*by)
+		ax, ay = bx, by
+	}
+	if math.Abs(vuelta) > 3*math.Pi { // da más de una vuelta
+		return 0
+	}
+	return giro
+}
+
+// ladoSepara: todo b queda por fuera de algún lado de a, que es convexo y gira hacia giro.
+func ladoSepara(a, b []float64, giro, holgura float64) bool {
+	n := len(a) / 2
+	for k := range n {
+		j := (k + 1) % n
+		dx, dy := a[2*j]-a[2*k], a[2*j+1]-a[2*k+1]
+		l := math.Hypot(dx, dy)
+		if l == 0 {
+			continue
+		}
+		fuera := true
+		for q := 0; q+1 < len(b) && fuera; q += 2 {
+			fuera = (dx*(b[q+1]-a[2*k+1])-dy*(b[q]-a[2*k]))*giro <= holgura*l
+		}
+		if fuera {
+			return true
+		}
+	}
+	return false
 }
 
 // seTocan dice si dos contornos cerrados se tocan, se cortan o uno contiene al otro. r es el corte de sus cajas.

@@ -1,7 +1,9 @@
 package render
 
 import (
+	"cmp"
 	"math"
+	"slices"
 
 	"gopdf/pdf"
 )
@@ -268,20 +270,15 @@ func leerMuestreada(d *pdf.Doc, st *pdf.Stream, dom, rng []float64) Funcion {
 func (f *funcMuestreada) NumSalidas() int { return f.n }
 func (f *funcMuestreada) Eval(in, out []float64) {
 	m := len(f.tam)
+	if m > maxMultilineal {
+		f.evalSimplex(in, out)
+		return
+	}
 	// Interpolación multilineal.
-	var idx [8]int
-	var frac [8]float64
-	for i := 0; i < m && i < 8; i++ {
-		x := 0.0
-		if i < len(in) {
-			x = in[i]
-		}
-		x = recortar(x, f.dom[2*i], f.dom[2*i+1])
-		e := f.enc[2*i]
-		if f.dom[2*i+1] != f.dom[2*i] {
-			e += (x - f.dom[2*i]) * (f.enc[2*i+1] - f.enc[2*i]) / (f.dom[2*i+1] - f.dom[2*i])
-		}
-		e = recortar(e, 0, float64(f.tam[i]-1))
+	var idx [maxMultilineal]int
+	var frac [maxMultilineal]float64
+	for i := 0; i < m; i++ {
+		e := f.lugar(i, in)
 		fl := math.Floor(e)
 		idx[i] = int(fl)
 		frac[i] = e - fl
@@ -294,14 +291,11 @@ func (f *funcMuestreada) Eval(in, out []float64) {
 		out[j] = 0
 	}
 	esquinas := 1 << m
-	if m > 8 {
-		esquinas = 1
-	}
 	for c := 0; c < esquinas; c++ {
 		peso := 1.0
 		off := 0
 		mult := 1
-		for i := 0; i < m && i < 8; i++ {
+		for i := 0; i < m; i++ {
 			k := idx[i]
 			if c>>i&1 == 1 {
 				if frac[i] == 0 {
@@ -326,5 +320,62 @@ func (f *funcMuestreada) Eval(in, out []float64) {
 	for j := 0; j < f.n && j < len(out); j++ {
 		v := f.dec[2*j] + out[j]*(f.dec[2*j+1]-f.dec[2*j])
 		out[j] = recortar(v, f.rng[2*j], f.rng[2*j+1])
+	}
+}
+
+// maxMultilineal: con más entradas, las esquinas del cubo son demasiadas para sumarlas todas en cada punto.
+const maxMultilineal = 8
+
+// lugar da por dónde cae la entrada i entre las muestras de su eje.
+func (f *funcMuestreada) lugar(i int, in []float64) float64 {
+	x := 0.0
+	if i < len(in) {
+		x = in[i]
+	}
+	x = recortar(x, f.dom[2*i], f.dom[2*i+1])
+	e := f.enc[2*i]
+	if f.dom[2*i+1] != f.dom[2*i] {
+		e += (x - f.dom[2*i]) * (f.enc[2*i+1] - f.enc[2*i]) / (f.dom[2*i+1] - f.dom[2*i])
+	}
+	return recortar(e, 0, float64(f.tam[i]-1))
+}
+
+// evalSimplex interpola en el tetraedro (de m dimensiones) donde cae el punto, que solo tiene m+1 esquinas: se va de la
+// primera a la última del cubo por los ejes de mayor a menor parte decimal.
+func (f *funcMuestreada) evalSimplex(in, out []float64) {
+	type eje struct {
+		frac float64
+		paso int
+	}
+	ejes := make([]eje, 0, len(f.tam))
+	off, mult := 0, 1
+	for i, t := range f.tam {
+		e := f.lugar(i, in)
+		k := min(int(e), max(t-2, 0))
+		off += k * mult
+		if r := e - float64(k); r > 0 {
+			ejes = append(ejes, eje{r, mult})
+		}
+		mult *= t
+	}
+	slices.SortStableFunc(ejes, func(a, b eje) int { return cmp.Compare(b.frac, a.frac) })
+	n := min(f.n, len(out))
+	clear(out[:n])
+	ant := 1.0
+	for k := 0; k <= len(ejes); k++ {
+		sig := 0.0
+		if k < len(ejes) {
+			sig = ejes[k].frac
+		}
+		for j := range n {
+			out[j] += (ant - sig) * f.muestras[off*f.n+j]
+		}
+		if k < len(ejes) {
+			off += ejes[k].paso
+		}
+		ant = sig
+	}
+	for j := range n {
+		out[j] = recortar(f.dec[2*j]+out[j]*(f.dec[2*j+1]-f.dec[2*j]), f.rng[2*j], f.rng[2*j+1])
 	}
 }

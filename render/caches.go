@@ -245,6 +245,12 @@ func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 	// Los nombres dependen de los recursos: solo se cachean los de dispositivo y las referencias.
 	switch v := o.(type) {
 	case pdf.Name:
+		// G, RGB y CMYK solo son abreviaturas en las imágenes en línea: si los recursos tienen un espacio que se llame así, es ese.
+		if v == "G" || v == "RGB" || v == "CMYK" {
+			if x, ok := d.Dic(recursos["ColorSpace"])[v]; ok {
+				return c.espacio(d, x, nil)
+			}
+		}
 		switch v {
 		case "DeviceGray", "G":
 			return c.sustituto(d, "DefaultGray", esGray{}, recursos)

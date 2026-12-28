@@ -312,6 +312,11 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 	o = d.Resolver(o)
 	switch v := o.(type) {
 	case pdf.Name:
+		if v == "G" || v == "RGB" || v == "CMYK" { // ver Caches.espacio
+			if x, ok := d.Dic(recursos["ColorSpace"])[v]; ok {
+				return leerEspacio(d, x, nil, prof+1)
+			}
+		}
 		switch v {
 		case "DeviceGray", "G", "CalGray":
 			return esGray{}

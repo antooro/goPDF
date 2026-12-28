@@ -202,6 +202,9 @@ func (f *fuenteMedia) Fila(y, x0, x1 int, out []float32) {
 	}
 }
 
+// maxCopiasCelda: celdas que se dibujan como mucho para hacer una, cuando la /BBox se sale mucho de su paso.
+const maxCopiasCelda = 1 << 11
+
 // celdasCerca: las ocho celdas de [a, b) más cercanas a la que tiene el origen, o las que haya.
 func celdasCerca(a, b, origen float64) (float64, float64) {
 	o := min(max(math.Round(origen), a), b-1)
@@ -254,8 +257,8 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
 	i0, i1 := math.Floor((bx0-cb.X1)/xs), math.Ceil((bx0+xs-cb.X0)/xs)
 	j0, j1 := math.Floor((by0-cb.Y1)/ys), math.Ceil((by0+ys-cb.Y0)/ys)
-	if !((i1-i0)*(j1-j0) <= 64) {
-		// Una caja mucho mayor que el paso: solo las celdas más cercanas al origen del patrón.
+	if n := (i1 - i0) * (j1 - j0); !(n <= 64 || n <= maxCopiasCelda && it.gastar(int64(n)*int64(len(contenido)+64))) {
+		// Una caja muchísimo mayor que el paso: solo las celdas más cercanas al origen del patrón.
 		i0, i1 = celdasCerca(i0, i1, bx0/xs)
 		j0, j1 = celdasCerca(j0, j1, by0/ys)
 	}

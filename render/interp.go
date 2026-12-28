@@ -95,6 +95,8 @@ type Interprete struct {
 	vecesHora int         // operadores desde que empezó la banda (ver mirarHora)
 	enCopia   bool        // dibuja una copia para las cachés (ver copiaBandas)
 	liso      rellenoLiso // ver juntas.go
+	soloAlfa  bool        // sin modos de fusión: solo importa la opacidad (ver grupoFundido)
+	soloForma bool        // sin opacidades, máscaras ni modos (ver exclusionforma.go)
 	alDoble   bool        // dentro de un grupo que ya se dibuja al doble (ver grupoDoble)
 	// En una banda, lo que se puede saltar del contenido en curso, o lo que se va apuntando de él (ver saltos.go).
 	saltos *saltosContenido
@@ -1588,6 +1590,12 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 	}
 	gs := &it.gs
 	for k, v := range ext {
+		if it.soloAlfa && k == "BM" {
+			continue
+		}
+		if it.soloForma && (k == "CA" || k == "ca" || k == "BM" || k == "SMask") {
+			continue
+		}
 		switch k {
 		case "LW":
 			if f, ok := d.Num(v); ok {

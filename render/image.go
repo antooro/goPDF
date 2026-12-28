@@ -497,6 +497,10 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		var px []byte
 		var nc int
 		if m, err := leerJPEGPropio(raw); err == nil {
+			_, prm := d.UltimoFiltro(s)
+			if ct, ok := pdf.Int(d.Resolver(prm["ColorTransform"])); ok && ct == 0 {
+				m.sinTransformar()
+			}
 			nc, w, h = m.nc, m.w, m.h
 			foto = m
 			porFilas = &filasImagen{n: nc, nueva: func() func(int, []byte) { return m.lector().fila }}
