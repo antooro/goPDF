@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"gopdf/pdf"
 )
@@ -27,6 +28,7 @@ const (
 	copiasPuntos  = 256       // copias de grupos fundidos que tiene que haber
 	nivelesPuntos = 4         // y niveles de unos dentro de otros
 	maxCopiaPunto = 2048      // una copia de más puntos de lado se dibuja en su sitio
+	puntosMascara = 4         // de lado, los que comparten valor de una máscara
 	minCopiaPunto = 1024      // y se guarda al menos con estos
 )
 
@@ -69,9 +71,27 @@ func (f *copiasFundidas) contar(contenido []byte, recursos pdf.Dict) (n, niveles
 	return n, niveles
 }
 
+// gruposFundidos dice si en esos recursos hay algún grupo con otros fundidos dentro, y así hasta nivelesPuntos.
+func gruposFundidos(d *pdf.Doc, recursos pdf.Dict) bool {
+	mirados := 0
+	for _, v := range d.Dic(recursos["XObject"]) {
+		s := d.Str(v)
+		if s == nil || d.Nombre(d.Dic(s.Dict["Group"])["S"]) != "Transparency" {
+			continue
+		}
+		if mirados++; mirados > maxMirarNiveles {
+			return false
+		}
+		if nivelesFundidos(d, d.Dic(s.Dict["Resources"]), nivelesPuntos, map[*pdf.Stream]int{}) >= nivelesPuntos {
+			return true
+		}
+	}
+	return false
+}
+
 // puntosPorPixel da cuántos puntos de lado lleva cada píxel de la página; 1 si se dibuja como siempre.
 func puntosPorPixel(d *pdf.Doc, recursos pdf.Dict, contenido func() []byte, pixeles int, c *Caches) int {
-	if ladoPuntosFijo == 1 || nivelesFundidos(d, recursos, nivelesPuntos+1, map[*pdf.Stream]int{}) < nivelesPuntos {
+	if ladoPuntosFijo == 1 || !gruposFundidos(d, recursos) {
 		return 1
 	}
 	if !usaModo(d, recursos, map[*pdf.Stream]bool{}, func(n pdf.Name) bool { return nombresFusion[string(n)] != FNormal }) {
@@ -208,11 +228,158 @@ func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recur
 	if zona.Vacio() {
 		return true
 	}
+	mascara := it.mascaraConRecorte()
+	if it.dest.grab == nil && !it.dest.ko {
+		it.dest.componerPuntos(g, inv.Mul(can), it.gs.AlfaR, it.gs.Modo, mascara, zona)
+		return true
+	}
 	tmp := NuevoLienzo(zona)
 	leerPuntos(tmp, g, inv.Mul(can))
-	it.dest.ComponerLienzo(tmp, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), zona)
+	it.dest.ComponerLienzo(tmp, it.gs.AlfaR, it.gs.Modo, mascara, zona)
 	tmp.Liberar()
 	return true
+}
+
+// componerPuntos es leerPuntos y ComponerLienzo a la vez, sin pasar por otro lienzo.
+func (c *Lienzo) componerPuntos(src *Lienzo, m Matriz, alfa float32, modo Fusion, mascara *Cobertura, zona IRect) {
+	c.vaciarCola()
+	c.ultimo = nil
+	if mascara != nil {
+		zona = zona.Interseca(mascara.R)
+	}
+	if zona.Vacio() {
+		return
+	}
+	w, sw, sh := zona.W(), src.R.W(), src.R.H()
+	const uno = 1 << 32
+	du, dv := int64(m[0]*uno), int64(m[1]*uno)
+	var unos []float32
+	if mascara == nil {
+		unos = tomarPix(w, false)
+		for i := range unos {
+			unos[i] = 1
+		}
+	}
+	paralelo(zona.Y0, zona.Y1, w*zona.H(), func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			u0, v0 := m.Aplicar(float64(zona.X0)+0.5, float64(y)+0.5)
+			xa, xb := tramoDentro(u0, m[0], 0, float64(sw), 0, w)
+			xa, xb = tramoDentro(v0, m[1], 0, float64(sh), xa, xb)
+			// En coma fija, los extremos pueden caer una milésima fuera.
+			u, v := int64(u0*uno)+int64(xa)*du, int64(v0*uno)+int64(xa)*dv
+			fuera := func(u, v int64) bool { return u < 0 || v < 0 || u>>32 >= int64(sw) || v>>32 >= int64(sh) }
+			for xa < xb && fuera(u, v) {
+				xa, u, v = xa+1, u+du, v+dv
+			}
+			for xa < xb && fuera(u+int64(xb-xa-1)*du, v+int64(xb-xa-1)*dv) {
+				xb--
+			}
+			if xa >= xb {
+				continue
+			}
+			f := filaPuntos{d: &c.P[4*((y-c.R.Y0)*c.R.W()+zona.X0-c.R.X0+xa)], s: &src.P[0], n: xb - xa,
+				u: u, v: v, du: du, dv: dv, sw: sw, alfa: alfa, luz: pesosLuz}
+			if mascara != nil {
+				f.mk = &mascara.A[(y-mascara.R.Y0)*mascara.R.W()+zona.X0-mascara.R.X0+xa]
+			} else {
+				f.mk = &unos[xa]
+			}
+			f.componer(modo)
+		}
+	})
+	if unos != nil {
+		(&Lienzo{P: unos}).Liberar()
+	}
+}
+
+var pesosLuz = [4]float32{0.3, 0.59, 0.11, 0}
+
+// filaPuntos: n píxeles seguidos de d sobre los que se componen los de s en (u, v), (u+du, v+dv)…, en coma fija de 32
+// bits, con la opacidad alfa por la de mk. Los campos, en el orden que espera el ensamblador.
+type filaPuntos struct {
+	d, s, mk     *float32
+	n            int
+	u, v, du, dv int64
+	sw           int // píxeles por fila de s
+	alfa         float32
+	luz          [4]float32 // lo que pesa cada canal en la luminosidad
+}
+
+func (f *filaPuntos) componer(modo Fusion) {
+	if hayPuntosN {
+		switch modo {
+		case FNormal:
+			puntosNormalN(f)
+			return
+		case FMultiply:
+			puntosMultiplyN(f)
+			return
+		case FScreen:
+			puntosScreenN(f)
+			return
+		case FDifference:
+			puntosDifferenceN(f)
+			return
+		case FLuminosity:
+			puntosLuminosityN(f)
+			return
+		}
+	}
+	f.componerGo(modo)
+}
+
+func (f *filaPuntos) componerGo(modo Fusion) {
+	dst, mk := unsafe.Slice(f.d, 4*f.n), unsafe.Slice(f.mk, f.n)
+	u, v := f.u, f.v
+	for x := range f.n {
+		s := (*[4]float32)(unsafe.Add(unsafe.Pointer(f.s), 16*(int(v>>32)*f.sw+int(u>>32))))
+		u, v = u+f.du, v+f.dv
+		k := f.alfa * mk[x]
+		as := s[3] * k
+		if as <= 0 {
+			continue
+		}
+		// Con los dos colores premultiplicados no hace falta dividir: as·ab·B(cb, cs) sale directo.
+		d := (*[4]float32)(dst[4*x:])
+		r, g, b, ab := s[0]*k, s[1]*k, s[2]*k, d[3]
+		q := 1 - as
+		switch modo {
+		case FNormal:
+			d[0], d[1], d[2] = d[0]*q+r, d[1]*q+g, d[2]*q+b
+		case FMultiply:
+			p := 1 - ab
+			d[0], d[1], d[2] = d[0]*(q+r)+r*p, d[1]*(q+g)+g*p, d[2]*(q+b)+b*p
+		case FScreen:
+			d[0], d[1], d[2] = d[0]+r-d[0]*r, d[1]+g-d[1]*g, d[2]+b-d[2]*b
+		case FDifference:
+			d[0], d[1], d[2] = d[0]+r-2*min(d[0]*as, r*ab), d[1]+g-2*min(d[1]*as, g*ab), d[2]+b-2*min(d[2]*as, b*ab)
+		case FLuminosity:
+			// setLum, todo por as·ab.
+			t, p, l := as*ab, 1-ab, lum([3]float32{r, g, b})*ab
+			x := [3]float32{d[0] * as, d[1] * as, d[2] * as}
+			e := l - lum(x)
+			x[0], x[1], x[2] = x[0]+e, x[1]+e, x[2]+e
+			if n := min(x[0], x[1], x[2]); n < 0 {
+				f := l / (l - n)
+				x[0], x[1], x[2] = l+(x[0]-l)*f, l+(x[1]-l)*f, l+(x[2]-l)*f
+			}
+			if n := max(x[0], x[1], x[2]); n > t && n > l {
+				f := (t - l) / (n - l)
+				x[0], x[1], x[2] = l+(x[0]-l)*f, l+(x[1]-l)*f, l+(x[2]-l)*f
+			}
+			d[0], d[1], d[2] = d[0]*q+r*p+x[0], d[1]*q+g*p+x[1], d[2]*q+b*p+x[2]
+		default:
+			if ab > 0 {
+				i, j := 1/ab, 1/s[3]
+				l := fundir([3]float32{d[0] * i, d[1] * i, d[2] * i}, [3]float32{s[0] * j, s[1] * j, s[2] * j}, modo)
+				p, t := 1-ab, as*ab
+				d[0], d[1], d[2] = d[0]*q+r*p+l[0]*t, d[1]*q+g*p+l[1]*t, d[2]*q+b*p+l[2]*t
+			} else {
+				d[0], d[1], d[2] = r, g, b
+			}
+		}
+		d[3] = ab*q + as
+	}
 }
 
 // leerPuntos llena dst con el píxel de src en el que cae el centro de cada uno de los suyos (m va de dst a src).
@@ -233,4 +400,23 @@ func leerPuntos(dst, src *Lienzo, m Matriz) {
 			}
 		}
 	})
+}
+
+// ampliar repite f×f veces cada valor de c.
+func (c *Cobertura) ampliar(f int, r IRect) *Cobertura {
+	w, n := r.W(), c.R.W()
+	o := &Cobertura{R: r, A: make([]float32, w*r.H())}
+	for y := 0; y < r.H(); y += f {
+		fila := o.A[y*w:][:w]
+		for x, v := range c.A[y/f*n:][:n] {
+			q := fila[x*f:][:f]
+			for i := range q {
+				q[i] = v
+			}
+		}
+		for j := 1; j < f; j++ {
+			copy(o.A[(y+j)*w:][:w], fila)
+		}
+	}
+	return o
 }

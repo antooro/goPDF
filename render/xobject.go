@@ -207,7 +207,12 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 		extra(h)
 	}
 	h.Ejecutar(contenido)
-	it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.gs.Mascara, lim)
+	if it.puntos > 0 && it.dest.grab == nil && !it.dest.ko && !g.ko && !g.R.Vacio() {
+		g.vaciarCola()
+		it.dest.componerPuntos(g, Matriz{1, 0, 0, 1, -float64(g.R.X0), -float64(g.R.Y0)}, it.gs.AlfaR, it.gs.Modo, it.gs.Mascara, lim.Interseca(it.dest.R))
+	} else {
+		it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.gs.Mascara, lim)
+	}
 	g.Liberar()
 }
 
@@ -291,13 +296,27 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	if lim.Vacio() {
 		return &Cobertura{R: IRect{}}
 	}
-	l := NuevoLienzo(lim)
+	// Punto a punto, la máscara se hace con menos: es una opacidad, y lo compuesto con la media de unos puntos vecinos es
+	// la media de lo compuesto.
+	f, base := 1, it.gs.CTM
+	if it.puntos >= 2*puntosMascara {
+		f = puntosMascara
+		base = base.Mul(Matriz{1. / puntosMascara, 0, 0, 1. / puntosMascara, 0, 0})
+		lim = IRect{lim.X0 & -f, lim.Y0 & -f, (lim.X1 + f - 1) & -f, (lim.Y1 + f - 1) & -f}
+	}
+	l := NuevoLienzo(IRect{lim.X0 / f, lim.Y0 / f, lim.X1 / f, lim.Y1 / f})
 	// Se dibuja el grupo con un estado limpio, sin la máscara que se está definiendo.
-	gs := estadoInicial(it.gs.CTM, nil)
+	gs := estadoInicial(base, nil)
 	h := it.subinterprete(l, gs, it.recursos)
+	if f > 1 {
+		patrones := it.base().Mul(Matriz{1. / puntosMascara, 0, 0, 1. / puntosMascara, 0, 0})
+		h.baseFija, h.puntos = &patrones, 0
+	}
 	h.lienzoVacio = true
 	h.formulario(g, nil)
 	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola
+	grande := lim
+	lim = l.R
 	cov := &Cobertura{R: lim, A: make([]float32, lim.W()*lim.H())}
 	paralelo(0, lim.H(), lim.W()*lim.H(), func(ya, yb int) {
 		ant, antTr := float32(-1), float32(0) // el último valor y lo que da en /TR: suele haber muchos seguidos iguales
@@ -326,6 +345,9 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 		}
 	})
 	l.Liberar()
+	if f > 1 {
+		cov = cov.ampliar(f, grande)
+	}
 	return cov
 }
 
