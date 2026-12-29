@@ -312,6 +312,7 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 		patrones := it.base().Mul(Matriz{1. / puntosMascara, 0, 0, 1. / puntosMascara, 0, 0})
 		h.baseFija, h.puntos = &patrones, 0
 	}
+	h.gs.Estilo.fino = float64(it.puntos / f)
 	h.lienzoVacio = true
 	h.formulario(g, nil)
 	l.vaciarCola() // el formulario sin grupo pinta en l a través de la cola

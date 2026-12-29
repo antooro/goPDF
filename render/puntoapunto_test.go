@@ -1,9 +1,12 @@
 package render
 
 import (
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"testing"
+
+	"gopdf/pdf"
 )
 
 // Las cuentas en ensamblador dan lo mismo que las de Go, y estas, lo mismo que componer un lienzo.
@@ -55,5 +58,37 @@ func TestComponerPuntos(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Siete niveles de copias, y dentro medio cuadro blanco y medio negro más finos que un píxel. Fundidos en Difference con lo
+// contrario dan blanco en todos los puntos; con las medias, negro.
+func TestPuntoAPunto(t *testing.T) {
+	grupo := func(dentro int) string {
+		rec := fmt.Sprintf("/BBox [0 0 100 100] /Group << /S /Transparency /I true >> /Resources << /ExtGState << /D << /BM /Difference >> >> /XObject << /X %d 0 R >> >>", dentro)
+		c := ""
+		for _, p := range []string{"0 0", "50 0", "0 50", "50 50"} {
+			c += "q .5 0 0 .5 " + p + " cm /X Do Q "
+		}
+		return form(rec, c)
+	}
+	rayas := form("/BBox [0 0 100 100] /Group << /S /Transparency /I true >>", "1 g 0 0 100 100 re f 0 g 0 0 50 100 re f")
+	par := form("/BBox [0 0 100 100] /Group << /S /Transparency /I true >> /Resources << /ExtGState << /D << /BM /Difference >> >> /XObject << /X 7 0 R >> >>",
+		"/X Do /D gs -1 0 0 1 100 0 cm /X Do")
+	// 7 las rayas, 8 las dos copias, 9 a 15 los niveles, 16 un formulario sin grupo.
+	// Hasta el 6, vacíos.
+	nada := form("/BBox [0 0 1 1]", "")
+	d := pdfAnotaciones(t, "", nada, nada, rayas, par, grupo(8), grupo(9), grupo(10), grupo(11), grupo(12), grupo(13), grupo(14),
+		form("/BBox [0 0 100 100] /Resources << /XObject << /X 15 0 R >> >>", "/X Do"))
+	p, err := d.Pagina(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Dict["Contents"] = &pdf.Stream{Dict: pdf.Dict{}, Raw: []byte("/X %nada\nDo")}
+	p.Recursos = pdf.Dict{"XObject": pdf.Dict{"X": pdf.Ref{N: 16}}}
+	b := DibujarPagina(d, p, 100, 100, NuevasCaches())
+	i := 3 * (30*100 + 30)
+	if c := [3]int{int(b[i]), int(b[i+1]), int(b[i+2])}; !pareceA(c, [3]int{255, 255, 255}) {
+		t.Errorf("rayas fundidas con las contrarias: %v, y no blanco", c)
 	}
 }

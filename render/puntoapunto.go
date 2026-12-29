@@ -34,7 +34,7 @@ const (
 
 var ladoPuntosFijo, _ = strconv.Atoi(os.Getenv("GOPDF_PUNTOS")) // para comparar: 1, nunca
 
-var doXObjeto = regexp.MustCompile(`/([^\s/<>\[\](){}%]+)\s+Do\b`)
+var doXObjeto = regexp.MustCompile(`/([^\s/<>\[\](){}%]+)(?:\s|%[^\r\n]*)+Do\b`)
 
 // copiasFundidas cuenta las veces que se dibuja algún grupo aislado dentro de s, y cuántos niveles hay.
 type copiasFundidas struct {
@@ -71,18 +71,18 @@ func (f *copiasFundidas) contar(contenido []byte, recursos pdf.Dict) (n, niveles
 	return n, niveles
 }
 
-// gruposFundidos dice si en esos recursos hay algún grupo con otros fundidos dentro, y así hasta nivelesPuntos.
-func gruposFundidos(d *pdf.Doc, recursos pdf.Dict) bool {
-	mirados := 0
+// gruposFundidos dice si en esos recursos, o en los de sus formularios, hay algún grupo con otros fundidos dentro, y así
+// hasta nivelesPuntos.
+func gruposFundidos(d *pdf.Doc, recursos pdf.Dict, mirados map[*pdf.Stream]bool) bool {
 	for _, v := range d.Dic(recursos["XObject"]) {
 		s := d.Str(v)
-		if s == nil || d.Nombre(d.Dic(s.Dict["Group"])["S"]) != "Transparency" {
+		if s == nil || mirados[s] || len(mirados) >= maxMirarNiveles || d.Nombre(s.Dict["Subtype"]) != "Form" {
 			continue
 		}
-		if mirados++; mirados > maxMirarNiveles {
-			return false
-		}
-		if nivelesFundidos(d, d.Dic(s.Dict["Resources"]), nivelesPuntos, map[*pdf.Stream]int{}) >= nivelesPuntos {
+		mirados[s] = true
+		suyos := d.Dic(s.Dict["Resources"])
+		if d.Nombre(d.Dic(s.Dict["Group"])["S"]) == "Transparency" &&
+			nivelesFundidos(d, suyos, nivelesPuntos, map[*pdf.Stream]int{}) >= nivelesPuntos || gruposFundidos(d, suyos, mirados) {
 			return true
 		}
 	}
@@ -91,7 +91,7 @@ func gruposFundidos(d *pdf.Doc, recursos pdf.Dict) bool {
 
 // puntosPorPixel da cuántos puntos de lado lleva cada píxel de la página; 1 si se dibuja como siempre.
 func puntosPorPixel(d *pdf.Doc, recursos pdf.Dict, contenido func() []byte, pixeles int, c *Caches) int {
-	if ladoPuntosFijo == 1 || !gruposFundidos(d, recursos) {
+	if ladoPuntosFijo == 1 || !gruposFundidos(d, recursos, map[*pdf.Stream]bool{}) {
 		return 1
 	}
 	if !usaModo(d, recursos, map[*pdf.Stream]bool{}, func(n pdf.Name) bool { return nombresFusion[string(n)] != FNormal }) {
@@ -139,7 +139,7 @@ func dibujarPorPuntos(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		base := m
 		nuevo := func() *Interprete {
 			it := nuevoInterprete(d, l, m, nil, recursos, c, pagina)
-			it.borde, it.baseFija, it.puntos = borde, &base, k
+			it.borde, it.baseFija, it.puntos, it.gs.Estilo.fino = borde, &base, k, float64(k)
 			return it
 		}
 		nuevo().Ejecutar(contenido)

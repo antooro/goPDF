@@ -11,6 +11,7 @@ import (
 // Estilo de trazo.
 type Estilo struct {
 	Ancho     float64
+	fino      float64 // lo que mide la línea de ancho 0, si no es un píxel (ver puntoapunto.go)
 	Cap, Join int
 	Inglete   float64
 	Guiones   []float64
@@ -33,7 +34,7 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	}
 	// Ancho 0 (o casi): la línea más fina que se pueda dibujar, un píxel.
 	if ancho*escMin < 1e-9 {
-		ancho = 1 / escMin
+		ancho = max(e.fino, 1) / escMin
 	}
 	hw := ancho / 2
 	tol := 0.1 / esc
