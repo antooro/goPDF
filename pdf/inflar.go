@@ -1672,8 +1672,31 @@ func completoODist(long []uint8) bool {
 // devuelve error (y quien llama usa el lector tolerante).
 func InflarRapido(datos []byte) ([]byte, error) { return inflarRapido(datos, math.MaxInt) }
 
+func inicioDeflate(datos []byte) int64 {
+	if len(datos) >= 2 && (uint16(datos[0])<<8|uint16(datos[1]))%31 == 0 && datos[0]&0x0F == 8 {
+		return 16
+	}
+	return 0
+}
+
+// muyComprimido: los primeros 64 KB dan más de cien veces lo que ocupan.
+func muyComprimido(datos []byte) bool {
+	const n = 64 << 10
+	o := salidaTrozo{post: make([]byte, 0, 1<<20)}
+	_, err := descomprimirTrozo(datos[:min(n, len(datos))], inicioDeflate(datos), -1, true, &o, 100*n)
+	return err == errMucho
+}
+
 // inflarRapido: con más de tope, solo los primeros.
 func inflarRapido(datos []byte, tope int) ([]byte, error) {
+	if len(datos) > umbralParalelo && tope < math.MaxInt && muyComprimido(datos) {
+		// Cada trozo daría un giga, y son muchos a la vez: seguido, y solo hasta el tope.
+		o := salidaTrozo{post: make([]byte, 0, tope+ventana)}
+		if _, err := descomprimirTrozo(datos, inicioDeflate(datos), -1, true, &o, tope); err != nil && err != errMucho {
+			return nil, err
+		}
+		return o.post[:min(len(o.post), tope)], nil
+	}
 	if len(datos) > umbralParalelo {
 		// En paralelo, sobre un búfer reservado de una vez; lo que no quepa va aparte y se junta al final.
 		out := make([]byte, 6*len(datos))

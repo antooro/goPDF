@@ -133,8 +133,12 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 		switch tipo {
 		case "Ink":
 			b.WriteString("1 J 1 j ")
+			nums := 0
 			for _, l := range d.Arr(a["InkList"]) {
 				listas = append(listas, d.Nums(l))
+				if nums += len(listas[len(listas)-1]); nums > maxNumsTinta {
+					break // la misma lista se puede citar miles de veces
+				}
 			}
 		case "Line":
 			listas = append(listas, d.Nums(a["L"]))
@@ -188,6 +192,9 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 		"BBox":      pdf.Array{r[0], r[1], r[2], r[3]},
 		"Resources": pdf.Dict{"ExtGState": pdf.Dict{"G": gs}}}}
 }
+
+// maxNumsTinta: coordenadas que se dibujan de una anotación de tinta, como mucho.
+const maxNumsTinta = 4 << 20
 
 // bordeAnotacion: el ancho de línea y el operador de guiones que dicen /BS o /Border.
 func bordeAnotacion(d *pdf.Doc, a pdf.Dict) (float64, string) {

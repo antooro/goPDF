@@ -51,7 +51,9 @@ type Doc struct {
 	// PasosFuentes: los que llevan dados los programas de sus fuentes TrueType. Los cuenta quien los ejecuta.
 	PasosFuentes atomic.Int64
 	paginas      *arbol
-	Aparte       sync.Map // lo que quiera guardar por objeto quien dibuja
+	Aparte       sync.Map     // lo que quiera guardar por objeto quien dibuja
+	grandes      atomic.Int64 // cosas leídas en objetos enormes (ver maxElems)
+
 	// Tras PrecargarObjStms: object streams por número de objeto.
 	precarga sync.Once
 	stmDir   []*objStm

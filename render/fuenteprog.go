@@ -197,7 +197,10 @@ func (t *trazador) curva(dx1, dy1, dx2, dy2, dx3, dy3 float64) {
 
 func (t *trazador) cerrar() {
 	if t.abierto {
-		t.tr.Cerrar()
+		// Sin nada dibujado desde el moveto no hay qué cerrar, y el siguiente lo sustituye: hay letras con miles seguidos.
+		if t.tr.ultima() != opMover {
+			t.tr.Cerrar()
+		}
 		t.abierto = false
 	}
 }

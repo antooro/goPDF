@@ -127,6 +127,9 @@ func DecodificarAcotado(s *Stream, d *Doc) ([]byte, error) {
 // Decodificar devuelve los datos del stream con sus filtros aplicados.
 func Decodificar(s *Stream, d *Doc) ([]byte, error) { return decodificar(s, d, math.MaxInt) }
 
+// DecodificarHasta es Decodificar sin pasar de tope octetos: lo demás se deja.
+func DecodificarHasta(s *Stream, d *Doc, tope int) ([]byte, error) { return decodificar(s, d, tope) }
+
 // soloFlate: si s lleva varios filtros y el último es un FlateDecode sin predictor, quita los demás y da uno igual que solo
 // tiene ese, para que lo lea el inflador propio. Si no, s.
 func (d *Doc) soloFlate(s *Stream) *Stream {

@@ -201,6 +201,10 @@ func (it *Interprete) base() Matriz {
 // Profundidad máxima de formularios y patrones anidados. La norma no pone tope; lo que cuestan lo mide gastar.
 const profMax = 1024
 
+// profHonda: a partir de aquí, lo que se rellena cuenta como trabajo (ver gastar). Con unos pocos niveles que se llaman diez veces
+// cada uno, el contenido no llega al tope y los rellenos tardan minutos.
+const profHonda = 5
+
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
 	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), pisados: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
@@ -1007,7 +1011,11 @@ func (it *Interprete) rellenar(parImpar bool) {
 		return
 	}
 	// Caja rápida: si el trazado cae fuera, nada.
-	if it.tr.Caja(it.gs.CTM).Pixeles().Interseca(lim).Vacio() {
+	toca := it.tr.Caja(it.gs.CTM).Pixeles().Interseca(lim)
+	if toca.Vacio() {
+		return
+	}
+	if it.prof >= profHonda && !it.gastar(int64(toca.W()*toca.H()/32)) {
 		return
 	}
 	var t0, t1, t2, t3 time.Time

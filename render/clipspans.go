@@ -157,7 +157,33 @@ func tramosDeTrazado(ps []Polilinea, lim IRect, parImpar bool, syLo, syHi int, d
 			}
 		}
 	}
-	recorrer(func(sy int, x float64, dir int8) { cuenta[sy-sy0+1]++ })
+	// Cuántos por fila: cada arista suma uno a un intervalo de ellas. Se apunta dónde empieza y dónde acaba.
+	total := 0
+	for _, p := range ps {
+		m := len(p.P) / 2
+		for k := 0; k < m && m > 1; k++ {
+			j := (k + 1) % m
+			y0, y1 := p.P[2*k+1], p.P[2*j+1]
+			if y0 > y1 {
+				y0, y1 = y1, y0
+			}
+			a, b := max(int(math.Ceil(y0*SUB-0.5)), sy0), min(int(math.Ceil(y1*SUB-0.5)), t.sy1)
+			if a < b {
+				cuenta[a-sy0+1]++
+				if b < t.sy1 {
+					cuenta[b-sy0+1]--
+				}
+				total += b - a
+			}
+		}
+	}
+	if total > maxCruces {
+		t.tramosPorCeldas(ps, lim, parImpar)
+		return t
+	}
+	for k := 2; k <= n; k++ {
+		cuenta[k] += cuenta[k-1]
+	}
 	for k := 1; k <= n; k++ {
 		cuenta[k] += cuenta[k-1]
 	}
@@ -211,6 +237,71 @@ func tramosDeTrazado(ps []Polilinea, lim IRect, parImpar bool, syLo, syHi int, d
 		t.ini[k+1] = int32(len(t.iv))
 	}
 	return t
+}
+
+const (
+	maxCruces   = 1 << 27 // los de un trazado que se guardan y se ordenan (nueve octetos cada uno)
+	celdasCruce = 8       // por píxel, en tramosPorCeldas
+	filasPorVez = 32
+)
+
+// tramosPorCeldas es tramosDeTrazado para millones de aristas que cruzan la página entera: dan miles de millones de cruces, que
+// ni caben ni da tiempo a ordenar. Se cuentan en celdas de un octavo de píxel, y los intervalos van de celda en celda.
+func (t *tramos) tramosPorCeldas(ps []Polilinea, lim IRect, parImpar bool) {
+	sy0, n, ancho := t.sy0, t.sy1-t.sy0, lim.W()*celdasCruce
+	filas := make([][]float64, n)
+	paralelo(0, (n+filasPorVez-1)/filasPorVez, math.MaxInt/2, func(ga, gb int) {
+		celdas := make([]int32, filasPorVez*(ancho+1))
+		for g := ga; g < gb; g++ {
+			ya, yb := sy0+g*filasPorVez, min(sy0+(g+1)*filasPorVez, t.sy1)
+			clear(celdas)
+			for _, p := range ps {
+				m := len(p.P) / 2
+				for k := 0; k < m && m > 1; k++ {
+					j := k + 1
+					if j == m {
+						j = 0
+					}
+					x0, y0, x1, y1 := p.P[2*k], p.P[2*k+1], p.P[2*j], p.P[2*j+1]
+					dir := int32(1)
+					if y0 > y1 {
+						x0, y0, x1, y1 = x1, y1, x0, y0
+						if !parImpar {
+							dir = -1
+						}
+					}
+					a, b := max(int(math.Ceil(y0*SUB-0.5)), ya), min(int(math.Ceil(y1*SUB-0.5)), yb)
+					if a >= b {
+						continue
+					}
+					dx := (x1 - x0) / (y1 - y0)
+					x := (x0+((float64(a)+0.5)/SUB-y0)*dx-float64(lim.X0))*celdasCruce + 0.5
+					dx *= celdasCruce / float64(SUB)
+					for i := (a - ya) * (ancho + 1); a < b; a++ {
+						celdas[i+int(min(max(x, 0), float64(ancho)))] += dir
+						x += dx
+						i += ancho + 1
+					}
+				}
+			}
+			for y := ya; y < yb; y++ {
+				w, dentro := int32(0), false
+				var iv []float64
+				for i, v := range celdas[(y-ya)*(ancho+1):][:ancho+1] {
+					w += v
+					if d := w != 0 && (!parImpar || w&1 != 0) && i < ancho; d != dentro {
+						iv = append(iv, float64(lim.X0)+float64(i)/celdasCruce)
+						dentro = d
+					}
+				}
+				filas[y-sy0] = iv
+			}
+		}
+	})
+	for k, iv := range filas {
+		t.iv = append(t.iv, iv...)
+		t.ini[k+1] = int32(len(t.iv))
+	}
 }
 
 // tramosMonotono es el caso de un polígono cerrado que sube por un lado y baja por el otro (un convexo, por

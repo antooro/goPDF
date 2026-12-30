@@ -186,9 +186,12 @@ func unaVez[K comparable, V any](c *Caches, m map[K]V, k K, hacer func() V, usar
 }
 
 // contenido devuelve los bytes descomprimidos de un stream de contenido (formularios, patrones).
+// maxContenidoForm: lo que se guarda, como mucho, del contenido de un formulario, un patrón o un glifo.
+const maxContenidoForm = 2 << 30
+
 func (c *Caches) contenido(d *pdf.Doc, s *pdf.Stream) []byte {
 	return unaVez(c, c.contenidos, s, func() *contenidoDec {
-		b, _ := pdf.Decodificar(s, d)
+		b, _ := pdf.DecodificarHasta(s, d, maxContenidoForm)
 		return &contenidoDec{b: b}
 	}, func(v *contenidoDec) { v.pag = c.pag }).b
 }

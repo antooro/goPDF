@@ -257,6 +257,13 @@ func LeerHex(b []byte, i int) (String, int) {
 var errSintaxis = errors.New("pdf: error de sintaxis")
 
 // Analizador de objetos sobre un trozo de bytes. doc se usa para resolver /Length indirectos de streams.
+// Un objeto de unos kilobytes comprimidos puede llevar dentro cientos de millones de diccionarios vacíos. Los objetos de más de
+// elemsGrande cosas gastan de un cupo común a todo el documento, maxElems; el que lo pasa no se lee.
+const (
+	elemsGrande = 1 << 20
+	maxElems    = 32 << 20
+)
+
 type parser struct {
 	b   []byte
 	i   int
@@ -265,6 +272,7 @@ type parser struct {
 	// desconocido, y el final se busca. Cargarlo podría acabar esperando a este.
 	sinStms bool
 	suelto  bool // es de un contenido, no del documento
+	elems   int  // los objetos leídos (ver maxElems)
 	saltado int  // octetos de stream que se han pasado de largo por su /Length, sin mirarlos
 }
 
@@ -281,6 +289,10 @@ func (p *parser) palabra() []byte {
 func (p *parser) objeto(prof int) (any, error) {
 	if prof > 500 {
 		p.i++ // siempre se avanza: un diccionario sigue leyendo tras un error, y no acabaría
+		return nil, errSintaxis
+	}
+	if p.elems++; p.elems%elemsGrande == 0 && p.doc != nil && p.doc.grandes.Add(elemsGrande) > maxElems {
+		p.i = len(p.b)
 		return nil, errSintaxis
 	}
 	p.i = SaltarBlancos(p.b, p.i)
