@@ -107,7 +107,7 @@ func TestLetrasSinMezclar(t *testing.T) {
 	// Con la (1, 0) y la (3, 0), un código que no está en la (3, 0) no se busca en la otra.
 	b := cmapDeCodigos(1, 0, 0, mac)
 	s := leerCmapsTT(cmapDeCodigos(3, 0, 0xF000, win))
-	s.mac = leerCmapsTT(b).mac
+	s.mac = leerCmapsTT(b).mac // mandaSim ya está puesto
 	if g := s.simbolo(0x81); g != 0 || mac(0x81) == 0 {
 		t.Errorf("0x81 no está en la (3, 0), y sale el glifo %d", g)
 	}

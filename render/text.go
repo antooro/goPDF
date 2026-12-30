@@ -306,7 +306,7 @@ func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
 	e := estiloDe(base, flags)
 	if s := fuenteSustituta(base, e); s != nil {
 		f.sf = s.sf
-		f.conNombre = s == abrirSis(nombreLlano(base)) && !deLas14(base)
+		f.conNombre = !deLas14(base) && s == abrirSis(nombreLlano(base)) // en este orden: abrirSis puede leer las carpetas
 		if s.cmaps != nil {
 			f.post = s.cmaps.tt["post"]
 		}

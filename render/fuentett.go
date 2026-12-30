@@ -190,6 +190,7 @@ func ordenarGlifos(glyf, loca []byte) (g, l []byte) {
 // cmapsTT son las subtablas de cmap que usan las fuentes simples de PDF (9.6.6.4): la de símbolos (3, 0), la
 // de Mac Roman (1, 0) y la Unicode.
 type cmapsTT struct {
+	mandaSim               bool // la (3, 0) sirve, y no se mezcla con la (1, 0)
 	montada                bool // sus glifos ya salen en su sitio (ver ttprograma.go)
 	simbolos, mac, unicode []byte
 	tt                     tablasTT // la fuente entera, para sangria
@@ -281,6 +282,7 @@ func leerCmapsTT(b []byte) *cmapsTT {
 			c.unicode = b[o:]
 		}
 	}
+	c.mandaSim = c.mandaSimbolos()
 	return c
 }
 
@@ -292,7 +294,7 @@ func (c *cmapsTT) soloMac() bool {
 	return c != nil && c.mac != nil && c.simbolos == nil && c.unicode == nil
 }
 
-// mandaSimbolos dice si la (3, 0) sirve: si tiene glifo para alguna letra o cifra.
+// mandaSimbolos mira si la (3, 0) sirve: si tiene glifo para alguna letra o cifra.
 func (c *cmapsTT) mandaSimbolos() bool {
 	for code := uint32(0x21); c.simbolos != nil && code < 0x7F; code++ {
 		if buscarCmap(c.simbolos, 0xF000+code) != 0 || buscarCmap(c.simbolos, code) != 0 {
@@ -316,7 +318,7 @@ func (c *cmapsTT) simbolo(code int) int {
 			return g
 		}
 	}
-	if g := buscarCmap(c.mac, uint32(code)); g != 0 && !c.mandaSimbolos() { // las dos no se mezclan
+	if g := buscarCmap(c.mac, uint32(code)); g != 0 && !c.mandaSim { // las dos no se mezclan
 		return g
 	}
 	if g := buscarCmap(c.unicode, uint32(0xF000+code)); g != 0 {
