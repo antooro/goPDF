@@ -71,6 +71,8 @@ type Tipo struct {
 	dw2       [2]float64
 	vert      map[int][3]float64
 	de14      bool                       // es una de las 14 estándar: se dibuja con su forma aunque /Widths diga otra cosa
+	coleccion string                     // la de Adobe de una Type0: "Japan1", "GB1", "CNS1", "Korea1" o ""
+	conNombre bool                       // con susti: sf es la que se llama como la pedida, y no es de las 14
 	susti     bool                       // no va incrustada: sf es una fuente parecida, y sus glifos se ajustan al ancho pedido
 	aUnic     map[int]rune               // Type0 sin incrustar: el carácter de cada CID, por /ToUnicode
 	simbolica bool                       // TrueType simbólica: los códigos van directos a la cmap
@@ -304,6 +306,7 @@ func (f *Tipo) sustituir(d *pdf.Doc, fd pdf.Dict, base string) {
 	e := estiloDe(base, flags)
 	if s := fuenteSustituta(base, e); s != nil {
 		f.sf = s.sf
+		f.conNombre = s == abrirSis(nombreLlano(base)) && !deLas14(base)
 		if s.cmaps != nil {
 			f.post = s.cmaps.tt["post"]
 		}
@@ -430,6 +433,19 @@ func (f *Tipo) vertical(cid int) (w1, vx, vy float64) {
 		return v[0], v[1], v[2]
 	}
 	return f.dw2[1], f.ancho(cid) / 2, f.dw2[0]
+}
+
+// deLas14 dice si el nombre es de una familia de las 14 estándar o de sus equivalentes de siempre, de las mismas medidas.
+func deLas14(base string) bool {
+	n := nombreLlano(base)
+	for _, e := range [...]string{"bold", "italic", "oblique", "roman", "regular"} {
+		n = strings.ReplaceAll(n, e, "")
+	}
+	switch n {
+	case "helvetica", "times", "courier", "arial", "timesnew", "couriernew", "symbol", "zapfdingbats":
+		return true
+	}
+	return false
 }
 
 // metricaEstandar elige las métricas de la fuente estándar que mejor va con el nombre base.
@@ -595,7 +611,7 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 	// Anchos de las 14 estándar si no vienen: los de sus métricas; lo que no esté en ellas, los de la fuente Go.
 	if len(f.anchos) == 0 && f.sf != nil {
 		if f.susti {
-			if t := metricaEstandar(base); t != nil {
+			if t := metricaEstandar(base); t != nil && !f.conNombre {
 				for code := 0; code < 256; code++ {
 					r := f.runas[code]
 					if nombres[code] == ".notdef" { // sin glifo, pero el hueco es el de su código
@@ -789,10 +805,17 @@ func (f *Tipo) glifoDe(code int) *glifo {
 	if f.prog != nil {
 		gid := 0
 		recta := false // el glifo ya es el de escritura vertical
+		cambia := false
 		switch {
 		case f.deAsia && code >= baseUni:
 			r := rune(code - baseUni)
-			if v := formasVerticales[r]; v != 0 && f.cm.vertical {
+			c := cidVertical(f.coleccion, r)
+			cambia = c != 0
+			if cambia && f.cm.vertical && !f.asia.big5 {
+				gid = f.prog.glifoCID(c)
+				recta = gid != 0
+			}
+			if v := formasVerticales[r]; v != 0 && f.cm.vertical && gid == 0 && cambia {
 				gid = buscarCmap(f.asia.cmaps.unicode, uint32(v))
 				recta = gid != 0
 			}
@@ -812,16 +835,17 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			var w float64
 			g.tr, w = f.prog.contorno(gid)
 			if f.deAsia && f.cm.vertical {
-				if girados[rune(pedido-baseUni)] && !recta {
+				if girados[rune(pedido-baseUni)] && cambia && !recta {
 					g.tr = transformarTrazado(g.tr, Matriz{0, -1, 1, 0, w/2000 - 0.38, w/2000 + 0.38})
 				}
 			} else if pide := f.ancho(pedido); f.deAsia && w > 0 && pide > 0 && pide != w {
-				g.tr = transformarTrazado(g.tr, Matriz{recortar(pide/w, 0.5, 2), 0, 0, 1, 0, 0})
+				g.tr = transformarTrazado(g.tr, Matriz{recortar(pide/w, 0.5, 1), 0, 0, 1, 0, 0}) // se estrecha, pero no se estira
 			}
 		}
 	} else if f.sf != nil {
 		var gid sfnt.GlyphIndex
 		sf, upem := f.sf, f.upem
+		girar := false // tumbarlo: es de los que en vertical van con el texto, y la fuente no trae su otra forma
 		switch {
 		case f.tipo == 1 && f.identGid:
 			gid = sfnt.GlyphIndex(code)
@@ -838,6 +862,19 @@ func (f *Tipo) glifoDe(code int) *glifo {
 				r -= baseUni
 			} else if f.aUnic != nil {
 				r = f.aUnic[code]
+			}
+			if f.susti && f.cm.vertical && cidVertical(f.coleccion, r) != 0 {
+				if v := formasVerticales[r]; v != 0 {
+					if u := abrirSis("arialunicode"); u != nil {
+						if g, _ := u.sf.GlyphIndex(&buf, v); g != 0 {
+							gid, sf, upem = g, u.sf, float64(u.sf.UnitsPerEm())
+						}
+					}
+				}
+				girar = gid == 0 && girados[r]
+			}
+			if gid != 0 {
+				break
 			}
 			if gid, _ = f.sf.GlyphIndex(&buf, r); gid == 0 && r > 0x7F {
 				// Lo que no tiene la sustituta (chino, coreano...), de una que lo tiene casi todo.
@@ -868,7 +905,11 @@ func (f *Tipo) glifoDe(code int) *glifo {
 						w = f.anchoDef
 					}
 					if w /= 1000; err == nil && adv > 0 && w > 0 {
-						ex *= recortar(w/(float64(adv)*s), 0.5, 2)
+						tope := 2.
+						if f.coleccion != "" {
+							tope = 1
+						}
+						ex *= recortar(w/(float64(adv)*s), 0.5, tope)
 					}
 				}
 				if !f.susti {
@@ -903,6 +944,10 @@ func (f *Tipo) glifoDe(code int) *glifo {
 					}
 				}
 				t.Cerrar()
+				if adv, err := sf.GlyphAdvance(&buf, gid, ppem, font.HintingNone); girar && err == nil {
+					w := float64(adv) * ex
+					g.tr = transformarTrazado(t, Matriz{0, -1, 1, 0, w/2 - 0.38, w/2 + 0.38})
+				}
 			}
 		}
 	}

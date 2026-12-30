@@ -264,7 +264,7 @@ func (f *Tipo) prepararAsia(d *pdf.Doc, cid pdf.Dict, base string) {
 	for _, n := range []string{"mincho", "ming", "song", "sung", "serif", "ryumin", "batang", "myeongjo", "明朝"} {
 		serif = serif || strings.Contains(b, n)
 	}
-	f.asia = abrirAsia(col, serif, e.negrita)
+	f.asia, f.coleccion = abrirAsia(col, serif, e.negrita), col
 	f.media = f.cm.media
 	if !incrustada && f.asia != nil && f.asia.prog != nil {
 		f.prog, f.deAsia = f.asia.prog, true
@@ -277,6 +277,11 @@ func (f *Tipo) cidDe(code int) int {
 		return code
 	}
 	r := rune(code - baseUni)
+	if f.cm != nil && f.cm.vertical {
+		if c := cidVertical(f.coleccion, r); c != 0 {
+			return c
+		}
+	}
 	if r >= ' ' && r <= '~' && f.media > 0 {
 		return f.media + int(r-' ')
 	}
