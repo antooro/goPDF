@@ -31,13 +31,16 @@ const maxPadres = 8
 
 // fondoBorde: los píxeles del borde de un recorte, por filas, y su B.
 type fondoBorde struct {
-	padre *Recorte // el recorte dentro del que se hizo
-	una   sync.Once
-	ini   []int32 // los de la fila f son x[ini[f]:ini[f+1]]
-	x     []int32 // columnas, relativas a la caja del recorte
-	b     [][4]float32
-	visto []bool
-	recto bool // un rectángulo derecho
+	padre  *Recorte   // el recorte dentro del que se hizo
+	vecino *Cobertura // ver anotarRecorte
+	lado   IRect      // los píxeles del que comparten
+	antes  int        // cuántos vecinos se enlazan
+	una    sync.Once
+	ini    []int32 // los de la fila f son x[ini[f]:ini[f+1]]
+	x      []int32 // columnas, relativas a la caja del recorte
+	b      [][4]float32
+	visto  []bool
+	recto  bool // un rectángulo derecho
 }
 
 // arregloBorde: lo que hay que sumar a un píxel tras componer.
@@ -161,7 +164,11 @@ func (c *Lienzo) antesDeBorde(rec *Cobertura, y, x0 int, cv []float32, alfa floa
 		p := (*[4]float32)(d[4*x:])
 		if !f.visto[i] {
 			f.visto[i] = true
-			f.b[i] = f.fondoInicial(*p, k, int(f.x[i])+rec.R.X0, y)
+			if b, ok := f.delVecino(*p, k, int(f.x[i])+rec.R.X0, y); ok {
+				f.b[i] = b
+			} else {
+				f.b[i] = f.fondoInicial(*p, k, int(f.x[i])+rec.R.X0, y)
+			}
 		}
 		b := &f.b[i]
 		if mismo || *b == *p {
@@ -179,6 +186,65 @@ func sumarArreglos(l []arregloBorde) {
 			l[i].p[j] += v
 		}
 	}
+}
+
+// maxVecinos: cuántos recortes se enlazan como mucho, que cada uno guarda la memoria del anterior.
+const maxVecinos = 8
+
+// anotarRecorte apunta que se va a pintar con el recorte actual. Si es la primera vez, el de antes puede ser su vecino: dos
+// rectángulos que comparten un lado se reparten sus píxeles, y lo que en ellos no es de este no es fondo, sino de aquel.
+func (it *Interprete) anotarRecorte() {
+	rc := it.gs.Rec
+	if rc == it.ultRec || it.enTrozos {
+		return
+	}
+	u := it.ultRec
+	it.ultRec = rc
+	if u == nil || rc == nil || rc.dueño != it || u.dueño != it || rc.multihilo || u.multihilo || rc.vecino != nil || !rc.recto || !u.recto || rc.lista.Load() != nil {
+		return
+	}
+	lado, ok := ladoVecino(rc.q, u.q)
+	if c := u.lista.Load(); ok && c != nil && c.fb != nil && c.fb.antes < maxVecinos {
+		rc.vecino, rc.lado = c, lado
+	}
+}
+
+// ladoVecino da los píxeles del lado que comparten dos rectángulos, uno a cada lado de él.
+func ladoVecino(a, b Rect) (IRect, bool) {
+	igual := func(x, y float64) bool { return math.Abs(x-y) < tolPegados }
+	r := Rect{max(a.X0, b.X0), max(a.Y0, b.Y0), min(a.X1, b.X1), min(a.Y1, b.Y1)}
+	if (igual(a.X1, b.X0) || igual(b.X1, a.X0)) && r.Y1 > r.Y0 {
+		x := int(math.Floor((r.X0 + r.X1) / 2))
+		return IRect{x, int(math.Floor(max(r.Y0, -1e9))), x + 1, int(math.Ceil(min(r.Y1, 1e9)))}, true
+	}
+	if (igual(a.Y1, b.Y0) || igual(b.Y1, a.Y0)) && r.X1 > r.X0 {
+		y := int(math.Floor((r.Y0 + r.Y1) / 2))
+		return IRect{int(math.Floor(max(r.X0, -1e9))), y, int(math.Ceil(min(r.X1, 1e9))), y + 1}, true
+	}
+	return IRect{}, false
+}
+
+// delVecino es B para un píxel que ahora vale d, si es del lado que rec comparte con su vecino: el vecino cubrió 1-k y el
+// píxel es (1-k)·S + k·Bv, así que B es S, lo que pintó él.
+func (f *fondoBorde) delVecino(d [4]float32, k float32, x, y int) ([4]float32, bool) {
+	c := f.vecino
+	if c == nil || x < f.lado.X0 || x >= f.lado.X1 || y < f.lado.Y0 || y >= f.lado.Y1 || y < c.R.Y0 || y >= c.R.Y1 {
+		return d, false
+	}
+	kv := c.en(x, y)
+	if kv < 1.0/64 || math.Abs(float64(k+kv-1)) > tolPegados {
+		return d, false
+	}
+	g := c.bordes()
+	i, z := int(g.ini[y-c.R.Y0]), int(g.ini[y-c.R.Y0+1])
+	i += sort.Search(z-i, func(j int) bool { return int(g.x[i+j]) >= x-c.R.X0 })
+	if i >= z || int(g.x[i]) != x-c.R.X0 || !g.visto[i] {
+		return d, false
+	}
+	for j := range d {
+		d[j] = min(max((d[j]-(1-kv)*g.b[i][j])/kv, 0), 1)
+	}
+	return d, true
 }
 
 // fondoInicial es B para un píxel que el recorte cubre en k y que ahora vale d. Si algún recorte de fuera también lo cubre

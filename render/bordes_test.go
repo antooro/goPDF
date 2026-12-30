@@ -134,3 +134,22 @@ func TestSinPareja(t *testing.T) {
 		t.Errorf("a %v, b %v, c %v", it.sinPareja(a), it.sinPareja(b), it.sinPareja(c))
 	}
 }
+
+// Dos recortes que comparten un lado a mitad de píxel: lo que se pinta con uno y con otro no deja ver el fondo.
+func TestRecortesVecinos(t *testing.T) {
+	const a, b = "q 0 0 10.4 20 re W n ", "q 10.4 0 20 20 re W n "
+	for _, c := range []struct {
+		con string
+		v   float64
+	}{
+		{a + "0 g 0 0 m 40 0 l 40 9 l 39 20 l 0 20 l f Q " + b + "0 g 0 0 m 40 0 l 40 9 l 39 20 l 0 20 l f Q", 0},
+		{a + "0 g 0 0 m 40 0 l 40 9 l 39 20 l 0 20 l f Q " + b + "0.5 g 0 0 m 40 0 l 40 9 l 39 20 l 0 20 l f Q", 0.3},
+		{b + "0.5 g 0 0 m 40 0 l 40 9 l 39 20 l 0 20 l f Q " + a + "0 g 0 0 m 40 0 l 40 9 l 39 20 l 0 20 l f Q", 0.3},
+		// Con algo pintado entre medias, sin recorte, ya no se sabe: como siempre.
+		{a + "0 g 0 0 m 40 0 l 40 9 l 39 20 l 0 20 l f Q 1 g 0 0 m 40 0 l 40 9 l 39 20 l 0 20 l f " + b + "0 g 0 0 m 40 0 l 40 9 l 39 20 l 0 20 l f Q", 0.4},
+	} {
+		if v := lienzoCon(40, 20, c.con, nil).P[4*(10*40+10)]; math.Abs(float64(v)-c.v) > 0.01 {
+			t.Errorf("%s: %.3f; tenía que ser %.3f", c.con, v, c.v)
+		}
+	}
+}

@@ -84,7 +84,7 @@ func (p *programaFuente) dibujar(gid int, dx, dy float64, tr *Trazado, prof int)
 	if gid < 0 || gid >= len(p.cs) || prof > 2 {
 		return 0
 	}
-	t := &trazador{p: p, tr: tr, x: dx, y: dy, mat: p.matriz}
+	t := &trazador{p: p, tr: tr, x: dx, y: dy, ox: dx, oy: dy, mat: p.matriz}
 	if p.tipo1 {
 		t.ejecutar1(p.cs[gid], 0)
 	} else {
@@ -126,8 +126,10 @@ type trazador struct {
 	tr      *Trazado
 	fd      int
 	pila    [64]float64
+	memoria [32]float64 // la de put y get
 	n       int
 	x, y    float64
+	ox, oy  float64 // el origen de la letra: no es cero en un acento montado sobre otra
 	abierto bool
 	ops     int
 	fin     bool
@@ -142,6 +144,7 @@ type trazador struct {
 	flexPts [][2]float64
 	flexIni [2]float64
 	seac    []float64 // asb adx ady bchar achar
+	margen  float64   // el izquierdo, el de hsbw
 }
 
 func (t *trazador) push(v float64) {
@@ -513,8 +516,66 @@ func (t *trazador) escape2(e byte) {
 		if t.n >= 2 {
 			t.pila[t.n-1], t.pila[t.n-2] = t.pila[t.n-2], t.pila[t.n-1]
 		}
+	case 3, 4, 15: // and or eq
+		if t.n >= 2 {
+			y, x := t.pop(), t.pop()
+			t.pushSi(e == 3 && x != 0 && y != 0 || e == 4 && (x != 0 || y != 0) || e == 15 && x == y)
+		}
+	case 5: // not
+		if t.n >= 1 {
+			t.pushSi(t.pop() == 0)
+		}
+	case 22: // ifelse
+		if t.n >= 4 {
+			v2, v1, s2, s1 := t.pop(), t.pop(), t.pop(), t.pop()
+			if v1 <= v2 {
+				t.push(s1)
+			} else {
+				t.push(s2)
+			}
+		}
+	case 23: // random: mayor que 0 y hasta 1; siempre el mismo, que una letra no cambie de una vez a otra
+		t.push(0.5)
+	case 20: // put
+		if t.n >= 2 {
+			k, v := int(t.pop()), t.pop()
+			if k >= 0 && k < len(t.memoria) {
+				t.memoria[k] = v
+			}
+		}
+	case 21: // get
+		if t.n >= 1 {
+			v := 0.0
+			if k := int(t.pop()); k >= 0 && k < len(t.memoria) {
+				v = t.memoria[k]
+			}
+			t.push(v)
+		}
+	case 29: // index
+		if t.n >= 2 {
+			k := min(max(int(t.pop()), 0), t.n-1)
+			t.push(t.pila[t.n-1-k])
+		}
+	case 30: // roll
+		if t.n >= 2 {
+			j, n := int(t.pop()), int(t.pop())
+			if n > 0 && n <= t.n {
+				j = ((j % n) + n) % n
+				v := t.pila[t.n-n : t.n]
+				giro := append(append(make([]float64, 0, n), v[n-j:]...), v[:n-j]...)
+				copy(v, giro)
+			}
+		}
 	default:
 		t.n = 0
+	}
+}
+
+func (t *trazador) pushSi(v bool) {
+	if v {
+		t.push(1)
+	} else {
+		t.push(0)
 	}
 }
 
@@ -540,7 +601,7 @@ func (t *trazador) ejecutar1(code []byte, prof int) {
 		case 13: // hsbw
 			if t.n >= 2 {
 				t.x += a(0)
-				t.ancho = a(1)
+				t.margen, t.ancho = a(0), a(1)
 			}
 			t.n = 0
 		case 21, 22, 4: // rmoveto hmoveto vmoveto
@@ -627,12 +688,13 @@ func (t *trazador) escape1(e byte) {
 		if t.n >= 4 {
 			t.x += a(0)
 			t.y += a(1)
+			t.margen = a(0)
 			t.ancho = a(2)
 		}
 		t.n = 0
 	case 6: // seac
 		if t.n >= 5 {
-			t.seac = []float64{a(0), a(1), a(2), a(3), a(4)}
+			t.seac = []float64{a(0) - t.margen, a(1), a(2), a(3), a(4)} // el acento se coloca desde el margen de la letra
 		}
 		t.n = 0
 		t.cerrar()
@@ -693,7 +755,7 @@ func (t *trazador) escape1(e byte) {
 		t.push(v)
 	case 33: // setcurrentpoint
 		if t.n >= 2 {
-			t.x, t.y = a(0), a(1)
+			t.x, t.y = t.ox+a(0), t.oy+a(1)
 		}
 		t.n = 0
 	default: // dotsection vstem3 hstem3

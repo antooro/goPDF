@@ -40,7 +40,11 @@ type Recorte struct {
 	hecho  *marcoHecho
 	dentro IRect
 	copia  *Recorte
-	padre  *Recorte // el recorte dentro del que se hizo este, si no era un rectángulo de píxeles enteros (ver bordes.go)
+	recto  bool // es el rectángulo q (sin contar lo que se ve del lienzo)
+	q      Rect
+	lado   IRect      // el que comparten, en píxeles
+	vecino *Cobertura // la del recorte con el que se pintó justo antes que con este (ver anotarRecorte)
+	padre  *Recorte   // el recorte dentro del que se hizo este, si no era un rectángulo de píxeles enteros (ver bordes.go)
 }
 
 // Color de relleno o de trazo.
@@ -80,6 +84,7 @@ type Estado struct {
 	AlfaT      float32
 	Modo       Fusion
 	Mascara    *Cobertura
+	SinTK      bool // /TK false (ver letraspisadas.go)
 	Texto      EstadoTexto
 }
 
@@ -130,17 +135,20 @@ type Interprete struct {
 	pila        []Estado
 	recursos    pdf.Dict
 	// Contenido marcado abierto (true si es una sección /OC oculta) y cuántas ocultas hay abiertas.
-	marcas  []bool
-	oculto  int
-	tr      Trazado
-	recPend int // 0 nada, 1 no nulo, 2 par-impar
-	prof    int
-	activos *activo       // ver entrar
-	trabajo *atomic.Int64 // ver gastar
-	pisados *atomic.Int64 // ver trazosolape.go
-	enGlifo bool          // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
-	c       *Caches
-	txt     textoActivo
+	marcas    []bool
+	oculto    int
+	tr        Trazado
+	recPend   int // 0 nada, 1 no nulo, 2 par-impar
+	prof      int
+	activos   *activo       // ver entrar
+	trabajo   *atomic.Int64 // ver gastar
+	pisados   *atomic.Int64 // ver trazosolape.go
+	enGlifo   bool          // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
+	c         *Caches
+	txt       textoActivo
+	guardadas letrasGuardadas // ver letraspisadas.go
+	enTrozos  bool            // un contenido enorme, que se interpreta por trozos: no se buscan recortes vecinos ni letras que se pisen
+	ultRec    *Recorte        // el recorte con el que se ha pintado lo último (ver anotarRecorte)
 	// Para grupos de transparencia: el lienzo donde está todo el dispositivo.
 	pagina IRect
 	// borde: dónde acaba la página en dest, en píxeles (ver escalas), o cero si dest no es el lienzo de la página.
@@ -436,6 +444,7 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 				a.imagenEnLinea(it)
 			}
 			it.liso.vale = false
+			it.ultRec = nil
 			i = it.imagenEnLinea(b, i)
 			if a := it.apunte; a != nil {
 				a.previo = int32(i)
@@ -727,6 +736,12 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	if it.fondo != nil && !opSinPintura(op) {
 		it.pintarFondo()
 	}
+	if len(it.guardadas.l) > 0 && !opSinPintura(op) && !opMuestra(op) {
+		it.pintarGuardadas()
+	}
+	if !opSinPintura(op) {
+		it.anotarRecorte()
+	}
 	if it.pend != nil && !opSinPintura(op) {
 		it.vaciarPend()
 	}
@@ -986,6 +1001,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if it.tr.Vacio() {
 		return
 	}
+	it.anotarRecorte()
 	conLiso := it.liso.vale
 	it.liso.vale = false
 	if it.fondo != nil {
@@ -1517,7 +1533,8 @@ func (it *Interprete) recortar(parImpar bool) {
 		return
 	}
 	// Rectángulo alineado con los píxeles: no hace falta máscara.
-	if q, ok := it.rectanguloRecto(); ok {
+	q, recto := it.rectanguloRecto()
+	if recto {
 		if r, ok := q.alineado(); ok && it.gs.Rec.esRect() {
 			it.gs.Rec = &Recorte{R: r.Interseca(lim)}
 			return
@@ -1526,7 +1543,16 @@ func (it *Interprete) recortar(parImpar bool) {
 			return
 		}
 	}
+	if rc := it.gs.Rec; recto && !rc.esRect() {
+		recto = rc.recto
+		q = q.Interseca(rc.q)
+	}
 	it.sinMarco()
+	defer func() {
+		if rc := it.gs.Rec; rc.dueño == it {
+			rc.recto, rc.q = recto, q
+		}
+	}()
 	if tiempos {
 		t0 := time.Now()
 		ok := it.recortarTramos(parImpar)
@@ -1670,6 +1696,10 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 			} else if sm := d.Dic(v); sm != nil {
 				gs.Mascara = it.mascaraSuave(sm)
 			}
+		case "TK":
+			if b, ok := d.Resolver(v).(bool); ok {
+				gs.SinTK = !b
+			}
 		case "Font":
 			arr := d.Arr(v)
 			if len(arr) == 2 {
@@ -1678,6 +1708,15 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 			}
 		}
 	}
+}
+
+// opMuestra: los que enseñan texto.
+func opMuestra(op []byte) bool {
+	switch string(op) {
+	case "Tj", "TJ", "'", "\"":
+		return true
+	}
+	return false
 }
 
 // opSinPintura: operadores que no pintan nada (no obligan a pintar el relleno aplazado).

@@ -36,6 +36,7 @@ type textoActivo struct {
 	tm, tlm Matriz
 	recorte *Trazado // trazados acumulados para los modos de recorte
 	dentro  bool
+	bloque  int // cuántos BT van
 }
 
 // glifo es el contorno de un glifo en unidades de texto (1 = tamaño de la fuente) y su tinta media.
@@ -1011,10 +1012,13 @@ func (it *Interprete) operadorTexto(op string, ops []operando) {
 	}
 	switch op {
 	case "BT":
+		it.pintarGuardadas()
+		ta.bloque++
 		ta.tm, ta.tlm = Identidad, Identidad
 		ta.dentro = true
 		ta.recorte = nil
 	case "ET":
+		it.pintarGuardadas()
 		ta.dentro = false
 		if ta.recorte != nil {
 			// Recorte con el texto acumulado (modos 4-7).
@@ -1370,21 +1374,33 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	if caja.Pixeles().Interseca(lim).Vacio() && modo < 4 {
 		return
 	}
+	if !it.soloEstado && it.guardarLetra(tr, m, modo, caja.Pixeles()) {
+		return
+	}
+	it.pintarLetra(tr, m, modo, caja.Pixeles(), lim)
+	if modo >= 4 {
+		if ta.recorte == nil {
+			ta.recorte = &Trazado{}
+		}
+		t := transformarTrazado(tr, m)
+		ta.recorte.Ops = append(ta.recorte.Ops, t.Ops...)
+		ta.recorte.P = append(ta.recorte.P, t.P...)
+		ta.recorte.hay = true
+	}
+}
+
+// pintarLetra pinta el relleno y el trazo de una letra, que ocupa caja.
+func (it *Interprete) pintarLetra(tr *Trazado, m Matriz, modo int, caja, lim IRect) {
 	relleno := (modo == 0 || modo == 2 || modo == 4 || modo == 6) && !it.soloEstado
 	trazo := (modo == 1 || modo == 2 || modo == 5 || modo == 6) && !it.soloEstado
 	// El trazo, primero: con transparencia, el relleno no se ve debajo (ver rellenarYTrazar).
 	var covT *Cobertura
 	if trazo {
-		// El ancho de línea está en espacio de usuario: se traza el glifo pasado a usuario.
-		if inv, ok := it.gs.CTM.Inversa(); ok {
-			l := NuevasLineas()
-			Trazar(transformarTrazado(tr, m.Mul(inv)), it.gs.CTM, it.gs.Estilo, l, lim)
-			covT = Rasterizar(l, lim, false)
-		}
+		covT = it.trazoLetra(tr, m, lim)
 	}
 	if relleno && covT == nil {
 		// Sin aplanarla aquí: lo hace cada núcleo al pintar.
-		r := caja.Pixeles()
+		r := caja
 		r.X1++
 		if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, r, false); ok && it.dest.encolarGlifo(tr, m, r, lim, col, it.gs.AlfaR, rec) {
 			relleno = false
@@ -1414,15 +1430,18 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	if covT != nil {
 		it.pintar(it.conRecorte(covT), &it.gs.Trazo, it.gs.AlfaT)
 	}
-	if modo >= 4 {
-		if ta.recorte == nil {
-			ta.recorte = &Trazado{}
-		}
-		t := transformarTrazado(tr, m)
-		ta.recorte.Ops = append(ta.recorte.Ops, t.Ops...)
-		ta.recorte.P = append(ta.recorte.P, t.P...)
-		ta.recorte.hay = true
+}
+
+// trazoLetra es lo que cubre el trazo de una letra. El ancho de línea está en espacio de usuario: se traza el glifo
+// pasado a él.
+func (it *Interprete) trazoLetra(tr *Trazado, m Matriz, lim IRect) *Cobertura {
+	inv, ok := it.gs.CTM.Inversa()
+	if !ok {
+		return nil
 	}
+	l := NuevasLineas()
+	Trazar(transformarTrazado(tr, m.Mul(inv)), it.gs.CTM, it.gs.Estilo, l, lim)
+	return Rasterizar(l, lim, false)
 }
 
 func transformarTrazado(t *Trazado, m Matriz) *Trazado {

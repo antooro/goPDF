@@ -22,6 +22,7 @@ func (it *Interprete) xobjeto(nombre pdf.Name) {
 	switch d.Nombre(s.Dict["Subtype"]) {
 	case "Form":
 		it.formulario(s, nil)
+		it.ultRec = nil
 	case "Image":
 		it.imagen(s)
 	case "PS":

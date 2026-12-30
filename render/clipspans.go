@@ -660,7 +660,10 @@ func (rc *Recorte) cobertura() *Cobertura {
 		rc.Cov = rc.hecho.cobertura()
 	}
 	if rc.Cov != nil && rc.Cov.fb == nil {
-		rc.Cov.fb = &fondoBorde{padre: rc.padre}
+		rc.Cov.fb = &fondoBorde{padre: rc.padre, vecino: rc.vecino, lado: rc.lado}
+		if v := rc.vecino; v != nil {
+			rc.Cov.fb.antes = v.fb.antes + 1
+		}
 	}
 	rc.lista.Store(rc.Cov)
 	return rc.Cov
@@ -802,6 +805,9 @@ func (it *Interprete) aplazarRelleno() {
 
 // vaciarPend pinta la pintura aplazada en el lienzo.
 func (it *Interprete) vaciarPend() {
+	if len(it.guardadas.l) > 0 {
+		it.pintarGuardadas()
+	}
 	p := it.pend
 	if p == nil {
 		return

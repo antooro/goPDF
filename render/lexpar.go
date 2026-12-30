@@ -413,6 +413,8 @@ func (p *pilaFichas) poner(f *fichas) {
 // ejecutarTrozos lee src en paralelo por trozos y los ejecuta en orden. est es su tamaño (o una estimación
 // por arriba, si aún no ha llegado entero).
 func (it *Interprete) ejecutarTrozos(src fuenteCont, est int) {
+	it.enTrozos = true
+	defer func() { it.enTrozos, it.ultRec = false, nil }()
 	marcaIP(-2, "inicio")
 	nh := runtime.NumCPU()
 	// Trozos medianos con un número fijo de búferes que se reciclan: las fichas de un trozo se ejecutan poco
@@ -790,9 +792,11 @@ func (it *Interprete) operadorNums(op uint8, v []float64) {
 		it.rellenar(false)
 		it.finTrazado()
 	case numBT:
+		it.pintarGuardadas()
 		ta := &it.txt
 		ta.tm, ta.tlm = Identidad, Identidad
 		ta.dentro = true
+		ta.bloque++
 		ta.recorte = nil
 	case numTd:
 		if n >= 2 {

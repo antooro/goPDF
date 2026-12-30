@@ -184,7 +184,7 @@ func (it *Interprete) recortarMarco(q Rect, lim IRect) bool {
 		it.marcos[it.sigMarco%len(it.marcos)] = h
 		it.sigMarco++
 	}
-	it.gs.Rec = &Recorte{R: h.caja, marco: h.t, hecho: h, dentro: h.dentro, dueño: it, padre: padreDe(rc)}
+	it.gs.Rec = &Recorte{R: h.caja, marco: h.t, hecho: h, dentro: h.dentro, dueño: it, padre: padreDe(rc), recto: true, q: q}
 	return true
 }
 
@@ -199,7 +199,7 @@ func (it *Interprete) sinMarco() {
 	defer rc.muCov.Unlock()
 	if rc.copia == nil {
 		m := rc.marco
-		rc.copia = &Recorte{R: rc.R, dueño: rc.dueño, compartido: rc.compartido, multihilo: rc.multihilo, padre: rc,
+		rc.copia = &Recorte{R: rc.R, dueño: rc.dueño, compartido: rc.compartido, multihilo: rc.multihilo, padre: rc, recto: rc.recto, q: rc.q,
 			tr: &tramos{sy0: m.sy0, sy1: m.sy1, ini: append([]int32(nil), m.ini...), iv: append([]float64(nil), m.iv...)}}
 	}
 	it.gs.Rec = rc.copia
