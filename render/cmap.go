@@ -12,7 +12,9 @@ type cmap struct {
 	espacios []espacioCod
 	porLargo *indiceEspacios
 	rangos   []rangoCID // ordenados por (n, lo)
+	sinLetra []rangoCID // los de notdef: el CID que se pinta con los códigos que no están en rangos (9.7.6.3)
 	vertical bool
+	predef   string  // con uni, el CMap predefinido del que sale (ver porCID)
 	identico bool    // códigos de dos bytes que ya son el CID
 	uni      decoUni // CMap predefinido que lleva a caracteres (ver fuenteasia.go); da baseUni + r
 	media    int     // ver cidMedia
@@ -27,6 +29,39 @@ type rangoCID struct {
 	n      int
 	lo, hi uint32
 	cid    int
+	fijo   bool // el mismo CID para todos: es de los de notdef
+}
+
+func (e *rangoCID) de(v uint32) int {
+	if e.fijo {
+		return e.cid
+	}
+	return e.cid + int(v-e.lo)
+}
+
+func esVertical(nombre string) bool { return nombre == "V" || strings.HasSuffix(nombre, "-V") }
+
+// partirDe pone en c lo de base donde c no dice nada.
+func (c *cmap) partirDe(base *cmap) {
+	if base == nil {
+		return
+	}
+	c.espacios = append(append([]espacioCod(nil), base.espacios...), c.espacios...)
+	c.rangos = sinSolapes(append(append([]rangoCID(nil), base.rangos...), c.rangos...))
+	c.sinLetra = sinSolapes(append(append([]rangoCID(nil), base.sinLetra...), c.sinLetra...))
+	c.identico, c.uni, c.predef, c.media = base.identico, base.uni, base.predef, base.media
+	c.porLargo = indexarEspacios(c.espacios)
+}
+
+// porCID deja un CMap predefinido con sus tablas de Adobe, que dan el CID de cada código sin pasar por el carácter: es lo
+// que hace falta con la fuente incrustada.
+func (c *cmap) porCID() {
+	if c.uni == nil {
+		return
+	}
+	if t := cmapAdobe(c.predef); t != nil {
+		c.partirDe(t)
+	}
 }
 
 // leerCMap lee /Encoding de una fuente Type0: un nombre predefinido o un CMap incrustado. De los predefinidos
@@ -35,23 +70,33 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	s, ok := d.Resolver(o).(*pdf.Stream)
 	if !ok {
 		n := string(d.Nombre(o))
-		c := &cmap{vertical: n == "V" || strings.HasSuffix(n, "-V"), uni: decodificadorCMap(n), media: cidMedia(n)}
-		c.identico = c.uni == nil
+		c := &cmap{vertical: esVertical(n), uni: decodificadorCMap(n), media: cidMedia(n)}
+		if c.uni != nil {
+			c.predef = n
+		} else if t := cmapAdobe(n); t != nil {
+			*c = *t
+		} else {
+			c.identico = true
+		}
 		return c
 	}
 	c := &cmap{}
+	var base *cmap
 	if u := s.Dict["UseCMap"]; u != nil && prof < 8 {
-		*c = *leerCMap(d, u, prof+1)
-		c.espacios = append([]espacioCod(nil), c.espacios...)
-		c.rangos = append([]rangoCID(nil), c.rangos...)
+		base = leerCMap(d, u, prof+1)
+		c.vertical = base.vertical
 	}
 	if v, ok := pdf.Int(d.Resolver(s.Dict["WMode"])); ok {
 		c.vertical = v == 1
 	}
 	b, _ := pdf.DecodificarAcotado(s, d)
-	c.leer(b)
-	c.rangos = sinSolapes(c.rangos)
+	usa := c.leer(b)
+	if base == nil && usa != "" && prof < 8 {
+		base = leerCMap(d, pdf.Name(usa), prof+1)
+	}
+	c.rangos, c.sinLetra = sinSolapes(c.rangos), sinSolapes(c.sinLetra)
 	c.porLargo = indexarEspacios(c.espacios)
+	c.partirDe(base)
 	return c
 }
 
@@ -125,11 +170,11 @@ func sinSolapes(r []rangoCID) []rangoCID {
 			if hayMas {
 				fin = min(fin, uint64(v[i].lo)-1)
 			}
-			cid := e.cid + int(pos-uint64(e.lo))
-			if u := len(sal) - 1; u >= 0 && sal[u].n == n && uint64(sal[u].hi)+1 == pos && sal[u].cid+int(pos-uint64(sal[u].lo)) == cid {
+			cid := e.de(uint32(pos))
+			if u := len(sal) - 1; u >= 0 && sal[u].n == n && uint64(sal[u].hi)+1 == pos && sal[u].fijo == e.fijo && sal[u].de(uint32(pos)) == cid {
 				sal[u].hi = uint32(fin)
 			} else {
-				sal = append(sal, rangoCID{n, uint32(pos), uint32(fin), cid})
+				sal = append(sal, rangoCID{n, uint32(pos), uint32(fin), cid, e.fijo})
 			}
 			pos = fin + 1
 		}
@@ -145,8 +190,9 @@ func numeroHex(s string) uint32 {
 	return v
 }
 
-// leer interpreta las secciones codespacerange, cidrange y cidchar, y /WMode.
-func (c *cmap) leer(b []byte) {
+// leer interpreta las secciones codespacerange, cidrange, cidchar, notdefrange y notdefchar, y /WMode. Da el nombre del
+// CMap del que parte (usecmap), si lo dice.
+func (c *cmap) leer(b []byte) (usa string) {
 	const maxRangos = 1 << 20
 	seccion := ""
 	var cad []string
@@ -184,12 +230,18 @@ func (c *cmap) leer(b []byte) {
 				c.vertical = n == 1
 				nombre = ""
 			}
-			if len(c.rangos) < maxRangos {
+			if len(c.rangos)+len(c.sinLetra) < maxRangos {
+				var e rangoCID
 				switch {
-				case seccion == "rango" && len(cad) == 2 && len(cad[0]) == len(cad[1]):
-					c.rangos = append(c.rangos, rangoCID{len(cad[0]), numeroHex(cad[0]), numeroHex(cad[1]), n})
-				case seccion == "char" && len(cad) == 1:
-					c.rangos = append(c.rangos, rangoCID{len(cad[0]), numeroHex(cad[0]), numeroHex(cad[0]), n})
+				case (seccion == "rango" || seccion == "notdef") && len(cad) == 2 && len(cad[0]) == len(cad[1]):
+					e = rangoCID{len(cad[0]), numeroHex(cad[0]), numeroHex(cad[1]), n, seccion == "notdef"}
+				case (seccion == "char" || seccion == "notdefchar") && len(cad) == 1:
+					e = rangoCID{len(cad[0]), numeroHex(cad[0]), numeroHex(cad[0]), n, seccion == "notdefchar"}
+				}
+				if e.fijo {
+					c.sinLetra = append(c.sinLetra, e)
+				} else if e.n > 0 {
+					c.rangos = append(c.rangos, e)
 				}
 			}
 			cad = cad[:0]
@@ -205,8 +257,14 @@ func (c *cmap) leer(b []byte) {
 				seccion = "rango"
 			case "begincidchar":
 				seccion = "char"
-			case "endcodespacerange", "endcidrange", "endcidchar":
+			case "beginnotdefrange":
+				seccion = "notdef"
+			case "beginnotdefchar":
+				seccion = "notdefchar"
+			case "endcodespacerange", "endcidrange", "endcidchar", "endnotdefrange", "endnotdefchar":
 				seccion = ""
+			case "usecmap":
+				usa = nombre
 			}
 			cad = cad[:0]
 			nombre = ""
@@ -215,6 +273,7 @@ func (c *cmap) leer(b []byte) {
 			i++
 		}
 	}
+	return usa
 }
 
 // siguiente lee un código al principio de s: su CID y cuántos bytes ocupa.
@@ -239,7 +298,7 @@ func (c *cmap) siguiente(s []byte) (cid, n int) {
 		if c.identico {
 			return int(v), 2
 		}
-		return 0, 2
+		return c.notdef(2, v), 2
 	}
 	var v uint32
 	for n = 1; n <= 4 && n <= len(s); n++ {
@@ -251,7 +310,7 @@ func (c *cmap) siguiente(s []byte) (cid, n int) {
 			if c.identico && n == 2 {
 				return int(v), n
 			}
-			return 0, n
+			return c.notdef(n, v), n
 		}
 	}
 	return 0, min(c.porLargo.corto, len(s)) // código fuera del espacio: se salta
@@ -308,14 +367,21 @@ func (ix *indiceEspacios) tiene(n int, v uint32) bool {
 	return ok
 }
 
-func (c *cmap) buscar(n int, v uint32) (int, bool) {
-	r := c.rangos
+func (c *cmap) buscar(n int, v uint32) (int, bool) { return buscarRango(c.rangos, n, v) }
+
+// notdef da el CID de un código sin letra: el que digan los rangos de notdef, o 0.
+func (c *cmap) notdef(n int, v uint32) int {
+	cid, _ := buscarRango(c.sinLetra, n, v)
+	return cid
+}
+
+func buscarRango(r []rangoCID, n int, v uint32) (int, bool) {
 	k := sort.Search(len(r), func(i int) bool { return r[i].n > n || r[i].n == n && r[i].lo > v })
 	if k == 0 {
 		return 0, false
 	}
 	if e := &r[k-1]; e.n == n && v <= e.hi {
-		return e.cid + int(v-e.lo), true
+		return e.de(v), true
 	}
 	return 0, false
 }

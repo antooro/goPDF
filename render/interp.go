@@ -993,6 +993,27 @@ func quitar(a, b *Cobertura) {
 	}
 }
 
+// quitarTrazo resta del relleno, a, lo que cubre su trazo, b, que se pinta después: a·(1-b). Donde el trazo cubre solo una
+// parte del píxel, al pintarlo encima se lleva también b·alfa de lo que ya hay, que es relleno de la otra parte: se compensa.
+func (it *Interprete) quitarTrazo(a, b *Cobertura) {
+	alfa := it.gs.AlfaT
+	if it.gs.Mascara != nil {
+		alfa = 0 // depende del punto
+	}
+	r := a.R.Interseca(b.R)
+	for y := r.Y0; y < r.Y1; y++ {
+		fa := a.A[(y-a.R.Y0)*a.R.W()+(r.X0-a.R.X0):][:r.W()]
+		fb := b.A[(y-b.R.Y0)*b.R.W()+(r.X0-b.R.X0):]
+		for x := range fa {
+			if k := fb[x]; k >= 1 {
+				fa[x] = 0
+			} else if k > 0 {
+				fa[x] *= (1 - k) / (1 - k*alfa)
+			}
+		}
+	}
+}
+
 func (it *Interprete) rellenar(parImpar bool) {
 	if it.soloEstado {
 		return
@@ -1096,7 +1117,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 		return
 	}
 	if it.hueco != nil {
-		quitar(cov, it.hueco)
+		it.quitarTrazo(cov, it.hueco)
 	}
 	if tiempos {
 		t3 = time.Now()

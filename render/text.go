@@ -1416,7 +1416,7 @@ func (it *Interprete) pintarLetra(tr *Trazado, m Matriz, modo int, caja, lim IRe
 		LineasRelleno(ps, l)
 		if covT != nil && it.trazoTransparente() {
 			if cov := Rasterizar(l, lim, false); cov != nil {
-				quitar(cov, covT)
+				it.quitarTrazo(cov, covT)
 				it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
 			}
 			// Como los rellenos: con pintura lisa el glifo va a la cola y no obliga a pintar lo encolado.

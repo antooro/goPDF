@@ -2,7 +2,10 @@ package render
 
 import (
 	"fmt"
+	"math"
 	"testing"
+
+	"gopdf/pdf"
 )
 
 // Con transparencia, B pinta un solo objeto: bajo el trazo se ve el fondo y no el relleno. Sin ella, nada cambia.
@@ -36,6 +39,23 @@ func TestRellenoYTrazo(t *testing.T) {
 					t.Errorf("%s %s: en x=%d sale %v y debe ser %v", c.op, c.gs, q.x, b[i:i+3], q.v)
 					break
 				}
+			}
+		}
+	}
+}
+
+// Un trazo translúcido que cubre medio píxel: en esa mitad se ve el fondo por debajo, y en la otra, el relleno entero.
+func TestRellenoYTrazoAMedias(t *testing.T) {
+	rec := pdf.Dict{"ExtGState": pdf.Dict{"G": pdf.Dict{"CA": 0.5}, "H": pdf.Dict{"CA": 0.5, "ca": 0.5}}}
+	for gs, bien := range map[string][3]float64{
+		// El borde del trazo cae en x = 12,5. Fondo rojo, relleno verde, trazo azul.
+		"G": {0.25, 0.5, 0.25}, "H": {0.5, 0.25, 0.25},
+	} {
+		l := lienzoCon(40, 20, "1 0 0 rg 0 0 40 20 re f /"+gs+" gs 0 1 0 rg 0 0 1 RG 5 w 10 -20 60 60 re B", rec)
+		for i, v := range bien {
+			if g := float64(l.P[4*(10*40+12)+i]); math.Abs(g-v) > 0.01 {
+				t.Errorf("%s: %v; tenía que ser %v", gs, l.P[4*(10*40+12):][:3], bien)
+				break
 			}
 		}
 	}

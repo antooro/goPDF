@@ -74,6 +74,8 @@ func decodificadorCMap(nombre string) decoUni {
 		e = simplifiedchinese.GB18030
 	case tiene("B5"), tiene("HKscs"):
 		e = traditionalchinese.Big5
+	case n == "KSC":
+		e, siete = korean.EUCKR, true
 	case strings.HasPrefix(n, "KSC") && !tiene("Johab"):
 		e = korean.EUCKR
 	default:
@@ -254,6 +256,9 @@ func (f *Tipo) prepararAsia(d *pdf.Doc, cid pdf.Dict, base string) {
 	}
 	col := coleccionDe(orden)
 	incrustada := f.sf != nil || f.prog != nil
+	if incrustada {
+		f.cm.porCID()
+	}
 	if col == "" || incrustada && f.cm.uni == nil {
 		return
 	}
