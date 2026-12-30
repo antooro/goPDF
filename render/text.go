@@ -475,6 +475,7 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 	}
 	nombres, dichos := codificacionDe(d, fd)
 	simbolica, marcada := false, false // marcada: lo dice /Flags, aunque haya /Encoding
+	conDif := false                    // /Encoding es un diccionario
 	if fd != nil {
 		if desc := d.Dic(fd["FontDescriptor"]); desc != nil {
 			fl, _ := pdf.Int(d.Resolver(desc["Flags"]))
@@ -484,7 +485,7 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		}
 		switch e := d.Resolver(fd["Encoding"]).(type) {
 		case pdf.Dict:
-			simbolica = false
+			simbolica, conDif = false, true
 		case pdf.Name:
 			simbolica = simbolica && !codificacionConocida(string(e))
 		}
@@ -510,6 +511,13 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 				g = f.prog.glifoNombre(nombres[code])
 			}
 			f.gidProg[code] = g
+		}
+	}
+	if c := f.cmaps; c != nil && c.unicode == nil && f.prog == nil {
+		// Sin subtabla Unicode, en una fuente marcada como simbólica los códigos van directos a la (3, 0), o a la (1, 0) si
+		// /Encoding es un diccionario, diga este lo que diga (9.6.5.4). Y si no hay /Encoding, también a la (3, 0).
+		if marcada && (c.simbolos != nil || c.mac != nil && conDif) || c.simbolos != nil && fd != nil && d.Resolver(fd["Encoding"]) == nil {
+			simbolica = true
 		}
 	}
 	f.simbolica = simbolica
@@ -547,7 +555,12 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			}
 		}
 		if g == 0 && r != 0 {
-			g, _ = f.sf.GlyphIndex(&buf, r)
+			if f.cmaps.soloMac() {
+				// sfnt busca en ella el carácter Unicode sin pasarlo a Mac Roman: daría la ˆ por la ö.
+				g = sfnt.GlyphIndex(f.cmaps.runa(r))
+			} else {
+				g, _ = f.sf.GlyphIndex(&buf, r)
+			}
 		}
 		if g == 0 && nombres[code] != "" {
 			// Nombre de glifo en la tabla post de la fuente.

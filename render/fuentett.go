@@ -122,7 +122,7 @@ func rehacerTT(t tablasTT, propias bool) []byte {
 	be.PutUint16(hhea[34:], uint16(nm))
 	hmtx = deTamano(hmtx, 4*nm+2*(ng-nm))
 	cmap, post := t["cmap"], t["post"]
-	if !propias || len(cmap) < 4 {
+	if !propias || len(cmap) < 4 || leerCmapsTT(cmap).vacia() {
 		// Una subtabla (3, 1) de formato 4 con el segmento final obligatorio y nada más.
 		cmap = []byte{0, 0, 0, 1, 0, 3, 0, 1, 0, 0, 0, 12,
 			0, 4, 0, 24, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0, 1, 0, 0}
@@ -286,6 +286,11 @@ func leerCmapsTT(b []byte) *cmapsTT {
 
 // vacia dice si la fuente no trae ninguna subtabla que sirva.
 func (c *cmapsTT) vacia() bool { return c.simbolos == nil && c.mac == nil && c.unicode == nil }
+
+// soloMac dice si la única subtabla que trae la fuente es la de Mac Roman.
+func (c *cmapsTT) soloMac() bool {
+	return c != nil && c.mac != nil && c.simbolos == nil && c.unicode == nil
+}
 
 // simbolo da el glifo de un código de una fuente simbólica: directamente en (3, 0), donde los códigos van
 // sumados a 0xF000 (o 0xF100, 0xF200), o en (1, 0).
