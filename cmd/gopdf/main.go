@@ -18,7 +18,7 @@ import (
 	"gopdf/render"
 )
 
-const version = "0.1.9"
+const version = "0.1.10"
 
 var salida = bufio.NewWriter(os.Stdout)
 
