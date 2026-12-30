@@ -61,7 +61,7 @@ func (it *Interprete) trazoPisado(l *Lineas) ([]Polilinea, bool) {
 }
 
 const (
-	pasadasHondo = 128     // de media por fila, a partir de las que un trazo es hondo
+	pasadasHondo = 128      // de media por fila, a partir de las que un trazo es hondo
 	maxAltoHondo = 16 << 20 // píxeles que suben y bajan sus segmentos: con más, cuesta demasiado
 )
 

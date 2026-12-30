@@ -248,6 +248,16 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 	return h.cov
 }
 
+// sinNada: un contenido con nada más que q, Q y blancos.
+func sinNada(b []byte) bool {
+	for _, c := range b {
+		if c != 'q' && c != 'Q' && !pdf.EsBlanco(c) {
+			return false
+		}
+	}
+	return true
+}
+
 // dibujarMascara dibuja el grupo de sm y lo pasa a opacidades.
 func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	d := it.doc
@@ -275,8 +285,11 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 			if esp != nil && len(v) >= esp.N() && esp.N() > 0 {
 				bc[0], bc[1], bc[2] = esp.RGB(v)
 			}
+		} else if _, ok := esp.(esCMYK); ok && sinNada(it.c.contenido(d, g)) {
+			// Sin /BC, el color inicial del espacio, que es el negro (11.6.5.2), también en CMYK. Pero hay programas que dejan
+			// máscaras con un grupo CMYK vacío, y los demás lectores no las aplican.
+			bc = [3]float32{1, 1, 1}
 		}
-		// Sin /BC, el color inicial del espacio, que es el negro (11.6.5.2): también en CMYK.
 	}
 	tr := it.c.funcion(d, sm["TR"])
 	if d.Nombre(sm["TR"]) == "Identity" || tr != nil && tr.NumSalidas() != 1 {
