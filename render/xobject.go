@@ -40,7 +40,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	}
 	h.txt.tm, h.txt.tlm = Identidad, Identidad
 	h.enGlifo = it.enGlifo
-	h.activos, h.trabajo = it.activos, it.trabajo
+	h.activos, h.trabajo, h.pisados = it.activos, it.trabajo, it.pisados
 	return h
 }
 

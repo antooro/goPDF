@@ -15,6 +15,7 @@ const (
 	lineasTrazo   = 8       // por píxel
 	lineasMirar   = 32      // en todo el trazo, para saber si se pisa
 	maxLadoSolape = 1 << 14 // píxeles
+	maxSegsPagina = 4 << 20 // segmentos corregidos en toda la página: la que más usa, de 2.800, no llega a la mitad
 )
 
 var sinSolapeTrazo = os.Getenv("GOPDF_SINSOLAPETRAZO") != ""
@@ -44,6 +45,18 @@ func trazoPisado(l *Lineas) ([]Polilinea, bool) {
 		t += suma[x]
 	}
 	return ps, u < maxSinSolape*t
+}
+
+// trazoPisado: como la función, mientras la página no haya gastado ya lo que puede costar.
+func (it *Interprete) trazoPisado(l *Lineas) ([]Polilinea, bool) {
+	if it.pisados != nil && it.pisados.Load() > maxSegsPagina {
+		return nil, false
+	}
+	ps, si := trazoPisado(l)
+	if si && it.pisados != nil {
+		it.pisados.Add(int64(len(l.S) / 4))
+	}
+	return ps, si
 }
 
 // escalaCortes: la coma fija de corteLinea con w píxeles de ancho.

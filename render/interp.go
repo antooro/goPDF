@@ -137,6 +137,7 @@ type Interprete struct {
 	prof    int
 	activos *activo       // ver entrar
 	trabajo *atomic.Int64 // ver gastar
+	pisados *atomic.Int64 // ver trazosolape.go
 	enGlifo bool          // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
 	c       *Caches
 	txt     textoActivo
@@ -201,7 +202,7 @@ func (it *Interprete) base() Matriz {
 const profMax = 64
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), pisados: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	it.txt.tm, it.txt.tlm = Identidad, Identidad // hay quien escribe sin BT
 	// Como un q antes del contenido: una Q de más vuelve al estado inicial (y las siguientes no hacen nada).
@@ -1260,7 +1261,7 @@ func (it *Interprete) trazar() {
 	if tiempos {
 		t1 = time.Now()
 	}
-	pisado, sePisa := trazoPisado(l)
+	pisado, sePisa := it.trazoPisado(l)
 	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok && !sePisa {
 		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
 			return
