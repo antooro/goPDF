@@ -125,10 +125,14 @@ type fuenteAsia struct {
 	prog  *programaFuente
 	cmaps *cmapsTT
 	cids  []int32 // CID de cada glifo
+	big5  bool    // Adobe-CNS1: el sistema no trae ninguna con sus CID, solo se sabe qué CID es cada carácter (ver cidBig5)
 }
 
 // cid da el CID de un carácter, 0 si no lo tiene.
 func (f *fuenteAsia) cid(r rune) int {
+	if f != nil && f.big5 {
+		return cidBig5(r)
+	}
 	if f != nil {
 		if g := buscarCmap(f.cmaps.unicode, uint32(r)); g > 0 && g < len(f.cids) {
 			return int(f.cids[g])
@@ -144,6 +148,9 @@ var fuentesAsia struct {
 
 // abrirAsia abre la fuente del sistema de una colección, o nil si no la hay.
 func abrirAsia(coleccion string, serif, negrita bool) *fuenteAsia {
+	if coleccion == "CNS1" {
+		return &fuenteAsia{big5: true}
+	}
 	if runtime.GOOS != "darwin" {
 		return nil
 	}
@@ -259,7 +266,7 @@ func (f *Tipo) prepararAsia(d *pdf.Doc, cid pdf.Dict, base string) {
 	}
 	f.asia = abrirAsia(col, serif, e.negrita)
 	f.media = f.cm.media
-	if !incrustada && f.asia != nil {
+	if !incrustada && f.asia != nil && f.asia.prog != nil {
 		f.prog, f.deAsia = f.asia.prog, true
 	}
 }

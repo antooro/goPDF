@@ -1256,6 +1256,19 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			}
 		}
 	}
+	if a, ok := filtro.(pdf.Array); ok && len(a) > 0 {
+		filtro = a[0]
+	}
+	if f, _ := abreviaturaFiltro(filtro).(pdf.Name); f == "FlateDecode" {
+		// Los datos comprimidos dicen dónde acaban, y dentro también puede haber un «EI».
+		if n := it.largoEnLinea(dic); n >= 0 {
+			if k := pdf.FinFlate(b[ini:], 2*n+1<<16); k > 0 {
+				if e := pdf.SaltarBlancos(b, ini+k); e+1 < len(b) && b[e] == 'E' && b[e+1] == 'I' && (e+2 == len(b) || !pdf.EsRegular(b[e+2])) {
+					desde, fin = e, e
+				}
+			}
+		}
+	}
 	for k := desde; fin < 0 && k+1 < len(b); k++ {
 		if b[k] == 'E' && b[k+1] == 'I' && (k == desde || pdf.EsBlanco(b[k-1])) && (k+2 >= len(b) || pdf.EsBlanco(b[k+2])) && esContenido(b[k+2:]) {
 			fin = k

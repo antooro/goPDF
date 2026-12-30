@@ -198,8 +198,8 @@ func (it *Interprete) base() Matriz {
 	return Identidad
 }
 
-// Profundidad máxima de formularios y patrones anidados.
-const profMax = 64
+// Profundidad máxima de formularios y patrones anidados. La norma no pone tope; lo que cuestan lo mide gastar.
+const profMax = 1024
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
 	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), pisados: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}

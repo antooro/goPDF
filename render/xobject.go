@@ -275,9 +275,8 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 			if esp != nil && len(v) >= esp.N() && esp.N() > 0 {
 				bc[0], bc[1], bc[2] = esp.RGB(v)
 			}
-		} else if _, ok := esp.(esCMYK); ok {
-			bc = [3]float32{1, 1, 1} // sin /BC, las componentes a cero: en CMYK, el papel
 		}
+		// Sin /BC, el color inicial del espacio, que es el negro (11.6.5.2): también en CMYK.
 	}
 	tr := it.c.funcion(d, sm["TR"])
 	if d.Nombre(sm["TR"]) == "Identity" || tr != nil && tr.NumSalidas() != 1 {

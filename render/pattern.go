@@ -121,7 +121,15 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color, r IRect) Fuente {
 	if t == nil {
 		return nil
 	}
-	if sx < 1 || sy < 1 {
+	if (sx < 1) != (sy < 1) {
+		// Más estrecha que un píxel por un lado solo: en ese eje la tesela lleva ya su media (ver aplastar), así que da igual
+		// cuántas celdas se cuenten como una.
+		if sx < 1 {
+			xs *= math.Ceil(1 / sx)
+		} else {
+			ys *= math.Ceil(1 / sy)
+		}
+	} else if sx < 1 {
 		// Celdas menores que un píxel: el color medio.
 		m := t.media
 		if m[3] <= 0 {
@@ -279,7 +287,9 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 		}
 	}
 	t := &tesela{w: w, h: h, px: l.P}
-	if sx < 1 || sy < 1 { // es lo único que se usa (ver fuentePatron)
+	if (sx < 1) != (sy < 1) {
+		t.aplastar(sx < 1)
+	} else if sx < 1 { // es lo único que se usa (ver fuentePatron)
 		var s [4]float64
 		for i := 0; i < len(l.P); i += 4 {
 			for c := range s {
@@ -291,6 +301,27 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 		}
 	}
 	return t
+}
+
+// aplastar pone en cada texel la media de su fila, o la de su columna.
+func (t *tesela) aplastar(filas bool) {
+	n, m, paso, otro := t.h, t.w, 4, 4*t.w
+	if !filas {
+		n, m, paso, otro = t.w, t.h, 4*t.w, 4
+	}
+	for i := range n {
+		var s [4]float64
+		for j := range m {
+			for c, v := range t.px[i*otro+j*paso:][:4] {
+				s[c] += float64(v)
+			}
+		}
+		for j := range m {
+			for c := range s {
+				t.px[i*otro+j*paso+c] = float32(s[c] / float64(m))
+			}
+		}
+	}
 }
 
 // mejorDirecto: las celdas del patrón son grandes, no caen sobre los píxeles (la tesela habría que remuestrearla, y

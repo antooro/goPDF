@@ -1104,6 +1104,7 @@ func buscarBloque(datos []byte, desde, hasta int64) int64 {
 type estadoInf struct {
 	f      inflador
 	prueba []uint16
+	fin    []byte // ver FinFlate
 }
 
 var poolInf = sync.Pool{New: func() any { return new(estadoInf) }}
