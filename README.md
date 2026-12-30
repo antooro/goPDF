@@ -46,13 +46,13 @@ DeviceN, Lab, CalRGB/CalGray), sombreados de todos los tipos (también de malla)
 transparencia, máscaras suaves, modos de fusión, imágenes en línea, texto con fuentes TrueType, OpenType, CFF
 (también CID), Type 1 y Type 3, y contenido opcional (capas OCG y OCMD).
 
-A 30 de diciembre de 2026, en mi Mac, la versión 0.1.11 pasa las 144 páginas de texto de la arena, 238 de sus 239 pruebas
+A 30 de diciembre de 2026, en mi Mac, la versión 0.1.12 pasa las 177 páginas de texto de la arena, 238 de sus 239 pruebas
 de conformidad y los 785 PDFs reales que juzgo aquí. De páginas corrientes pasa 408 de 408 con una semilla y 407 con otra.
 También aguanta los PDFs hostiles y 150 mutaciones de fuzzing sin caerse, sin colgarse y sin quedarse sin memoria.
 
 ## Números
 
-Las pruebas de pdf-arena en un Mac con Apple M5 (10 núcleos), con la versión 0.1.10 y la página a 1008 px (la 0.1.11 va
+Las pruebas de pdf-arena en un Mac con Apple M5 (10 núcleos), con la versión 0.1.10 y la página a 1008 px (la 0.1.12 va
 igual). Mediana de varias veces:
 
 | Prueba | Qué tiene | Tiempo |
