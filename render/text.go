@@ -531,9 +531,20 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 	}
 	if c := f.cmaps; c != nil && c.unicode == nil && f.prog == nil {
 		// Sin subtabla Unicode, en una fuente marcada como simbólica los códigos van directos a la (3, 0), o a la (1, 0) si
-		// /Encoding es un diccionario, diga este lo que diga (9.6.5.4). Y si no hay /Encoding, también a la (3, 0).
-		if marcada && (c.simbolos != nil || c.mac != nil && conDif) || c.simbolos != nil && fd != nil && d.Resolver(fd["Encoding"]) == nil {
+		// /Encoding es un diccionario o los glifos no tienen nombre, diga /Encoding lo que diga (9.6.5.4). Y si no hay
+		// /Encoding, también a la (3, 0).
+		if marcada && (c.simbolos != nil || c.mac != nil && (conDif || !c.conNombres())) || c.simbolos != nil && fd != nil && d.Resolver(fd["Encoding"]) == nil {
 			simbolica = true
+		}
+	}
+	if c := f.cmaps; f.prog == nil && !f.susti && c != nil && fd != nil && d.Resolver(fd["Encoding"]) == nil &&
+		(c.vacia() && c.conNombres() || c.unicode != nil && !marcada) {
+		// Una TrueType incrustada sin /Encoding, con cmap Unicode o solo con los nombres de los glifos: los códigos se leen
+		// como WinAnsi. En las que no van incrustadas, como StandardEncoding.
+		for code, u := range winAnsi {
+			if nombres[code] = ""; u != 0 {
+				nombres[code] = nombreDeRuna(rune(u))
+			}
 		}
 	}
 	f.simbolica = simbolica
@@ -593,7 +604,7 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			if g == 0 && (marcada || r == 0 || f.cmaps.unicode == nil) {
 				g = sfnt.GlyphIndex(f.cmaps.simbolo(code))
 			}
-			if g == 0 && f.cmaps.vacia() && code < f.sf.NumGlyphs() {
+			if g == 0 && f.cmaps.vacia() && !f.cmaps.conNombres() && code < f.sf.NumGlyphs() {
 				g = sfnt.GlyphIndex(code) // sin cmap ni nombres: los códigos son los glifos
 			}
 		}

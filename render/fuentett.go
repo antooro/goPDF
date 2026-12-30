@@ -292,6 +292,22 @@ func (c *cmapsTT) soloMac() bool {
 	return c != nil && c.mac != nil && c.simbolos == nil && c.unicode == nil
 }
 
+// mandaSimbolos dice si la (3, 0) sirve: si tiene glifo para alguna letra o cifra.
+func (c *cmapsTT) mandaSimbolos() bool {
+	for code := uint32(0x21); c.simbolos != nil && code < 0x7F; code++ {
+		if buscarCmap(c.simbolos, 0xF000+code) != 0 || buscarCmap(c.simbolos, code) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// conNombres dice si la tabla post da nombre a los glifos.
+func (c *cmapsTT) conNombres() bool {
+	p := c.tt["post"]
+	return len(p) >= 32 && (binary.BigEndian.Uint32(p) == 0x10000 || binary.BigEndian.Uint32(p) == 0x20000)
+}
+
 // simbolo da el glifo de un código de una fuente simbólica: directamente en (3, 0), donde los códigos van
 // sumados a 0xF000 (o 0xF100, 0xF200), o en (1, 0).
 func (c *cmapsTT) simbolo(code int) int {
@@ -300,7 +316,7 @@ func (c *cmapsTT) simbolo(code int) int {
 			return g
 		}
 	}
-	if g := buscarCmap(c.mac, uint32(code)); g != 0 {
+	if g := buscarCmap(c.mac, uint32(code)); g != 0 && !c.mandaSimbolos() { // las dos no se mezclan
 		return g
 	}
 	if g := buscarCmap(c.unicode, uint32(0xF000+code)); g != 0 {
@@ -311,6 +327,12 @@ func (c *cmapsTT) simbolo(code int) int {
 
 // runa da el glifo de un carácter, en la subtabla Unicode o en la de Mac Roman.
 func (c *cmapsTT) runa(r rune) int {
+	if r == 0xAD { // en WinAnsi es otro guion (anexo D.2, nota 6)
+		if g := buscarCmap(c.unicode, 0xAD); g != 0 {
+			return g
+		}
+		r = '-'
+	}
 	if g := buscarCmap(c.unicode, uint32(r)); g != 0 {
 		return g
 	}

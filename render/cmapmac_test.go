@@ -21,8 +21,13 @@ func cmapDeCodigos(plataforma, codif, primero uint16, glifo func(code int) int) 
 	return b
 }
 
-func tipoTT(cmap []byte, marcas int, codif any) *Tipo {
+func tipoTT(cmap []byte, marcas int, codif any) *Tipo { return tipoTTPost(cmap, marcas, codif, true) }
+
+func tipoTTPost(cmap []byte, marcas int, codif any, nombres bool) *Tipo {
 	t := leerTablasTT(goregular.TTF)
+	if !nombres {
+		t["post"] = append([]byte{0, 3, 0, 0}, make([]byte, 28)...)
+	}
 	t["cmap"] = cmap
 	s := &pdf.Stream{Raw: montarTT(t, 0), Dict: pdf.Dict{}}
 	fd := pdf.Dict{"Type": pdf.Name("Font"), "Subtype": pdf.Name("TrueType"), "BaseFont": pdf.Name("ABCDEF+Prueba"),
@@ -60,5 +65,53 @@ func TestLetrasDeCadaCodigo(t *testing.T) {
 		if hay, quiero := int(f.gid[x.code]), uni.runa(x.quiero); quiero == 0 || hay != quiero {
 			t.Errorf("%s: el glifo %d, y el de %c es el %d", x.que, hay, x.quiero, quiero)
 		}
+	}
+}
+
+// Lo que se mira cuando faltan nombres, o cuando una fuente trae dos subtablas.
+func TestLetrasSinMezclar(t *testing.T) {
+	uni := leerCmapsTT(leerTablasTT(goregular.TTF)["cmap"])
+	mac := func(c int) int { return uni.runa(rune(macRoman[c])) }
+	win := func(c int) int {
+		if winAnsi[c] == 0 {
+			return 0
+		}
+		return uni.runa(rune(winAnsi[c]))
+	}
+	// Simbólica, solo Mac Roman y sin nombres: los códigos van directos aunque /Encoding diga WinAnsi.
+	f := tipoTTPost(cmapDeCodigos(1, 0, 0, mac), 4, pdf.Name("WinAnsiEncoding"), false)
+	for _, c := range []int{0x80, 0x9A, 0xE8} {
+		if int(f.gid[c]) != mac(c) {
+			t.Errorf("sin nombres, %#x: glifo %d, no %d", c, f.gid[c], mac(c))
+		}
+	}
+	// Sin cmap ni /Encoding, con nombres: WinAnsi.
+	f = tipoTT([]byte{0, 0, 0, 0}, 32, nil)
+	for _, c := range []int{0x80, 0xE9, 0xF1} {
+		if int(f.gid[c]) != win(c) {
+			t.Errorf("solo nombres, %#x: glifo %d, no %d", c, f.gid[c], win(c))
+		}
+	}
+	// Con cmap Unicode y sin /Encoding, también.
+	f = tipoTT(leerTablasTT(goregular.TTF)["cmap"], 32, nil)
+	for _, c := range []int{0x80, 0xE9, 0xF1} {
+		if int(f.gid[c]) != win(c) {
+			t.Errorf("sin /Encoding, %#x: glifo %d, no %d", c, f.gid[c], win(c))
+		}
+	}
+	// El guion de 0xAD, en una fuente que solo trae Mac Roman.
+	f = tipoTT(cmapDeCodigos(1, 0, 0, mac), 32, pdf.Name("WinAnsiEncoding"))
+	if int(f.gid[0xAD]) != uni.runa('-') {
+		t.Errorf("0xAD: glifo %d, no el del guion", f.gid[0xAD])
+	}
+	// Con la (1, 0) y la (3, 0), un código que no está en la (3, 0) no se busca en la otra.
+	b := cmapDeCodigos(1, 0, 0, mac)
+	s := leerCmapsTT(cmapDeCodigos(3, 0, 0xF000, win))
+	s.mac = leerCmapsTT(b).mac
+	if g := s.simbolo(0x81); g != 0 || mac(0x81) == 0 {
+		t.Errorf("0x81 no está en la (3, 0), y sale el glifo %d", g)
+	}
+	if s.simbolo(0xE9) != win(0xE9) {
+		t.Error("0xE9 no sale de la (3, 0)")
 	}
 }
