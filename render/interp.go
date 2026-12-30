@@ -1269,7 +1269,11 @@ func (it *Interprete) trazar() {
 	if tiempos {
 		t1 = time.Now()
 	}
-	pisado, sePisa := it.trazoPisado(l)
+	hondo := it.trazoHondo(l)
+	pisado, sePisa := []Polilinea(nil), hondo != nil
+	if !sePisa {
+		pisado, sePisa = it.trazoPisado(l)
+	}
 	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok && !sePisa {
 		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
 			return
@@ -1281,7 +1285,9 @@ func (it *Interprete) trazar() {
 	if cov == nil {
 		return
 	}
-	if sePisa {
+	if hondo != nil {
+		cubrirHondo(hondo, cov)
+	} else if sePisa {
 		quitarPisado(pisado, cov)
 	}
 	if tiempos {

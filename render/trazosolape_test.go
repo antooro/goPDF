@@ -1,6 +1,7 @@
 package render
 
 import (
+	"gopdf/pdf"
 	"math"
 	"math/rand"
 	"testing"
@@ -49,5 +50,22 @@ func TestTrazoSinPisar(t *testing.T) {
 	Trazar(&tr, Matriz{1, 0, 0, 1, 0, 0}, Estilo{Ancho: 0.4, Inglete: 10}, l)
 	if _, si := trazoPisado(l); si {
 		t.Error("una línea que no se cruza no se pisa")
+	}
+}
+
+// Un trazo repasado miles de veces: fuera de él no queda nada, y dentro está lleno.
+func TestTrazoHondo(t *testing.T) {
+	c := []byte("0 0 1 RG 12 w 1 J 1 j 40 40 m ")
+	for range 4000 {
+		c = append(c, "160 75.3 l 52.7 161.1 l 40 40 l "...)
+	}
+	l := NuevoLienzo(IRect{0, 0, 200, 200})
+	it := nuevoInterprete(&pdf.Doc{}, l, Identidad, nil, pdf.Dict{}, NuevasCaches(), IRect{0, 0, 200, 200})
+	it.Ejecutar(append(c, 'S'))
+	l.vaciarCola()
+	for _, p := range [][3]float32{{100, 20, 0}, {20, 60, 0}, {180, 75, 0}, {80, 90, 0}, {130, 130, 0}, {100, 57, 1}, {46, 100, 1}} {
+		if a := l.P[4*(int(p[1])*200+int(p[0]))+3]; a != p[2] {
+			t.Errorf("en (%g, %g): %g en vez de %g", p[0], p[1], a, p[2])
+		}
 	}
 }

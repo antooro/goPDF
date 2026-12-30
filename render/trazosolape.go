@@ -1,6 +1,7 @@
 package render
 
 import (
+	"math"
 	"os"
 	"slices"
 )
@@ -59,6 +60,42 @@ func (it *Interprete) trazoPisado(l *Lineas) ([]Polilinea, bool) {
 	return ps, si
 }
 
+const (
+	pasadasHondo = 128     // de media por fila, a partir de las que un trazo es hondo
+	maxAltoHondo = 16 << 20 // píxeles que suben y bajan sus segmentos: con más, cuesta demasiado
+)
+
+// trazoHondo dice si un trazo se repasa tantas veces que la suma de sus áreas, en float32, ya no se anula donde debe: quedan
+// rayas a los lados. Entonces las da como polilíneas de segmentos sueltos, y hay que rehacer la cobertura (ver cubrirHondo).
+func (it *Interprete) trazoHondo(l *Lineas) []Polilinea {
+	n := len(l.S)
+	for _, t := range l.Trozos {
+		n += len(t)
+	}
+	if n/4 < minSegsSolape || sinSolapeTrazo {
+		return nil
+	}
+	trozos := append([][]float64{l.S}, l.Trozos...)
+	alto, y0, y1 := 0., math.Inf(1), math.Inf(-1)
+	for _, s := range trozos {
+		for i := 0; i+3 < len(s); i += 4 {
+			alto += math.Abs(s[i+3] - s[i+1])
+			y0, y1 = min(y0, s[i+1], s[i+3]), max(y1, s[i+1], s[i+3])
+		}
+	}
+	if !(alto > 2*pasadasHondo*(y1-y0+1)) || alto > maxAltoHondo || y1-y0 > maxLadoSolape {
+		return nil
+	}
+	if it.pisados != nil && (it.pisados.Load() > maxSegsPagina || it.pisados.Add(int64(alto)/8) < 0) {
+		return nil
+	}
+	var ps []Polilinea
+	for _, s := range trozos {
+		ps = append(ps, Polilinea{P: s, Sueltas: true})
+	}
+	return ps
+}
+
 // escalaCortes: la coma fija de corteLinea con w píxeles de ancho.
 func escalaCortes(w int) float32 {
 	escala := float32(1)
@@ -69,7 +106,12 @@ func escalaCortes(w int) float32 {
 }
 
 // quitarPisado le quita a cov, la cobertura de ps con las áreas sumadas, lo que cuenta de más donde ps se pisa.
-func quitarPisado(ps []Polilinea, cov *Cobertura) {
+func quitarPisado(ps []Polilinea, cov *Cobertura) { corregirPisado(ps, cov, false) }
+
+// cubrirHondo pone en cov lo que cubre ps, medido en esas líneas y nada más.
+func cubrirHondo(ps []Polilinea, cov *Cobertura) { corregirPisado(ps, cov, true) }
+
+func corregirPisado(ps []Polilinea, cov *Cobertura, hondo bool) {
 	r := cov.R
 	w, h := r.W(), r.H()
 	escala := escalaCortes(w)
@@ -89,6 +131,12 @@ func quitarPisado(ps []Polilinea, cov *Cobertura) {
 						aux = make([]corteLinea, 2*len(c))
 					}
 					unirLinea(ordenarCortes(c, aux), escala, union, suma)
+				}
+				if hondo {
+					for x := range w {
+						cov.A[y*w+x] = min(union[x]/lineasTrazo, 1)
+					}
+					continue
 				}
 				for x, a := range cov.A[y*w:][:w] {
 					u, s := union[x]/lineasTrazo, suma[x]/lineasTrazo
