@@ -143,7 +143,7 @@ mediciones, en sesiones guiadas por su autor.
 
 ## Licencia
 
-MIT (ver [`LICENSE`](LICENSE)). `golang.org/x/image` y `golang.org/x/text` son BSD-3-Clause.
+MIT (ver [`LICENSE`](LICENSE)). `golang.org/x/image` y `golang.org/x/text` son BSD-3-Clause, y también las tablas de Adobe de `render/agl.go`, `render/cns1.go` y `render/verticales.go`.
 
 El gopher del logo es un dibujo basado en el gopher de Go, diseñado por [Renee French](https://reneefrench.blogspot.com/)
 y publicado bajo la licencia [Creative Commons Atribución 4.0](https://creativecommons.org/licenses/by/4.0/).

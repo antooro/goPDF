@@ -1590,6 +1590,9 @@ func runaDeNombre(n string) rune {
 	if r, ok := nombresGlifo[n]; ok {
 		return r
 	}
+	if r := runaAGL(n); r != 0 {
+		return r
+	}
 	if i := strings.IndexByte(n, '.'); i > 0 { // a.sc, one.alt
 		return runaDeNombre(n[:i])
 	}
