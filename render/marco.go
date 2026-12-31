@@ -29,6 +29,23 @@ const pocasPreguntas = 8
 
 // lleno dice si un recorte con cualquier forma cubre enteros los píxeles r.
 func (rc *Recorte) lleno(r IRect) bool {
+	// Lo de siempre, millones de veces por página: un punto dentro de un recorte ya calculado.
+	if f := rc.filas.Load(); f != nil && f.cov == rc.lista.Load() && r.X0 < r.X1 && r.Y0 < r.Y1 {
+		c, m := &f.cov.R, &rc.R
+		if r.X0 >= max(c.X0, m.X0) && r.X1 <= min(c.X1, m.X1) && r.Y0 >= max(c.Y0, m.Y0) && r.Y1 <= min(c.Y1, m.Y1) {
+			x0, x1, y := int32(r.X0-c.X0), int32(r.X1-c.X0), r.Y0
+			for y < r.Y1 && f.x[y-c.Y0][0] <= x0 && x1 <= f.x[y-c.Y0][1] {
+				y++
+			}
+			if y == r.Y1 {
+				return true
+			}
+		}
+	}
+	return rc.llenoDespacio(r)
+}
+
+func (rc *Recorte) llenoDespacio(r IRect) bool {
 	if h := rc.holgada; !h.Vacio() {
 		if r = r.Interseca(h); r.Interseca(rc.R) != r {
 			return r.Vacio()

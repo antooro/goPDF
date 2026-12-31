@@ -1013,10 +1013,13 @@ func (it *Interprete) finTrazado() {
 // Recorte.ops) las aplica antes: su caja es solo aproximada, y al preguntarle por su forma se estrecha; lo que queda entre
 // las dos parecería libre de recorte.
 func (it *Interprete) limite() IRect {
-	if rc := it.gs.Rec; rc != nil && len(rc.ops) > 0 {
-		rc.tramos()
+	if rc := it.gs.Rec; rc != nil {
+		if len(rc.ops) > 0 {
+			rc.tramos()
+		}
+		return it.dest.R.Interseca(rc.R)
 	}
-	return it.limiteHolgado()
+	return it.dest.R
 }
 
 // limiteHolgado contiene a limite, sin aplicar nada: para descartar lo que cae fuera.
