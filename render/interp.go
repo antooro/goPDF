@@ -182,8 +182,9 @@ type Interprete struct {
 	trabajo   *atomic.Int64 // ver gastar
 	vistos    *sync.Map     // contenidos anidados que ya se han ejecutado
 	pisados   *cuentaPisados
-	enTiras   bool // ver bytesNivel
-	enGlifo   bool // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
+	fundido   *cuentaFundido // ver patronConFondo
+	enTiras   bool           // ver bytesNivel
+	enGlifo   bool           // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
 	c         *Caches
 	txt       textoActivo
 	guardadas letrasGuardadas // ver letraspisadas.go
@@ -260,7 +261,7 @@ const profMax = 1024
 const profHonda = 5
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), vistos: new(sync.Map), pisados: new(cuentaPisados), directas: map[*pdf.Stream]float64{}}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), vistos: new(sync.Map), pisados: new(cuentaPisados), fundido: &cuentaFundido{tope: maxFundido}, directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	it.txt.tm, it.txt.tlm = Identidad, Identidad // hay quien escribe sin BT
 	// Como un q antes del contenido: una Q de más vuelve al estado inicial (y las siguientes no hacen nada).
@@ -737,7 +738,10 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			if !ok {
 				return // solo hay patrones en el espacio /Pattern
 			}
-			col.Patron = it.patron(pdf.Name(ops[len(ops)-1].s))
+			p := it.patron(pdf.Name(ops[len(ops)-1].s))
+			if p == nil {
+				return // no está o no vale: sigue el color que había, como hacen los demás lectores
+			}
 			ops = ops[:len(ops)-1]
 			if pe.base != nil {
 				v := []float64{}
@@ -747,16 +751,15 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 					}
 				}
 				if len(v) < pe.base.N() {
-					if p := col.Patron; p != nil && p.Tipo != 2 {
-						if pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"])); pt == 2 {
-							col.Patron = nil // le falta el color
-						}
+					if pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"])); p.Tipo == 2 || pt != 2 {
+						col.Patron = p // no le hace falta el color
 					}
 					return
 				}
 				col.C = v
 				col.r, col.g, col.b = conIntento(pe.base, gs.Intento).RGB(v)
 			}
+			col.Patron = p
 			return
 		}
 		// Búfer del intérprete, no de la pila: por la interfaz del espacio se escaparía, y serían 256 bytes
@@ -1685,6 +1688,10 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 	}
 	var f Fuente
 	if col.Patron != nil {
+		if it.patronConFondo(col.Patron, cov.R) {
+			it.pintarPatronConFondo(cov, col.Patron, col, alfa)
+			return
+		}
 		if it.mejorDirecto(col.Patron, cov.R) {
 			it.pintarPatronDirecto(cov, col.Patron, col, alfa)
 			return

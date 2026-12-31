@@ -26,6 +26,8 @@ const (
 	usoFundidos
 	usoNiveles
 	usoMascaras
+	usoPeso
+	usoPatrones
 )
 
 func (c *Caches) uso(recursos pdf.Dict, que uint8, mirar func() int) int {
@@ -46,6 +48,55 @@ func (c *Caches) uso(recursos pdf.Dict, que uint8, mirar func() int) int {
 	}
 	c.usos[k] = valorUso{recursos, n}
 	c.mu.Unlock()
+	return n
+}
+
+// pesoDentro: octetos de los formularios y patrones que se pueden ejecutar desde esos recursos, más o menos. Un patrón pesa
+// más: hay que hacer su tesela, o sus celdas.
+func (it *Interprete) pesoDentro(recursos pdf.Dict) int {
+	return it.c.uso(recursos, usoPeso, func() int { return pesoDentro(it.doc, recursos, map[*pdf.Stream]bool{}) })
+}
+
+// patronesFundidos dice si desde esos recursos se puede llegar a un patrón de mosaico con modos de fusión.
+func (it *Interprete) patronesFundidos(recursos pdf.Dict) bool {
+	return it.c.uso(recursos, usoPatrones, func() int { return siEs(it.hayPatronesFundidos(recursos, map[*pdf.Stream]bool{})) }) != 0
+}
+
+func (it *Interprete) hayPatronesFundidos(recursos pdf.Dict, vistos map[*pdf.Stream]bool) bool {
+	d := it.doc
+	for _, k := range []pdf.Name{"XObject", "Pattern"} {
+		for _, v := range d.Dic(recursos[k]) {
+			s := d.Str(v)
+			if s == nil || vistos[s] || d.Nombre(s.Dict["Subtype"]) == "Image" {
+				continue
+			}
+			if len(vistos) >= maxVistos {
+				return true // no se sabe
+			}
+			vistos[s] = true
+			r := d.Dic(s.Dict["Resources"])
+			if k == "Pattern" && it.usaFusion(r) || it.hayPatronesFundidos(r, vistos) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func pesoDentro(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) (n int) {
+	for _, k := range []pdf.Name{"XObject", "Pattern"} {
+		for _, v := range d.Dic(recursos[k]) {
+			s := d.Str(v)
+			if s == nil || vistos[s] || len(vistos) >= 1000 || d.Nombre(s.Dict["Subtype"]) == "Image" {
+				continue
+			}
+			vistos[s] = true
+			n += 4*len(s.Raw) + pesoDentro(d, d.Dic(s.Dict["Resources"]), vistos)
+			if k == "Pattern" {
+				n += 1 << 14
+			}
+		}
+	}
 	return n
 }
 

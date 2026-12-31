@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"gopdf/pdf"
 )
@@ -48,10 +49,27 @@ func (it *Interprete) patron(nombre pdf.Name) *Patron {
 		if p.Sh == nil {
 			return nil
 		}
-	} else if st == nil {
+	} else if p.Tipo != 1 || st == nil {
 		return nil
 	}
 	return p
+}
+
+// patronesEn: el dispositivo pasa a ser el de antes por m, y los patrones que se heredan se quedan donde estaban.
+func (gs *Estado) patronesEn(m Matriz) {
+	for _, col := range []*Color{&gs.Relleno, &gs.Trazo} {
+		if col.Patron != nil {
+			p := *col.Patron
+			p.Base = p.Base.Mul(m)
+			col.Patron = &p
+		}
+	}
+}
+
+// heredaPatron: lo que se dibuje con el estado actual puede usar un patrón de fuera, que no se mueve con el dibujo: no vale
+// hacerlo una vez y copiarlo en otros sitios.
+func (it *Interprete) heredaPatron() bool {
+	return it.gs.Relleno.Patron != nil || it.gs.Trazo.Patron != nil
 }
 
 // formaPatron: qué es la opacidad de lo que pinta p (nil, un color).
@@ -88,7 +106,8 @@ type tesela struct {
 // fuentePatron devuelve la fuente de color de un patrón para pintar dentro de r, o nil si hay que dibujarlo directamente.
 func (it *Interprete) fuentePatron(p *Patron, col *Color, r IRect) Fuente {
 	D := p.M.Mul(p.Base)
-	if !D.Finita() {
+	inv, ok := D.Inversa()
+	if !ok || !D.Finita() {
 		return nil
 	}
 	if p.Tipo == 2 {
@@ -107,7 +126,7 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color, r IRect) Fuente {
 			r, g, b := sh.Esp.RGB(sh.Fondo[:n])
 			f = &fuenteConFondo{f: f, r: r, g: g, b: b}
 		}
-		if inv, ok := D.Inversa(); ok && f != nil && len(sh.Caja) >= 4 {
+		if f != nil && len(sh.Caja) >= 4 {
 			f = &fuenteRecortada{f: f, inv: inv, x0: min(sh.Caja[0], sh.Caja[2]), y0: min(sh.Caja[1], sh.Caja[3]),
 				x1: max(sh.Caja[0], sh.Caja[2]), y1: max(sh.Caja[1], sh.Caja[3])}
 		}
@@ -158,10 +177,6 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color, r IRect) Fuente {
 			return &fuenteVacia{}
 		}
 		return &fuenteMedia{r: m[0] / m[3], g: m[1] / m[3], b: m[2] / m[3], a: m[3]}
-	}
-	inv, ok := D.Inversa()
-	if !ok {
-		return nil
 	}
 	f := &fuenteTesela{t: t, inv: inv, bx0: bx0, by0: by0, xs: xs, ys: ys}
 	f.alinear()
@@ -267,7 +282,25 @@ func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs
 	defer it.salir()
 	return copiaBandas(it, it.c.teselas, k, func() *tesela {
 		return it.dibujarTesela(p, col, pt, bx0, by0, xs, ys, sx, sy)
-	}, func(t *tesela) { t.pag = it.c.pag })
+	}, func(t *tesela) {
+		if t.pag == 0 {
+			it.c.guardada(t)
+		}
+		t.pag = it.c.pag
+	})
+}
+
+// maxPesoTeselas: con miles de patrones distintos en una página las teselas pasarían de varios gigas.
+const maxPesoTeselas = 1 << 29
+
+// guardada cuenta una tesela nueva, con c.mu cogido. Si ya ocupan demasiado se sueltan todas: se harán otra vez las que
+// hagan falta.
+func (c *Caches) guardada(t *tesela) {
+	n := 2 * 4 * cap(t.px) // con la filtrada
+	if c.pesoTes += n; c.pesoTes > maxPesoTeselas {
+		clear(c.teselas)
+		c.pesoTes = n
+	}
 }
 
 // medidaTesela da el tamaño de la tesela de una celda de sx x sy píxeles y la matriz que lleva el patrón a ella.
@@ -292,6 +325,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 		i0, i1 = celdasCerca(i0, i1, bx0/xs)
 		j0, j1 = celdasCerca(j0, j1, by0/ys)
 	}
+	fundido := fundidoCopia()
 	for i := i0; i < i1; i++ {
 		for j := j0; j < j1; j++ {
 			ctm := Matriz{1, 0, 0, 1, i * xs, j * ys}.Mul(T)
@@ -304,7 +338,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 			h := it.subinterprete(l, gs, p.Recursos)
 			h.colorFijo = pt == 2
 			h.baseFija = &ctm
-			h.enCopia = true
+			h.enCopia, h.fundido = true, fundido
 			h.colorFijo = pt == 2 // solo da la forma (8.7.3.3)
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)
@@ -869,25 +903,44 @@ func (f *fuenteTesela) filtrar() *tesela {
 		// Siempre en el mismo orden: el redondeo no puede depender del de un mapa.
 		slices.SortFunc(tomas, func(a, b toma) int { return a.dist - b.dist })
 		r := &tesela{w: t.w, h: t.h, px: make([]float32, len(t.px))}
+		// ampliar deja en amp las filas [y0, y0+n) con las de alrededor.
+		ampliar := func(amp []float32, y0, n int) {
+			for y := range n + 2*my {
+				fila := t.px[4*modEntero(int64(y0+y-my), t.h)*t.w:][:4*t.w]
+				o := amp[4*y*aw:][:4*aw]
+				for x := modEntero(int64(-mx), t.w); len(o) > 0; x = 0 {
+					o = o[copy(o, fila[4*x:]):]
+				}
+			}
+		}
+		// Por trozos que quepan en la caché, cada uno con sus filas de alrededor. Si con ellas ya es casi toda la tesela, una
+		// ampliación para todos: cada hilo con la suya serían gigas.
+		trozo := max(2*my, 32)
+		var entera []float32
+		if my > 32 && 8*my > t.h {
+			entera = tomarPix(4*aw*(t.h+2*my), false)
+			ampliar(entera, 0, t.h)
+		}
 		paralelo(0, t.h, t.w*t.h*len(tomas)/8, func(ya, yb int) {
-			// Por trozos que quepan en la caché, cada uno con sus filas de alrededor.
-			trozo := max(2*my, 32)
+			if entera != nil {
+				for y := ya; y < yb; y++ {
+					convolucionar(r.px[4*y*t.w:][:4*t.w], entera, 4*((y+my)*aw+mx), tomas)
+				}
+				return
+			}
 			amp := tomarPix(4*aw*(trozo+2*my), false)
 			for ; ya < yb; ya += trozo {
 				n := min(trozo, yb-ya)
-				for y := range n + 2*my {
-					fila := t.px[4*modEntero(int64(ya+y-my), t.h)*t.w:][:4*t.w]
-					o := amp[4*y*aw:][:4*aw]
-					for x := modEntero(int64(-mx), t.w); len(o) > 0; x = 0 {
-						o = o[copy(o, fila[4*x:]):]
-					}
-				}
+				ampliar(amp, ya, n)
 				for y := range n {
 					convolucionar(r.px[4*(ya+y)*t.w:][:4*t.w], amp, 4*((y+my)*aw+mx), tomas)
 				}
 			}
 			(&Lienzo{P: amp}).Liberar()
 		})
+		if entera != nil {
+			(&Lienzo{P: entera}).Liberar()
+		}
 		t.mu.Lock()
 		t.fina = r
 		t.mu.Unlock()
@@ -981,11 +1034,15 @@ func (l *Lineas) caja(r Rect, m Matriz) {
 	}
 }
 
-// junta es la parte c de un píxel de l que toca a una celda, y dentro el píxel más cercano de la celda sin borde.
+// junta es la parte c de un píxel de l que toca a una celda, y dentro el píxel más cercano de la celda sin borde, o un
+// número negativo si cae fuera de lo que se pinta.
 type junta struct {
 	pix, dentro int32
 	c           float32
 }
+
+// otraFila en junta.dentro: cae por encima o por debajo de lo que se pinta, y en una banda puede ser de la de al lado.
+const otraFila = -2
 
 // juntasCelda añade los píxeles de zona que cruza el borde de la celda caja (en el espacio de m).
 func juntasCelda(js []junta, l *Lienzo, zona IRect, caja Rect, m, inv Matriz) []junta {
@@ -1034,9 +1091,13 @@ func juntasCelda(js []junta, l *Lienzo, zona IRect, caja Rect, m, inv Matriz) []
 		u, v := inv.Aplicar(float64(x)+0.5, float64(y)+0.5)
 		u, v = m.Aplicar(max(d.X0, min(u, d.X1)), max(d.Y0, min(v, d.Y1)))
 		i, j := int(math.Floor(u)), int(math.Floor(v))
+		dentro := int32(-1)
 		if i >= zona.X0 && i < zona.X1 && j >= zona.Y0 && j < zona.Y1 {
-			js = append(js, junta{int32((y-l.R.Y0)*w + x - l.R.X0), int32((j-l.R.Y0)*w + i - l.R.X0), c})
+			dentro = int32((j-l.R.Y0)*w + i - l.R.X0)
+		} else if j < zona.Y0 || j >= zona.Y1 {
+			dentro = otraFila
 		}
+		js = append(js, junta{int32((y-l.R.Y0)*w + x - l.R.X0), dentro, c})
 	}
 	return js
 }
@@ -1049,16 +1110,26 @@ func (l *Lienzo) unirJuntas(js []junta, fondo [][4]float32) {
 	l.ultimo = nil
 	nuevos := make([][4]float32, len(js))
 	for i := 0; i < len(js); {
-		k, total := i, float32(0)
+		k, total, visto := i, float32(0), float32(0)
 		var o [4]float32
 		for ; k < len(js) && js[k].pix == js[i].pix; k++ {
 			c := js[k].c
+			total += c
+			if js[k].dentro < 0 {
+				continue
+			}
 			for q, v := range l.P[4*int(js[k].dentro):][:4] {
 				o[q] += c * v
 			}
-			total += c
+			visto += c
 		}
-		if actual := [4]float32(l.P[4*int(js[i].pix):]); total > 0.99 && total < 1.01 && actual != fondo[i] {
+		if actual := [4]float32(l.P[4*int(js[i].pix):]); total > 0.99 && total < 1.01 && visto > 0 && actual != fondo[i] {
+			if visto < total {
+				// En el borde de lo que se pinta: con las celdas que se ven.
+				for q := range o {
+					o[q] *= total / visto
+				}
+			}
 			nuevos[i] = o
 		} else {
 			nuevos[i] = actual
@@ -1092,90 +1163,117 @@ func demasiadasCeldas(D Matriz, caja []float64, xs, ys float64, r IRect) bool {
 	return (i1-i0)*(j1-j0) > maxCeldasDirectas
 }
 
+// celdasSueltas: las celdas de un patrón que asoman en una zona, para dibujarlas una a una.
+type celdasSueltas struct {
+	p              *Patron
+	col            Color // una copia: en un trozo se dibujan cuando ya puede haber otro
+	pt             int
+	D, inv         Matriz
+	caja           []float64
+	cb             Rect
+	xs, ys         float64
+	i0, i1, j0, j1 int
+	contenido      []byte
+	contiguas      bool // cada una acaba donde empieza la siguiente
+}
+
+// celdasDe da las celdas de p que asoman en r, o nil si no hay o son demasiadas.
+func (it *Interprete) celdasDe(p *Patron, col *Color, r IRect) *celdasSueltas {
+	d := it.doc
+	D := p.M.Mul(p.Base)
+	inv, ok := D.Inversa()
+	if !ok {
+		return nil
+	}
+	caja := d.Nums(p.Dict["BBox"])
+	xs, _ := d.Num(p.Dict["XStep"])
+	ys, _ := d.Num(p.Dict["YStep"])
+	if len(caja) < 4 || xs == 0 || ys == 0 {
+		return nil
+	}
+	xs, ys = math.Abs(xs), math.Abs(ys)
+	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
+	i0, i1, j0, j1 := celdasVisibles(inv, cb, xs, ys, r)
+	if !((i1-i0)*(j1-j0) <= maxCeldasDirectas) || i1 < i0 || j1 < j0 {
+		return nil
+	}
+	if max(-i0, i1, -j0, j1) > 1<<52 { // tan lejos del origen que contar celdas no avanza
+		return nil
+	}
+	pt, _ := pdf.Int(d.Resolver(p.Dict["PaintType"]))
+	px, py := math.Hypot(D[0], D[1]), math.Hypot(D[2], D[3]) // píxeles por unidad
+	return &celdasSueltas{p: p, col: *col, pt: pt, D: D, inv: inv, caja: caja, cb: cb, xs: xs, ys: ys, i0: int(i0), i1: int(i1), j0: int(j0), j1: int(j1),
+		contenido: it.c.contenido(d, p.St), contiguas: math.Abs(cb.X1-cb.X0-xs)*px < 0.01 && math.Abs(cb.Y1-cb.Y0-ys)*py < 0.01}
+}
+
+// dibujar ejecuta las celdas en dest, dentro de r.
+func (c *celdasSueltas) dibujar(it *Interprete, dest *Lienzo, r IRect) {
+	var js []junta
+	var fondo [][4]float32
+	if c.contiguas {
+		dest.vaciarCola()
+		for i := c.i0; i <= c.i1; i++ {
+			for j := c.j0; j <= c.j1; j++ {
+				js = juntasCelda(js, dest, r, c.cb.mover(float64(i)*c.xs, float64(j)*c.ys), c.D, c.inv)
+			}
+		}
+		slices.SortStableFunc(js, func(a, b junta) int { return int(a.pix) - int(b.pix) })
+		fondo = make([][4]float32, len(js))
+		for i, e := range js {
+			if e.dentro == otraFila {
+				it.salirDeBandas()
+			}
+			fondo[i] = [4]float32(dest.P[4*int(e.pix):])
+		}
+	}
+	for i := c.i0; i <= c.i1; i++ {
+		for j := c.j0; j <= c.j1; j++ {
+			ctm := Matriz{1, 0, 0, 1, float64(i) * c.xs, float64(j) * c.ys}.Mul(c.D)
+			// Solo sus píxeles: recortar cada una de miles en toda la zona cuesta más que dibujarlas.
+			suya := c.cb.Transformar(ctm).Pixeles().Interseca(r)
+			if suya.Vacio() {
+				continue
+			}
+			gs := estadoInicial(ctm, &Recorte{R: suya})
+			if c.pt == 2 {
+				gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(c.col.r), float64(c.col.g), float64(c.col.b)}}
+				gs.Relleno.actualizar(it.gs.Intento)
+				gs.Trazo = gs.Relleno
+			}
+			h := it.subinterprete(dest, gs, c.p.Recursos)
+			h.colorFijo = c.pt == 2
+			h.baseFija, h.soloAlfa = &ctm, it.soloAlfa
+			h.recortarCaja(c.caja)
+			if h.limite().Vacio() {
+				continue
+			}
+			h.Ejecutar(c.contenido)
+		}
+	}
+	if c.contiguas {
+		dest.unirJuntas(js, fondo)
+	}
+}
+
 // pintarPatronDirecto dibuja un patrón de celdas enormes celda a celda, dentro de la cobertura.
 func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color, alfa float32) {
 	if p.Tipo != 1 || !it.entrar(p.St) {
 		return
 	}
 	defer it.salir()
-	d := it.doc
-	D := p.M.Mul(p.Base)
-	inv, ok := D.Inversa()
-	if !ok {
+	c := it.celdasDe(p, col, cov.R)
+	if c == nil {
 		return
 	}
-	caja := d.Nums(p.Dict["BBox"])
-	xs, _ := d.Num(p.Dict["XStep"])
-	ys, _ := d.Num(p.Dict["YStep"])
-	if len(caja) < 4 || xs == 0 || ys == 0 {
-		return
-	}
-	xs, ys = math.Abs(xs), math.Abs(ys)
-	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
-	fi0, fi1, fj0, fj1 := celdasVisibles(inv, cb, xs, ys, cov.R)
-	if !((fi1-fi0)*(fj1-fj0) <= maxCeldasDirectas) || fi1 < fi0 || fj1 < fj0 {
-		return
-	}
-	if max(-fi0, fi1, -fj0, fj1) > 1<<52 { // tan lejos del origen que contar celdas no avanza
-		return
-	}
-	i0, i1, j0, j1 := int(fi0), int(fi1), int(fj0), int(fj1)
-	contenido := it.c.contenido(d, p.St)
-	pt, _ := pdf.Int(d.Resolver(p.Dict["PaintType"]))
 	// Si la zona es un rectángulo cubierto del todo (lo normal: "re f") y se pinta opaco y en modo normal,
 	// las celdas van directas al destino con un recorte rectangular: sin lienzo intermedio. Pintar encima
 	// en orden es lo mismo que componer el lienzo intermedio, que es opaco donde se pintó.
-	px, py := math.Hypot(D[0], D[1]), math.Hypot(D[2], D[3]) // píxeles por unidad
-	contiguas := math.Abs(cb.X1-cb.X0-xs)*px < 0.01 && math.Abs(cb.Y1-cb.Y0-ys)*py < 0.01
-	directo := (!contiguas || it.dest.grab == nil) && alfa >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && coberturaLlena(cov)
-	dest := it.dest
-	var rec *Recorte
-	if directo {
-		rec = &Recorte{R: cov.R}
-	} else {
-		dest = NuevoLienzo(cov.R)
-	}
-	var js []junta
-	var fondo [][4]float32
-	if contiguas {
-		dest.vaciarCola()
-		for i := i0; i <= i1; i++ {
-			for j := j0; j <= j1; j++ {
-				js = juntasCelda(js, dest, cov.R, cb.mover(float64(i)*xs, float64(j)*ys), D, inv)
-			}
-		}
-		slices.SortStableFunc(js, func(a, b junta) int { return int(a.pix) - int(b.pix) })
-		fondo = make([][4]float32, len(js))
-		for i, e := range js {
-			fondo[i] = [4]float32(dest.P[4*int(e.pix):])
-		}
-	}
-	for i := i0; i <= i1; i++ {
-		for j := j0; j <= j1; j++ {
-			ctm := Matriz{1, 0, 0, 1, float64(i) * xs, float64(j) * ys}.Mul(D)
-			gs := estadoInicial(ctm, rec)
-			if pt == 2 {
-				gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(col.r), float64(col.g), float64(col.b)}}
-				gs.Relleno.actualizar(it.gs.Intento)
-				gs.Trazo = gs.Relleno
-			}
-			h := it.subinterprete(dest, gs, p.Recursos)
-			h.colorFijo = pt == 2
-			h.baseFija = &ctm
-			h.colorFijo = pt == 2 // solo da la forma (8.7.3.3)
-			h.recortarCaja(caja)
-			if h.limite().Vacio() {
-				continue
-			}
-			h.Ejecutar(contenido)
-		}
-	}
-	if contiguas {
-		dest.unirJuntas(js, fondo)
-	}
-	if directo {
+	if (!c.contiguas || it.dest.grab == nil) && alfa >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && coberturaLlena(cov) {
+		c.dibujar(it, it.dest, cov.R)
 		return
 	}
+	dest := NuevoLienzo(cov.R)
+	c.dibujar(it, dest, cov.R)
 	dest.vaciarCola()
 	if it.dest.grab != nil {
 		dest.retenido = true
@@ -1186,6 +1284,160 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	}
 	it.dest.Componer(cov, cov.R, pt2)
 	dest.Liberar()
+}
+
+// patronConFondo: las celdas tienen modos de fusión, y se funden también con lo que hay debajo de lo que se pinta: un patrón
+// es un grupo no aislado (11.6.7). Si son demasiadas se quedan en una tesela, que solo se funde consigo misma.
+func (it *Interprete) patronConFondo(p *Patron, r IRect) bool {
+	if p.Tipo != 1 || r.Vacio() || it.soloAlfa || it.soloForma || it.dest.ko || !it.usaFusion(p.Recursos) {
+		return false
+	}
+	xs, _ := it.doc.Num(p.Dict["XStep"])
+	ys, _ := it.doc.Num(p.Dict["YStep"])
+	D, caja := p.M.Mul(p.Base), it.doc.Nums(p.Dict["BBox"])
+	xs, ys = math.Abs(xs), math.Abs(ys)
+	celda := math.Abs(D.Det()) * xs * ys
+	if !(celda > 0) || len(caja) < 4 || demasiadasCeldas(D, caja, xs, ys, it.pagina) {
+		return false
+	}
+	// Lo que cuesta, en milmillonésimas de segundo.
+	k := float64(it.finuraConFondo())
+	if it.gs.Modo != FNormal {
+		k *= 1.5 // se dibuja dos veces
+	}
+	pix, veces := float64(r.W())*float64(r.H()), max(1, math.Abs((caja[2]-caja[0])*(caja[3]-caja[1]))/(xs*ys))
+	gasto := pix*k*k*40*veces + (pix/celda+1)*veces*(5e4+100*float64(len(it.c.contenido(it.doc, p.St))+it.pesoDentro(p.Recursos)))
+	if !it.fundido.gastar(gasto) {
+		it.salirDeBandas()
+		return false
+	}
+	return true
+}
+
+// maxFundido: lo que se gasta en una página, como mucho, en patrones que se funden con el fondo.
+var maxFundido = 1e9
+
+// cuentaFundido: lo gastado en ellos. Lo que se pinta no puede depender de qué hilo llega antes: cada banda tiene su parte y,
+// si se pasa, se dibuja la página entera; cada trozo de un contenido lleva su cuenta, y si con lo de los anteriores se pasa,
+// se repite en su orden (ver interpar.go); y cada copia para las cachés tiene la suya, que la hace quien antes la necesita.
+type cuentaFundido struct {
+	n     atomic.Int64
+	tope  float64
+	antes *cuentaFundido // en un trozo, la de los que ya se han pintado: si con ella se pasa, se va a repetir seguro
+}
+
+func (c *cuentaFundido) gastar(ns float64) bool {
+	if !(ns <= c.tope) {
+		return false
+	}
+	n := c.n.Add(int64(ns))
+	if c.antes != nil {
+		n += c.antes.n.Load()
+	}
+	return float64(n) <= c.tope
+}
+
+// fundidoCopia es la cuenta para dibujar una copia.
+func fundidoCopia() *cuentaFundido { return &cuentaFundido{tope: maxFundido / 16} }
+
+// aplazaPatrones se llama antes de dejar para luego el dibujo de algo con esos recursos. En un trozo, los patrones que se
+// funden dentro no se contarían en su orden: ese trozo se repite.
+func (it *Interprete) aplazaPatrones(recursos pdf.Dict) {
+	if it.dest.grab != nil && it.patronesFundidos(recursos) {
+		it.fundido.n.Add(int64(2 * maxFundido))
+	}
+}
+
+// pintarPatronConFondo pinta p como el grupo no aislado que es, dentro de la cobertura.
+func (it *Interprete) pintarPatronConFondo(cov *Cobertura, p *Patron, col *Color, alfa float32) {
+	if !it.entrar(p.St) {
+		return
+	}
+	defer it.salir()
+	c := it.celdasDe(p, col, cov.R)
+	if c == nil {
+		return
+	}
+	masc := &Cobertura{R: cov.R, A: slices.Clone(cov.A)}
+	if it.gs.Mascara != nil {
+		if masc = multiplicar(masc, it.gs.Mascara); masc == nil {
+			return
+		}
+	}
+	gs := estadoInicial(c.D, &Recorte{R: masc.R})
+	gs.AlfaR, gs.Modo, gs.Mascara, gs.Intento = alfa, it.gs.Modo, masc, it.gs.Intento
+	h := it.subinterprete(it.dest, gs, p.Recursos)
+	k := it.finuraConFondo()
+	pintar := func(h *Interprete) { c.dibujarFino(h, h.dest, k) }
+	if gs.Modo == FNormal {
+		h.grupoSobreFondo(c.D, masc.R, p.Recursos, nil, nil, false, pintar)
+	} else {
+		h.grupoFundido(c.D, masc.R, p.Recursos, nil, nil, false, pintar)
+	}
+}
+
+// finuraConFondo: cuántas veces más grandes se dibujan las celdas que se funden con el fondo. Suelen ser pequeñas, y fundir la
+// media de un píxel no es la media de lo fundido. Sale de la página, para que todas las bandas hagan lo mismo.
+func (it *Interprete) finuraConFondo() int {
+	if it.alDoble {
+		return 1
+	}
+	switch n := it.pagina.W() * it.pagina.H(); {
+	case n <= 1<<18:
+		return 4
+	case n <= 1<<21:
+		return 2
+	}
+	return 1
+}
+
+// dibujarFino ejecuta las celdas sobre lo que ya hay en g, a k veces su tamaño, y lo deja reducido en él.
+func (c celdasSueltas) dibujarFino(it *Interprete, g *Lienzo, k int) {
+	if k == 1 {
+		c.dibujar(it, g, g.R)
+		return
+	}
+	g.vaciarCola()
+	m := Matriz{float64(k), 0, 0, float64(k), 0, 0}
+	c.D = c.D.Mul(m)
+	c.inv, _ = c.D.Inversa()
+	w, h := g.R.W(), g.R.H()
+	r := IRect{k * g.R.X0, k * g.R.Y0, k * g.R.X1, k * g.R.Y1}
+	l := &Lienzo{R: r, P: tomarPix(4*k*k*w*h, false)}
+	paralelo(0, h, k*k*w*h, func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			fila := l.P[4*k*w*k*y:]
+			for x := range w {
+				p := g.P[4*(y*w+x):][:4]
+				for i := range k {
+					copy(fila[4*(k*x+i):][:4], p)
+				}
+			}
+			for j := 1; j < k; j++ {
+				copy(fila[4*k*w*j:][:4*k*w], fila[:4*k*w])
+			}
+		}
+	})
+	it.alDoble, it.sobre = true, float64(k)*max(it.sobre, 1)
+	c.dibujar(it, l, r)
+	l.vaciarCola()
+	q := 1 / float32(k*k)
+	paralelo(0, h, k*k*w*h, func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			for x := range w {
+				var s [4]float32
+				for j := range k {
+					f := l.P[4*(k*w*(k*y+j)+k*x):][:4*k]
+					for ; len(f) >= 4; f = f[4:] {
+						s[0], s[1], s[2], s[3] = s[0]+f[0], s[1]+f[1], s[2]+f[2], s[3]+f[3]
+					}
+				}
+				o := g.P[4*(y*w+x):][:4]
+				o[0], o[1], o[2], o[3] = s[0]*q, s[1]*q, s[2]*q, s[3]*q
+			}
+		}
+	})
+	l.Liberar()
 }
 
 // coberturaLlena dice si la cobertura vale 1 en todo su rectángulo.

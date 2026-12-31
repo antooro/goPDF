@@ -29,6 +29,7 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 	alfa, modo, masc := it.gs.AlfaR, it.gs.Modo, it.gs.Mascara
 	masc.retener()
 	conFondo := !aislado && modo == FNormal
+	it.aplazaPatrones(recursos)
 	it.dest.directo(func(d *Lienzo) {
 		w := lim.W()
 		var base []float32

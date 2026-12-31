@@ -43,7 +43,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	}
 	h.txt.tm, h.txt.tlm = Identidad, Identidad
 	h.enGlifo, h.enTiras = it.enGlifo, it.enTiras
-	h.activos, h.trabajo, h.vistos, h.pisados = it.activos, it.trabajo, it.vistos, it.pisados
+	h.activos, h.trabajo, h.vistos, h.pisados, h.fundido = it.activos, it.trabajo, it.vistos, it.pisados, it.fundido
 	return h
 }
 
@@ -220,11 +220,11 @@ func (it *Interprete) grupoTransparente(s *pdf.Stream, ctm Matriz, lim IRect, re
 		return
 	}
 	if !aislado && extra == nil && !it.dest.ko && it.gs.Modo == FNormal && (excluye || it.usaFusion(recursos)) {
-		it.grupoSobreFondo(ctm, lim, recursos, contenido, caja, excluye)
+		it.grupoSobreFondo(ctm, lim, recursos, contenido, caja, excluye, nil)
 		return
 	}
 	if !aislado && extra == nil && !it.dest.ko && it.usaFusion(recursos) {
-		it.grupoFundido(ctm, lim, recursos, contenido, caja, excluye)
+		it.grupoFundido(ctm, lim, recursos, contenido, caja, excluye, nil)
 		return
 	}
 	repetible := !excluye && !it.soloAlfa && !(lim.W()*lim.H() <= 64 && hojaMinima(contenido)) && it.gs.Estilo.Ancho > 0 && !conPelo(contenido)
@@ -528,7 +528,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 	d := it.doc
 	grupo := d.Dic(s.Dict["Group"])
 	aislado, _ := d.Resolver(grupo["I"]).(bool)
-	if !aislado || len(caja) < 4 || sinCacheGrupos {
+	if !aislado || len(caja) < 4 || sinCacheGrupos || it.heredaPatron() {
 		return false
 	}
 	r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
@@ -577,7 +577,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 		h.baseFija = &can
 		h.sobre = sb / real
 		h.gs.Estilo.fino = h.sobre
-		h.enCopia = true
+		h.enCopia, h.fundido = true, fundidoCopia()
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)
 		return g
@@ -744,7 +744,7 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 	d := it.doc
 	grupo := d.Dic(s.Dict["Group"])
 	aislado, _ := d.Resolver(grupo["I"]).(bool)
-	if !aislado || len(caja) < 4 || sinCacheGrupos {
+	if !aislado || len(caja) < 4 || sinCacheGrupos || it.heredaPatron() {
 		return nil
 	}
 	r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
@@ -767,7 +767,7 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 		gs := it.estadoGrupo(base, nil)
 		h := it.subinterprete(g, gs, recursos)
 		h.baseFija = &base
-		h.enCopia = true
+		h.enCopia, h.fundido = true, fundidoCopia()
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)
 		return g

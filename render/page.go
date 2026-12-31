@@ -463,6 +463,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 			it.fondo = l
 		}
 		it.enBandas = &control
+		it.fundido.tope = maxFundido / float64((hpx+alto-1)/alto)
 		it.colaParaQuienLlama = true
 		it.guia = guia
 		it.covs = &covsBanda{}
@@ -477,6 +478,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 			ia.borde = borde
 			ia.baseFija = &base
 			ia.enBandas = &control
+			ia.fundido.tope = it.fundido.tope
 			ia.anotaciones(p)
 		}
 		// Lo que sigue en la cola se pinta por franjas en un lienzo de paso: si es todo, buf ni se toca.
