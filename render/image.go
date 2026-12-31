@@ -92,12 +92,8 @@ func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix, ven IRect
 		mk = d.Str(s.Dict["Mask"])
 	}
 	if mk != nil && g.rx == 1 && g.ry == 1 {
-		mw, _ := pdf.Int(d.Resolver(mk.Dict["Width"]))
-		mh, _ := pdf.Int(d.Resolver(mk.Dict["Height"]))
-		if mw > w || mh > h || d.Resolver(mk.Dict["Interpolate"]) == true || d.Resolver(s.Dict["Interpolate"]) == true {
-			// Potencias de dos, para que los usos de tamaño parecido compartan la imagen en la caché.
-			g.mx, g.my = potenciaDeDos(fw), potenciaDeDos(fh)
-		}
+		// Potencias de dos, para que los usos de tamaño parecido compartan la imagen en la caché.
+		g.mx, g.my = potenciaDeDos(fw), potenciaDeDos(fh)
 	}
 	if inv, ok := exacta.Inversa(); ok {
 		if ge, ok := rejillaExacta(w, h, exacta, inv, pix, ladoExacta); ok {
@@ -880,7 +876,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	img.deForma = claves != nil || esStencil && d.Str(dic["SMask"]) == nil
 	// Máscara suave o máscara explícita.
 	if jp != nil && jp.alfa != nil {
-		aplicarMascaraImagen(img, jp.mascara(), false)
+		aplicarMascaraImagen(img, jp.mascara(), false, 0, 0)
 	} else if mascara != nil {
 		m := mascara()
 		if m == nil {
@@ -897,7 +893,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 				img.ampliar(mw, mh)
 			}
 		}
-		aplicarMascaraImagen(img, m, esStencil)
+		aplicarMascaraImagen(img, m, esStencil, g.mx, g.my)
 		poolPix.guardar(m.px) // nadie más la tiene
 		if mate != nil {
 			img.quitarMate([3]float32{float32(mate[0]), float32(mate[1]), float32(mate[2])})
@@ -1099,26 +1095,32 @@ func seFunde(d *pdf.Doc, dic pdf.Dict, w, h int) bool {
 }
 
 // aplicarMascaraImagen multiplica el alfa de img por la máscara m (remuestreada al vecino más cercano o, si img se
-// redujo de forma exacta y m no, promediando el trozo de máscara que cae en cada píxel).
-func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
+// redujo de forma exacta y m no, promediando el trozo de máscara que cae en cada píxel). notaX y notaY:
+// muestras por lado que como mucho se notan; 0, no se sabe.
+func aplicarMascaraImagen(img, m *imagenDec, esStencil bool, notaX, notaY int) {
 	img.opaca = false
 	libreX, libreY := img.cx.entero(), img.cy.entero()
 	if !img.exacta && !m.exacta && (libreX && m.w != img.w || libreY && m.h != img.h) {
 		// Si la máscara es más fina que la imagen, se pasa la imagen a su resolución para no perder el contorno. Si son
-		// pequeñas, a la primera en la que caben justas las muestras de las dos, que se verán grandes. Un eje reducido se queda
-		// como está.
-		medidas := func(f func(a, b int) int) (w, h int) {
+		// pequeñas, a la primera en la que caben justas las muestras de las dos, que se verán grandes; pero no a más de las que se
+		// notan, que habría que volver a reducir. Un eje reducido se queda como está.
+		medidas := func(f func(a, b, nota int) int) (w, h int) {
 			if w, h = img.w, img.h; libreX {
-				w = f(w, m.w)
+				w = f(w, m.w, notaX)
 			}
 			if libreY {
-				h = f(h, m.h)
+				h = f(h, m.h, notaY)
 			}
 			return w, h
 		}
-		w, h := medidas(comunMultiplo)
+		w, h := medidas(func(a, b, nota int) int {
+			if n := comunMultiplo(a, b); n <= nota || nota == 0 {
+				return n
+			}
+			return max(a, b)
+		})
 		if w > maxMuestrasJustas/h {
-			w, h = medidas(func(a, b int) int { return max(a, b) })
+			w, h = medidas(func(a, b, _ int) int { return max(a, b) })
 			if !libreX || !libreY {
 				w, h = min(w, max(img.w, maxMuestrasUnEje/h)), min(h, max(img.h, maxMuestrasUnEje/w))
 			}

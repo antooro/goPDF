@@ -451,3 +451,23 @@ func TestImagenesJPEGColorFundido(t *testing.T) {
 		t.Errorf("ampliada: %v y debe ser %v", c, q)
 	}
 }
+
+// Una imagen de cuatro muestras iguales y otra de una dan lo mismo con una máscara tan fina como los píxeles: juntar las muestras de
+// las dos no puede obligar a reducir otra vez.
+func TestImagenesMascaraFinaDeMedidaImpar(t *testing.T) {
+	mascara := make([]byte, 101*13)
+	for i := range mascara {
+		mascara[i] = byte(i * i * 37)
+	}
+	m := objImagen("/Width 101 /Height 101 /BitsPerComponent 1 /ColorSpace /DeviceGray", mascara)
+	var p [2]func(x, y int) [3]int
+	for i := range p {
+		p[i] = pintaImagenes(t, "100 0 0 100 0 0 cm /I7 Do",
+			objImagen(fmt.Sprintf("/Width %d /Height %[1]d /BitsPerComponent 8 /ColorSpace /DeviceGray /SMask 8 0 R", i+1), make([]byte, 4)), m)
+	}
+	for i := range 100 * 100 {
+		if a, b := p[0](i%100, i/100), p[1](i%100, i/100); a != b {
+			t.Fatalf("%d,%d: %v y %v", i%100, i/100, a, b)
+		}
+	}
+}

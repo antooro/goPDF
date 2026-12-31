@@ -21,7 +21,7 @@ type rejilla struct {
 	// fila 0 arriba, lo mismo en vertical).
 	nx, ny         int
 	ax, bx, ay, by float64
-	// Por bloques, y con una máscara más fina que la imagen: muestras por lado que como mucho se notan en ella.
+	// Por bloques, y con una máscara: muestras por lado que como mucho se notan en ella.
 	mx, my int
 	// porFilas: quien la pide solo la va a pintar. Si es de un bit no hace falta tenerla entera en píxeles: las filas se
 	// sacan al pintarlas (ver filasBits).
