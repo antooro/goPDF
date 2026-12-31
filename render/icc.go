@@ -142,7 +142,14 @@ func espacioICC(d *pdf.Doc, s *pdf.Stream, n int) EspacioColor {
 	}
 	var e EspacioColor
 	if b, _ := pdf.DecodificarAcotado(s, d); len(b) > 132 {
-		if p := leerICC(b, n); p != nil {
+		if n == 3 && string(b[16:20]) == "Lab " {
+			// Las componentes ya son L*, a* y b*, con el blanco de los perfiles y en los límites que diga /Range.
+			lab := esLab{wp: []float64{0.9642, 1, 0.8249}, rango: []float64{-128, 127, -128, 127}}
+			if r := d.Nums(s.Dict["Range"]); len(r) >= 6 && r[2] < r[3] && r[4] < r[5] {
+				lab.rango = r[2:6]
+			}
+			e = lab
+		} else if p := leerICC(b, n); p != nil {
 			e = p.simple()
 		}
 	}

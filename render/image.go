@@ -610,7 +610,10 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		l.n = (w*n*bpc + 7) / 8
 		r, enMemoria, bitsJB = l, nil, nil
 	}
-	_, indexado := esp.(*esIndexado)
+	pal, indexado := esp.(*esIndexado)
+	if sep, ok := esp.(*esSeparacion); !esMascara && (ok && sep.ninguno || indexado && sinColor(pal.base)) {
+		return nil // la separación /None no deja nada (8.6.6.4)
+	}
 	maxv := float64(int(1)<<uint(bpc) - 1)
 	if bpc >= 16 {
 		maxv = 65535
@@ -711,7 +714,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 	}
 	var pesos *pesosMascara
-	if !esMascara && claves == nil && s != nil && ven.entera() && w <= maxMuestrasPesadas/h && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) {
+	if !esMascara && claves == nil && s != nil && ven.entera() && w <= maxMuestrasPesadas/h && (ow < w || oh < h) && (jp == nil || jp.alfa == nil) && !seFunde(d, dic, ow, oh) {
 		pesos = leerPesos(d, dic)
 	}
 	if n == 4 && bpc == 8 && claves == nil && w > 0 {
@@ -1054,6 +1057,28 @@ func (m *imagenDec) media(c int, u0, u1, v0, v1 float64) float32 {
 	return float32(suma / peso)
 }
 
+// entre: el canal c en el punto (u, v), en muestras de m, interpolando.
+func (m *imagenDec) entre(c int, u, v float64) float32 {
+	u, v = max(u-0.5, 0), max(v-0.5, 0)
+	x, y := min(int(u), m.w-1), min(int(v), m.h-1)
+	x1, y1 := min(x+1, m.w-1), min(y+1, m.h-1)
+	tx, ty := float32(u-float64(x)), float32(v-float64(y))
+	en := func(x, y int) float32 { return m.px[4*(y*m.w+x)+c] }
+	a, b := en(x, y)+(en(x1, y)-en(x, y))*tx, en(x, y1)+(en(x1, y1)-en(x, y1))*tx
+	return a + (b-a)*ty
+}
+
+// seFunde dice si la /SMask de una imagen de w x h pide /Interpolate y tiene menos muestras: asoma color junto a las que valen cero.
+func seFunde(d *pdf.Doc, dic pdf.Dict, w, h int) bool {
+	m := d.Str(dic["SMask"])
+	if m == nil || d.Resolver(m.Dict["Interpolate"]) != true {
+		return false
+	}
+	mw, _ := pdf.Int(d.Resolver(m.Dict["Width"]))
+	mh, _ := pdf.Int(d.Resolver(m.Dict["Height"]))
+	return mw < w || mh < h
+}
+
 // aplicarMascaraImagen multiplica el alfa de img por la máscara m (remuestreada al vecino más cercano o, si img se
 // redujo de forma exacta y m no, promediando el trozo de máscara que cae en cada píxel).
 func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
@@ -1091,7 +1116,9 @@ func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
 		canal = 3 // ya invertido: 1 donde se pinta
 	}
 	if !m.exacta && (img.exacta || (!libreX || !libreY) && (m.w != img.w || m.h != img.h)) {
-		// Cada píxel lleva la opacidad media de su trozo de máscara, no la de un punto.
+		// Cada píxel lleva la opacidad media de su trozo de máscara, no la de un punto; si la máscara se ve ampliada y pide
+		// /Interpolate, la que toca entre sus muestras.
+		funde := m.suave && !esStencil
 		trozo := func(c *cortesEje, o, hay, n int) (float64, float64) {
 			if !img.exacta && c.entero() { // quizá ampliado
 				return float64(o*n) / float64(hay), float64((o+1)*n) / float64(hay)
@@ -1103,6 +1130,10 @@ func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
 			for x := 0; x < img.w; x++ {
 				if o := &img.px[4*(y*img.w+x)+3]; *o > 0 {
 					u0, u1 := trozo(img.cx, x, img.w, m.w)
+					if funde && u1-u0 < 1 && v1-v0 < 1 {
+						*o *= m.entre(canal, (u0+u1)/2, (v0+v1)/2)
+						continue
+					}
 					*o *= m.media(canal, u0, u1, v0, v1)
 				}
 			}

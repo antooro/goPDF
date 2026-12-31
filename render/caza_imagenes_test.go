@@ -350,3 +350,38 @@ func TestImagenesMascaraYReduccionEnUnEje(t *testing.T) {
 		}
 	}
 }
+
+// Un perfil cuyos datos son Lab no es RGB, y la separación /None no deja nada.
+func TestImagenesPerfilLabYNinguna(t *testing.T) {
+	perfil := make([]byte, 140)
+	copy(perfil[16:], "Lab XYZ ")
+	copy(perfil[36:], "acsp")
+	datos := func(c ...byte) []byte { return bytes.Repeat(c, 100) }
+	const diez = "/Width 10 /Height 10 /BitsPerComponent 8 /ColorSpace "
+	const dibuja = "0 0 1 rg 0 0 100 100 re f 100 0 0 100 0 0 cm /I7 Do"
+	p := pintaImagenes(t, dibuja, objImagen(diez+"[/ICCBased 8 0 R]", datos(255, 128, 128)), fmt.Sprintf("<< /N 3 /Length %d >>\nstream\n%s\nendstream", len(perfil), perfil))
+	if c := p(50, 50); !casiIgual(c, [3]int{255, 255, 255}, 3) {
+		t.Errorf("L* de 100 y sin color: %v", c)
+	}
+	for _, cs := range []string{"[/Separation /None /DeviceGray 8 0 R]", "[/Indexed [/Separation /None /DeviceGray 8 0 R] 1 <00FF>]"} {
+		p = pintaImagenes(t, dibuja, objImagen(diez+cs, datos(1)), "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>")
+		if c := p(50, 50); c != [3]int{0, 0, 255} {
+			t.Errorf("%s deja %v", cs, c)
+		}
+	}
+}
+
+// Una máscara de dos muestras con /Interpolate es un degradado, también si la imagen se reduce, y donde vale poco asoma el color de
+// la imagen y no negro.
+func TestImagenesInterpolarMascaraAlReducir(t *testing.T) {
+	for _, g := range [][2]int{{700, 700}, {700, 10}, {150, 150}} {
+		p := pintaImagenes(t, "100 0 0 100 0 0 cm /I7 Do",
+			objImagen(fmt.Sprintf("/Width %d /Height %d /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 8 0 R", g[0], g[1]), bytes.Repeat([]byte{255, 0, 0}, g[0]*g[1])),
+			objImagen("/Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Interpolate true", []byte{0, 255}))
+		for _, c := range []struct{ x, v int }{{10, 255}, {38, 191}, {50, 127}, {63, 64}, {90, 0}} {
+			if q := p(c.x, 50); !casiIgual(q, [3]int{255, c.v, c.v}, 8) {
+				t.Errorf("%v, columna %d: %v", g, c.x, q)
+			}
+		}
+	}
+}
