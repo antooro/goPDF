@@ -91,7 +91,11 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 			ver = &Rect{v.X0 - m, v.Y0 - m, v.X1 + m, v.Y1 + m}
 		}
 		if !huecosTapados(ps, e, totalG, esc) {
-			ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, ver)
+			limite := maxGuiones
+			if hw*esc > plumaEnorme {
+				limite /= 10
+			}
+			ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, limite, ver)
 		}
 	}
 	if nh := runtime.NumCPU(); len(ps) >= 4096 && nh > 1 {
@@ -391,24 +395,20 @@ func huecosTapados(ps []Polilinea, e Estilo, total, esc float64) bool {
 	return largo > muchosGuiones*total
 }
 
-// maxGuiones: medios guiones que se hacen como mucho en un trazo; lejisimos, periodos que caben en lo que se mira cuando la
-// pluma mide muchísimas páginas.
+// maxGuiones: medios guiones que se hacen como mucho en un trazo. Con una pluma de más de plumaEnorme píxeles (de radio) nada
+// queda lejos de ver y cada guion puede tapar la página, así que se hacen diez veces menos.
 const (
-	maxGuiones = 5_000_000
-	lejisimos  = 1 << 20
+	maxGuiones  = 5_000_000
+	plumaEnorme = 1 << 14
 )
 
 // aplicarGuiones corta las polilíneas en guiones. Los que caen lejos de ver (si no es nil) no se hacen.
-func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate int, ver *Rect) []Polilinea {
+func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate, limite int, ver *Rect) []Polilinea {
 	var out []Polilinea
 	n := len(g)
 	if n%2 == 1 {
 		g = append(append([]float64{}, g...), g...)
 		n *= 2
-	}
-	limite := maxGuiones
-	if ver != nil && ver.X1-ver.X0 > lejisimos*total {
-		limite /= 10 // una pluma disparatada: todo queda cerca y cada guion la tapa entera
 	}
 	for _, p := range ps {
 		pts := p.P
