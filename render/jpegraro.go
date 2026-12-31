@@ -212,8 +212,9 @@ func (l *jpegRaro) marco(d []byte, altoPDF int) error {
 			c.coefs = make([]int16, 64*c.bw*c.bh)
 		}
 		c.plano = make([]byte, 64*c.bw*c.bh)
-		for k := range c.plano {
-			c.plano[k] = 128
+		c.plano[0] = 128
+		for k := 1; k < len(c.plano); k *= 2 {
+			copy(c.plano[k:], c.plano[:k])
 		}
 	}
 	return nil
@@ -805,6 +806,16 @@ func (l *jpegRaro) transformar(c *compJPEG, b *[64]int16, x, y int) {
 		return
 	}
 	if l.prec == 8 {
+		var resto int16
+		for _, v := range b[1:] {
+			if resto |= v; resto != 0 {
+				break
+			}
+		}
+		if resto == 0 {
+			idctPlano(int32(b[0])*q[0], dst, 8*c.bw)
+			return
+		}
 		idctBloque(b, q, dst, 8*c.bw)
 		return
 	}
@@ -837,11 +848,13 @@ func (l *jpegRaro) acabar(altoPDF int) (*imagenJPEG, error) {
 		for i := range l.comp {
 			c := &l.comp[i]
 			aw, ah := l.enBloques(c)
-			for y := range ah {
-				for x := range aw {
-					l.transformar(c, (*[64]int16)(c.coefs[64*(y*c.bw+x):]), x, y)
+			paralelo(0, ah, 64*aw*ah, func(ya, yb int) {
+				for y := ya; y < yb; y++ {
+					for x := range aw {
+						l.transformar(c, (*[64]int16)(c.coefs[64*(y*c.bw+x):]), x, y)
+					}
 				}
-			}
+			})
 			c.coefs = nil
 		}
 	}

@@ -151,3 +151,16 @@ func TestJPEGComoElDeGo(t *testing.T) {
 		}
 	})
 }
+
+// Un bloque de un solo color sale igual por el atajo que con la transformada entera.
+func TestIdctPlano(t *testing.T) {
+	q := [64]int32{1}
+	for dc := -2100; dc <= 2100; dc++ {
+		c := [64]int16{int16(dc)}
+		var a, b [64]byte
+		idctBloque(&c, &q, a[:], 8)
+		if idctPlano(int32(dc), b[:], 8); a != b {
+			t.Fatalf("con %d: %d y %d", dc, a[0], b[0])
+		}
+	}
+}
