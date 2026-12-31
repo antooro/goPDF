@@ -1243,6 +1243,9 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			i += 2
 			break
 		}
+		if i >= len(b) {
+			break
+		}
 		if b[i] != '/' {
 			i++
 			continue

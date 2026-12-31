@@ -75,6 +75,9 @@ func TestRotosContenido(t *testing.T) {
 	} {
 		mirarRotos(t, c.n, pdfRotos("", "", c.c), c.ps)
 	}
+	// Lo que revienta deja de dibujar lo que sigue: aquí, el cuadro azul.
+	mirarRotos(t, "Indexed negativo", pdfRotos("/Resources<</ColorSpace<</I[/Indexed/DeviceRGB -1<FF0000>]>>>>", "", "/I cs 0 sc 10 10 30 30 re f"+cola), []puntoRotos{azul})
+	dibujarRotos(t, "BI sin acabar", pdfRotos("", "", "1 0 0 rg 0 0 9 9 re f BI /W 1 "))
 	// Un /Tr que no existe no cambia el que había.
 	letra := func(tr string) []byte {
 		return dibujarRotos(t, tr, pdfRotos("/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>", "", "BT /F 80 Tf "+tr+" 10 20 Td (M) Tj ET"))

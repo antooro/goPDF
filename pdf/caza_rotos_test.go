@@ -325,3 +325,17 @@ func TestRotosLargoClave(t *testing.T) {
 		}
 	}
 }
+
+// Un /Length tan grande que al sumarlo se da la vuelta no tumba el lector.
+func TestRotosLargoDesbordado(t *testing.T) {
+	for _, l := range []string{"9223372036854775807", "9223372036854775000", "-9223372036854775808", "99999999999999999999999"} {
+		o := basicoRotos()
+		o[4] = "<</Length " + l + ">>\nstream\nhola!\nendstream"
+		if d := paginaRotos(t, l, montarRotos(o, "", nil), 10); d != nil {
+			p, _ := d.Pagina(1)
+			if b, _ := d.Contenido(p); string(b) != "hola!" {
+				t.Errorf("%s: %q", l, b)
+			}
+		}
+	}
+}

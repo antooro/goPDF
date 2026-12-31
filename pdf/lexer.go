@@ -446,7 +446,7 @@ func (p *parser) dic(prof int) (any, error) {
 			n = l
 		}
 		fin := -1
-		if n >= 0 && k+n <= len(p.b) {
+		if n >= 0 && n <= len(p.b)-k {
 			// Comprobamos que detrás venga endstream.
 			e := SaltarBlancos(p.b, k+n)
 			if e+9 <= len(p.b) && bytes.Equal(p.b[e:e+9], []byte("endstream")) {
