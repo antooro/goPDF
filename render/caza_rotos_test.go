@@ -89,6 +89,13 @@ func TestRotosContenido(t *testing.T) {
 		"<</ShadingType 4/ColorSpace/DeviceGray/BitsPerCoordinate 9223372036854775807/BitsPerComponent 8/BitsPerFlag 8/Decode[0 100 0 100 0 1]/Length 9>>\nstream\n123456789\nendstream"), []puntoRotos{azul})
 	mirarRotos(t, "patrón a años luz", pdfRotos("/Resources<</Pattern<</P 5 0 R>>>>", "", "/Pattern cs /P scn 0 0 50 50 re f"+cola,
 		"<</PatternType 1/PaintType 1/TilingType 1/BBox[0 0 75.5 13.6]/XStep 195/YStep 106/Matrix[21.6 116.5 23.9 1 123456789012345678901234567890 1]/Resources<<>>/Length 25>>\nstream\n1 0 0 rg 0 0 60 60 re f  \nendstream"), []puntoRotos{azul})
+	// Una /Type0 sin /DescendantFonts y con codificación de fuente simple es una simple.
+	fuente := func(sub string) []byte {
+		return dibujarRotos(t, sub, pdfRotos("/Resources<</Font<</F<</Type/Font/Subtype/"+sub+"/BaseFont/Times-Roman/Encoding/WinAnsiEncoding>>>>>>", "", "BT /F 40 Tf 5 20 Td (Mano) Tj ET"))
+	}
+	if !bytes.Equal(fuente("Type0"), fuente("Type1")) {
+		t.Error("una /Type0 sin descendientes no sale como simple")
+	}
 	// Un /Tr que no existe no cambia el que había.
 	letra := func(tr string) []byte {
 		return dibujarRotos(t, tr, pdfRotos("/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>", "", "BT /F 80 Tf "+tr+" 10 20 Td (M) Tj ET"))

@@ -204,6 +204,12 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 	}
 	sub := d.Nombre(fd["Subtype"])
 	base := string(d.Nombre(fd["BaseFont"]))
+	if sub == "Type0" && len(d.Arr(fd["DescendantFonts"])) == 0 {
+		enc := d.Resolver(fd["Encoding"])
+		if _, ok := enc.(pdf.Dict); ok || enc == pdf.Name("WinAnsiEncoding") || enc == pdf.Name("MacRomanEncoding") {
+			sub = "Type1" // dice ser compuesta, pero todo lo demás es de una simple
+		}
+	}
 	switch sub {
 	case "Type0":
 		f.tipo = 1

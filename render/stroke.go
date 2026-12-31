@@ -93,7 +93,7 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		}
 		if !huecosTapados(ps, e, totalG, esc) {
 			limite := maxGuiones
-			if hw*esc > plumaEnorme || ver == nil { // sin inversa todo se aplasta en una línea sin área
+			if hw*esc > plumaEnorme || ver == nil && len(lim) > 0 { // sin inversa todo se aplasta en una línea sin área
 				limite /= 100
 			}
 			ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, limite, ver)
