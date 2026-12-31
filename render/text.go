@@ -273,6 +273,11 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			}
 		}
 		leerAnchosSimples(d, fd, f.anchos)
+		if len(f.anchos) == 0 {
+			for code, s := range f.procs {
+				f.anchos[code] = anchoT3(d, s)
+			}
+		}
 		// Los anchos de Type3 están en espacio de glifo: se pasan a milésimas.
 		for k, v := range f.anchos {
 			x, _ := f.matriz.Vector(v, 0)
@@ -307,6 +312,19 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 		f.upem = float64(f.sf.UnitsPerEm())
 	}
 	return f
+}
+
+// anchoT3 es el ancho que dice el propio glifo de una Type 3, con d0 o d1.
+func anchoT3(d *pdf.Doc, s *pdf.Stream) float64 {
+	b, _ := pdf.DecodificarAcotado(s, d)
+	c := bytes.Fields(b[:min(len(b), 200)])
+	for i, op := range c {
+		if n := map[string]int{"d0": 2, "d1": 6}[string(op)]; n > 0 && i >= n {
+			w, _ := strconv.ParseFloat(string(c[i-n]), 64)
+			return w
+		}
+	}
+	return 0
 }
 
 // sustituir pone en f una fuente parecida a la que el PDF no trae.
@@ -519,7 +537,11 @@ func anchoNotdef14(base string) float64 {
 
 func leerAnchosSimples(d *pdf.Doc, fd pdf.Dict, out map[int]float64) {
 	first, _ := pdf.Int(d.Resolver(fd["FirstChar"]))
+	ultimo, hay := pdf.Int(d.Resolver(fd["LastChar"]))
 	for k, v := range d.Arr(fd["Widths"]) {
+		if hay && ultimo >= first && first+k > ultimo {
+			break // los que sobran no cuentan
+		}
 		f, _ := d.Num(v)
 		out[first+k] = f
 	}
@@ -661,10 +683,8 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 	// Anchos que no vienen: los del programa incrustado.
 	if len(f.anchos) == 0 && f.prog != nil {
 		for code := 0; code < 256; code++ {
-			if g := f.gidProg[code]; g != 0 {
-				_, w := f.prog.contorno(g)
-				f.anchos[code] = w
-			}
+			_, w := f.prog.contorno(f.gidProg[code])
+			f.anchos[code] = w
 		}
 	}
 	// Anchos de las 14 estándar si no vienen: los de sus métricas; lo que no esté en ellas, los de la fuente Go.
@@ -690,7 +710,7 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			if _, ok := f.anchos[code]; ok {
 				continue
 			}
-			if f.gid[code] == 0 {
+			if f.gid[code] == 0 && f.susti {
 				if f.de14 { // el del .notdef de cada una
 					f.anchos[code] = anchoNotdef14(base)
 				}
@@ -824,10 +844,8 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 	code := 0
 	for _, x := range dif {
 		switch v := d.Resolver(x).(type) {
-		case int:
+		case int: // un número con decimales no es un código
 			code = v
-		case float64:
-			code = int(v)
 		case pdf.Name:
 			if code >= 0 && code < 256 {
 				n[code], dichos[code] = string(v), true
@@ -1050,14 +1068,13 @@ func (f *Tipo) glifoDe(code int) *glifo {
 }
 
 // gidCeroVale: si el código, que da el glifo 0 de una fuente incrustada, se dibuja con él (.notdef). En una fuente
-// simple, solo si el PDF cuenta con ese código (le da ancho) y es simbólica o su codificación no dice qué carácter es;
-// los blancos no.
+// simple, solo si el PDF cuenta con ese código (le da ancho); en las que no son simbólicas, los de control no.
 func (f *Tipo) gidCeroVale(code int) bool {
 	if f.tipo == 1 {
 		return true
 	}
-	blanco := code == '\t' || code == '\n' || code == '\r'
-	return f.anchos[code] > 0 && (f.simbolica || f.runas[code] == 0 && !blanco)
+	control := code == '\t' || code == '\n' || code == '\r'
+	return f.anchos[code] > 0 && (f.simbolica || !control)
 }
 
 // ---------------------------------------------------------------- operadores
@@ -1129,6 +1146,9 @@ func (it *Interprete) operadorTexto(op string, ops []operando) {
 			} else {
 				nombre := pdf.Name(ops[len(ops)-2].s)
 				fo := it.doc.Dic(it.recursos["Font"])[nombre]
+				for h := it.padre; fo == nil && h != nil; h = h.padre {
+					fo = it.doc.Dic(h.recursos["Font"])[nombre] // no está en los recursos del formulario: la de quien lo usa
+				}
 				ts.Fuente = it.c.fuente(it.doc, fo)
 				u.nombre = append(u.nombre[:0], ops[len(ops)-2].s...)
 				u.f = ts.Fuente

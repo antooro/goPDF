@@ -211,7 +211,7 @@ func compartirRecorte(rc *Recorte) {
 // desdeInstantanea crea un intérprete con el estado s que pinta en dest.
 func (ip *interPar) desdeInstantanea(s *instantanea, dest *Lienzo) *Interprete {
 	it := ip.it
-	h := &Interprete{doc: it.doc, dest: dest, recursos: it.recursos, c: it.c, prof: it.prof, activos: it.activos, trabajo: it.trabajo, vistos: it.vistos, pisados: it.pisados, pagina: it.pagina, borde: it.borde,
+	h := &Interprete{doc: it.doc, dest: dest, recursos: it.recursos, padre: it.padre, c: it.c, prof: it.prof, activos: it.activos, trabajo: it.trabajo, vistos: it.vistos, pisados: it.pisados, pagina: it.pagina, borde: it.borde,
 		baseFija: it.baseFija, sobre: it.sobre, destPadre: it.destPadre, enBandas: it.enBandas, alDoble: it.alDoble, soloForma: it.soloForma, soloAlfa: it.soloAlfa, puntos: it.puntos, enTrozos: true}
 	h.gs = s.gs
 	h.pila = append([]Estado(nil), s.pila...)

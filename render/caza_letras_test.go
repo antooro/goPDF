@@ -176,6 +176,12 @@ var casosCazaLetras = []struct{ nombre, letras, que string }{
 	{"t1c_sin_eexec", "ABCDEFG", "Type 1 con la parte privada a la vista"},
 	{"muchas", "ABC", "Type 1 con varias rectas en un rlineto"},
 	{"sobra_hsbw", "ABC", "hsbw con números de más"},
+	{"an_t1_sin", "A?B?C", "sin /Widths, .notdef avanza lo que mide"},
+	{"an_tt_sin_4", "A?B?C", "y en una TrueType"},
+	{"w_t1_last_corto", "A##B", "los /Widths de más allá de /LastChar no cuentan"},
+	{"hr_fuente_vacio", "AB", "fuente que no está en los recursos del formulario y sí en los de la página"},
+	{"falta_tt_win", "A?B?C", "caracteres que la TrueType no tiene, el espacio también: .notdef"},
+	{"en_t1_dif_real", "ABCDE", "número con decimales en /Differences"},
 	{"comp_puntos_esc", "#BC", "pieza escalada que se coloca casando puntos"},
 	{"upem16384", "ABCDEFG", "16384 unidades por em"},
 }
@@ -192,6 +198,7 @@ var casosCazaTinta = []struct {
 	{"cm_usecmap_v", "un CMap no hereda el /WMode del de /UseCMap", IRect{120, 0, 400, 100}, 0.19},
 	{"ni_macexp", "MacExpertEncoding en una estándar, que no tiene esas letras", IRect{0, 0, 400, 400}, 0},
 	{"cz_modo7", "recortar con letras transparentes no las pinta", IRect{60, 120, 150, 260}, 0.058},
+	{"t3_sin_w", "Type 3 sin /Widths: los de d0 y d1", IRect{60, 140, 170, 210}, 0.323},
 	{"cz_sin_nombre", "códigos sin nombre en StandardEncoding", IRect{0, 0, 400, 400}, 0},
 }
 

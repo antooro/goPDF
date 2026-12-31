@@ -135,6 +135,7 @@ type Interprete struct {
 	gs          Estado
 	pila        []Estado
 	recursos    pdf.Dict
+	padre       *Interprete // el del contenido que usa este (un formulario, un patrón...); nil en la página
 	// Contenido marcado abierto (true si es una sección /OC oculta) y cuántas ocultas hay abiertas.
 	marcas    []bool
 	oculto    int
