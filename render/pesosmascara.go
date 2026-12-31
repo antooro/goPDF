@@ -22,9 +22,9 @@ const maxPesosMascara = 1 << 28
 // leerPesos lee las opacidades de la /SMask o la /Mask de una imagen; nil si no tiene, si es opaca o si no hay que
 // contar con ella.
 func leerPesos(d *pdf.Doc, dic pdf.Dict) *pesosMascara {
-	s, explicita := d.Str(dic["SMask"]), false
+	s := d.Str(dic["SMask"])
 	if s == nil {
-		s, explicita = d.Str(dic["Mask"]), true
+		s = d.Str(dic["Mask"])
 	} else if s.Dict["Matte"] != nil {
 		return nil // los colores ya vienen multiplicados por su opacidad
 	}
@@ -34,6 +34,7 @@ func leerPesos(d *pdf.Doc, dic pdf.Dict) *pesosMascara {
 	w, _ := pdf.Int(d.Resolver(s.Dict["Width"]))
 	h, _ := pdf.Int(d.Resolver(s.Dict["Height"]))
 	bpc, _ := pdf.Int(d.Resolver(s.Dict["BitsPerComponent"]))
+	explicita := d.Resolver(s.Dict["ImageMask"]) == true
 	if explicita {
 		bpc = 1
 	}
@@ -41,9 +42,20 @@ func leerPesos(d *pdf.Doc, dic pdf.Dict) *pesosMascara {
 		return nil
 	}
 	dec := d.Nums(s.Dict["Decode"])
-	alReves := len(dec) >= 2 && dec[0] > dec[1]
-	if explicita {
-		alReves = !alReves // la muestra 0 es la que se pinta
+	if len(dec) < 2 {
+		dec = []float64{0, 1}
+	}
+	if explicita { // la muestra 0 es la que se pinta
+		if dec[0] != 1 {
+			dec = []float64{1, 0}
+		} else {
+			dec = []float64{0, 1}
+		}
+	}
+	directo := dec[0] == 0 && dec[1] == 1
+	var valor [256]byte
+	for v := range valor {
+		valor[v] = octeto(float32(255 * (dec[0] + float64(v)/255*(dec[1]-dec[0]))))
 	}
 	p := &pesosMascara{w: w, h: h}
 	r, err := d.Lector(s)
@@ -53,21 +65,11 @@ func leerPesos(d *pdf.Doc, dic pdf.Dict) *pesosMascara {
 	switch f, _ := d.UltimoFiltro(s); f {
 	case "DCTDecode", "DCT":
 		b, _ := io.ReadAll(r)
-		if m, err := leerJPEGPropio(b); err == nil {
-			if m.nc != 1 {
-				return nil
-			}
-			p.a, p.w, p.h = m.pixeles(), m.w, m.h
-			break
-		}
-		im, err := leerJPEG(b)
-		if err != nil {
+		m, err := leerFoto(b, h, nil)
+		if err != nil || m.nc != 1 {
 			return nil
 		}
-		var nc int
-		if p.a, nc, p.w, p.h = pixelesJPEG(im); nc != 1 {
-			return nil
-		}
+		p.a, p.w, p.h = m.pixeles(), m.w, m.h
 	case "JPXDecode", "JBIG2Decode", "CCITTFaxDecode", "CCF":
 		return nil
 	default:
@@ -102,8 +104,8 @@ func leerPesos(d *pdf.Doc, dic pdf.Dict) *pesosMascara {
 	}
 	opaca := byte(255)
 	for i, v := range p.a {
-		if alReves {
-			v = 255 - v
+		if !directo {
+			v = valor[v]
 			p.a[i] = v
 		}
 		opaca &= v

@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+
+	"gopdf/pdf"
 )
 
 // Lector de JPEG secuenciales y progresivos.
@@ -15,7 +17,7 @@ import (
 // hacen las transformadas; con marcas de reinicio, o si se encuentra por dónde cortar (ver arranques), cada tramo se lee aparte; y en los progresivos, cada pasada empieza en
 // cuanto acaban las que tocan sus mismos coeficientes. Los colores no se convierten hasta que alguien pide las filas.
 //
-// Solo lee archivos correctos y corrientes. Ante cualquier otra cosa da un error, y quien llama recurre a image/jpeg.
+// Solo lee archivos correctos y corrientes. Ante cualquier otra cosa da un error, y se recurre a jpegraro.go.
 
 var errJPEG = errors.New("jpeg: no es de los que se leen aquí")
 
@@ -1068,7 +1070,10 @@ func (l *lectorJPEG) imagen() (*imagenJPEG, error) {
 	switch m.nc {
 	case 3:
 		c := l.comp
-		m.ycc = l.jfif || !(l.adobe && l.transf == 0 || c[0].id == 'R' && c[1].id == 'G' && c[2].id == 'B')
+		m.ycc = l.jfif || !(c[0].id == 'R' && c[1].id == 'G' && c[2].id == 'B')
+		if l.adobe {
+			m.ycc = l.transf != 0
+		}
 		if !m.ycc && c[0].v != c[1].v {
 			return nil, errJPEG
 		}
@@ -1078,11 +1083,19 @@ func (l *lectorJPEG) imagen() (*imagenJPEG, error) {
 	return m, nil
 }
 
-// sinTransformar: el PDF dice con /ColorTransform 0 que los tres colores ya son RGB. La marca de Adobe manda más (7.4.8).
-func (m *imagenJPEG) sinTransformar() {
-	if m.nc == 3 && !m.adobe {
-		m.ycc = false
+// leerFoto lee un JPEG, aunque sea raro o esté estropeado. alto es el que dice el PDF y transf, su /ColorTransform, si lo da: si
+// los colores van en YCbCr. La marca de Adobe manda más (7.4.8).
+func leerFoto(b []byte, alto int, transf any) (*imagenJPEG, error) {
+	m, err := leerJPEGPropio(b)
+	if err != nil {
+		if m, err = leerJPEGRaro(b, alto); err != nil {
+			return nil, err
+		}
 	}
+	if v, ok := pdf.Int(transf); ok && !m.adobe && m.nc >= 3 && (v == 0 || v == 1) {
+		m.ycc = v == 1
+	}
+	return m, nil
 }
 
 // filasJPEG es lo que necesita un hilo para sacar filas.
@@ -1109,6 +1122,12 @@ func (f *filasJPEG) fila(y int, dst []byte) {
 	lum := c[0].plano[y*8*c[0].bw:][:w]
 	if f.nc == 1 {
 		copy(dst, lum)
+		return
+	}
+	if f.nc == 2 {
+		for x, v := range c[1].plano[y*8*c[1].bw:][:w] {
+			dst[2*x], dst[2*x+1] = lum[x], v
+		}
 		return
 	}
 	yc := y * c[1].v / f.maxV

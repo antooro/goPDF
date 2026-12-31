@@ -1,0 +1,272 @@
+package render
+
+import (
+	"bytes"
+	"encoding/base64"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"strings"
+	"testing"
+)
+
+// pixelesJPEG: los píxeles de lo que da image/jpeg, para comparar.
+func pixelesJPEG(im image.Image) ([]byte, int, int, int) {
+	b := im.Bounds()
+	w, h := b.Dx(), b.Dy()
+	switch v := im.(type) {
+	case *image.Gray:
+		out := make([]byte, w*h)
+		for y := 0; y < h; y++ {
+			copy(out[y*w:], v.Pix[y*v.Stride:y*v.Stride+w])
+		}
+		return out, 1, w, h
+	case *image.CMYK:
+		out := make([]byte, 4*w*h)
+		for y := 0; y < h; y++ {
+			copy(out[4*y*w:], v.Pix[y*v.Stride:y*v.Stride+4*w])
+		}
+		return out, 4, w, h
+	}
+	out := make([]byte, 3*w*h)
+	yc, _ := im.(*image.YCbCr)
+	paralelo(0, h, 8*w*h, func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			fila := out[3*w*y : 3*w*(y+1)]
+			if yc != nil {
+				lum := yc.Y[yc.YOffset(b.Min.X, b.Min.Y+y):][:w]
+				for x, l := range lum {
+					c := yc.COffset(b.Min.X+x, b.Min.Y+y)
+					fila[3*x], fila[3*x+1], fila[3*x+2] = color.YCbCrToRGB(l, yc.Cb[c], yc.Cr[c])
+				}
+				continue
+			}
+			for x := range w {
+				r, g, bb, _ := im.At(b.Min.X+x, b.Min.Y+y).RGBA()
+				fila[3*x], fila[3*x+1], fila[3*x+2] = byte(r>>8), byte(g>>8), byte(bb>>8)
+			}
+		}
+	})
+	return out, 3, w, h
+}
+
+// Una misma foto de 40 x 32 en variantes que image/jpeg no lee; todas menos las dos últimas guardan los mismos coeficientes.
+var fotosRaras = map[string]string{
+	"base":     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAgACgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDkI7b2q1Hb+1XktvarlrZhiSRwtfaVsVynLhK7k0kZ0dv7VM0BER2qSfQCr8lvjoMVJaxlgQRyteZisT7SnKDejTX3nu4XGKFRIxvImPSKT/vk0V0yQe1FfLvCUU/iZ9HHH3V7FVLb2qzDCUbIFcB/aN//AM/tz/39b/GvVEt/avXq43nTZ+WSpzwjjd7lA2+/tipYbUIuAPrWglv7VMlv7V4eJx1tLnqYaum+Z7lJIPaitRIPaivDqZj7257tOv7p/9k=",
+	"arit":     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//yQARCAAgACgDASIAAhEBAxEB/8wACgAQEAUBEBEF/9oADAMBAAIRAxEAPwD/AHFK4PhSe8FTPLd18H9RQKqPIJr2Qx19HpxhubkVxIpr/wAxjLKOKUmpo9tu2d66MjCrBSsyMklQVItgBQ4z39uyngCnqkfuW36ZKWumEIL4jfpSaCEXTE7Fe2Y7MSx4SL6QID0pZNGvDiYWyELn+nR9oPrYaEycgQIpGCGrmRLU4Zmbr3B15bWELSOk0XjJ6ntRb7nA1js0fifajMNpNOHcxtDPFoTh65QPo1aSKI2R8xW+7G6YVJ9A/9k=",
+	"aritProg": "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//ygARCAAgACgDASIAAhEBAxEB/8wABgAQARD/3QAEAAL/2gAMAwEAAhADEAAAAf7hOmWLrrzW0HM1xNT/0P6ID86SIEfN8rCLpPZuQP/Rz9ta4/WjXe06nv/MAAQQBf/aAAgBAQABBQITMtD/0BM5oP/RkqH/0h6eaP/THn7/1KT/1aP/AID/1pXLmoD/16Pk/9CjwP/MAAQRBf/aAAgBAwEBPwEULG/O5Qj/0A9yTgOn/9EahxS2bP/MAAQRBf/aAAgBAgEBPwE90xZRonoQ/9CbbkeD3Vz/0UN8Rc1Q/8wABBAF/9oACAEBAAY/AsD/0MD/0V2I/9LA/9PA/9TA/9XA/9b2oYI3/9fA/9DA/8wABBAF/9oACAEBAAE/IYD/0JlAwP/RCDBWcP/Sq4Y2/9Orhjj/1OlxgP/VXG3g/9b/AHjUkP/X4P/Q4f/aAAwDAQACAAMAAAAQ9XD/0FiQ/9GrYP/MAAQRBf/aAAgBAwEBPxDrLqRK/9AsMPKklYD/0fvSKpz/zAAEEQX/2gAIAQIBAT8QW6OKlhT7/9DGSX3c/9GunYRI/8wABBAF/9oACAEBAAE/EB9eYP/QTG7q70HX+P/RNnonhqz/0pbfsXdLbP/Tg1ZCHDr/1NNLk8L/1aupLJo3ZP/W00C7ZmHY/9emMv/QpjjA/9k=",
+	"tramos":   "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAgACgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/90ABAAD/9oADAMBAAIRAxEAPwDkI7b2q1Hb+1XktvarlrZhiSRwtfaVsVynLhK7k0kZ0dv7VM0BER2qSfQCr8lvjoMVJaxlgQRyteZisT7SnKDejTX3nu4XGKFRIxvImPSKT/vk0V0yQe1FfLvCUU/iZ9HHH3V7H//QEtvarMMJRsgVwH9o3/8Az+3P/f1v8a9US39q9CrjedNnhSpzwjjd7lA2+/tipYbUIuAPrWglv7VMlv7V4eJx1tLnqYaum+Z7lJIPaitRIPaivDqZj7257tOv7p//2Q==",
+	"tercios":  "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAgACgDATEAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDkI7b2q1Hb+1WY7f2r7qtVsXgqmxM0BER2qSfQCofImPSKT/vk0V8FmtOpUxc5xi2nbp5I+5wdWPsY3ZKlt7VctbMMSSOFqSS3x0GK+qxNazPzrAz9xsktYywII5WrqQe1FeHiMRaR9Rgqt6aZVS29qswwlGyBUxt9/bFdWMq2PhsDV0t3JYbUIuAPrVlIPaivl8TifePrcJO0LHln9o3/APz+3P8A39b/ABr1RLf2qZLf2r0cRVfJqz5Sty08RyxVlYmS39qnSD2or5HF4i0j38JU90//2Q==",
+	"doce":     "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wQARDAAgACgDASIAAhEBAxEB/8QAGgAAAgMBAQAAAAAAAAAAAAAAAAgHCQoGC//EADAQAAEBBgUDAgQHAAAAAAAAAAECAAMEBRESBgcIEzEkQZIhQgkUFbEWIzNDUXFy/8QAFwEBAQEBAAAAAAAAAAAAAAAACQoIC//EACsRAAECBAQFAwUAAAAAAAAAAAECAwQFCBEABgchEhMxQVEJYaEUFmJxov/aAAwDAQACEQMRAD8AyLYD06lO30Y8WZPAWnsp2+jHb2s8eCdOhTt9APFnN0y6RYXEsZMprM5e7ewUndO1bB/cfPCqyopRSAELJFR628ioa0vVup5uRsOvuPWCff3sPnGWqTda4vMk0hJXBOjmOeTsAlJUon2CQSf1iuPAWQBTtdIO3taYMS5GzSEyumj6SSWLj49KXO1DwcOp89XV8gG1CQSaCpNBwCz8Y7yAMtr9PgRC7VdvYTZZzxThu90y5dReJYOYyqZwinsbJnrtO+XY/McvAqyprVSwULBNB6W8mpYwKmakYfP2m8+ytGxhbh5lCxEI4pJBUhES0thSgDsSAu4B2vbth16ZKuobJWosrgHVcx5p1DqATZDhZIdKD3Fwk7+Ae9him5xkjm9E0+Wyqxy+rxt4ei1fZ2w2l7BGRdC76Mdvaw0xU4pN0fl0UWPuKINvwZxRzlqvhycQCYpcvaST2C1YWPB+nS2zoD4syWT+UUbhGcpmEDL0rS9dFxEOlo9HrokEpryk1SCCO4HIqDgNc/EV12uP0Na2o93/AIzTng+0U3qfYU0822dEfFlr1QrUazfL4qJLKmEJtstQN+K/jxb5xyyJ5kTN1Js2kQms3bfdjC8W1NBaOEscnivx9eLnDbpYEHY4QyZZAfjK2yCMHuVvqm+3+uK9v4aWcn9LsDhGTIl8DCPFqevS/iHqwavXpABVThIokAAdgOTUmwDCun+2zoz4tM2FchbQjoz4sIdSVb65Uw7DoibIF9r4TSnHXGGj5s1OYhQVEkW477gG17DoL23IF+3TbCV4OyLtLvoz4sNZ1hXIq0o6Q+LDBvqJ6i3InbiPq/6w7enOut5G2eb84//Z",
+}
+
+func fotoRara(t *testing.T, nombre string) []byte {
+	b, err := base64.StdEncoding.DecodeString(fotosRaras[nombre])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func leerFotoT(t *testing.T, nombre string, b []byte, alto int, transf any) *imagenJPEG {
+	m, err := leerFoto(b, alto, transf)
+	if err != nil {
+		t.Fatalf("%s: %v", nombre, err)
+	}
+	return m
+}
+
+// distancia: lo más que se apartan dos tiras de octetos.
+func distancia(a, b []byte) int {
+	if len(a) != len(b) {
+		return 256
+	}
+	d := 0
+	for i := range a {
+		d = max(d, int(a[i])-int(b[i]), int(b[i])-int(a[i]))
+	}
+	return d
+}
+
+func TestImagenesJPEGAritmetico(t *testing.T) {
+	bien := leerFotoT(t, "base", fotoRara(t, "base"), 32, nil).pixeles()
+	for _, n := range []string{"arit", "aritProg", "tramos"} {
+		// Quien es raro lleva los croma a tamaño completo; el resultado es el mismo.
+		if d := distancia(bien, leerFotoT(t, n, fotoRara(t, n), 32, nil).pixeles()); d > 0 {
+			t.Errorf("%s: se aparta %d", n, d)
+		}
+	}
+	for _, n := range []string{"tercios", "doce"} {
+		m := leerFotoT(t, n, fotoRara(t, n), 32, nil)
+		s := 0
+		for i, v := range m.pixeles() {
+			s += max(int(v)-int(bien[i]), int(bien[i])-int(v))
+		}
+		if s /= len(bien); s > 12 {
+			t.Errorf("%s: se aparta %d de media", n, s)
+		}
+	}
+}
+
+// A un JPEG cortado le falta lo que le falta, y un tramo perdido no arrastra a los demás.
+func TestImagenesJPEGEstropeado(t *testing.T) {
+	b := fotoRara(t, "tramos")
+	bien := leerFotoT(t, "tramos", b, 32, nil).pixeles()
+	i := bytes.LastIndex(b, []byte{0xFF, 0xD0}) // la segunda fila de bloques, que es la última
+	if i < 0 {
+		t.Fatal("no hay marcas")
+	}
+	x := leerFotoT(t, "cortado", b[:i], 32, nil).pixeles()
+	if d := distancia(bien[:15*40*3], x[:15*40*3]); d > 0 {
+		t.Errorf("cortado: lo que hay se aparta %d", d)
+	}
+	r := bytes.Clone(b)
+	j := bytes.Index(r, []byte{0xFF, 0xDA}) + 14
+	for k := j; k < i; k++ { // la primera, hecha polvo
+		r[k] = byte(k * 37)
+		if r[k] == 0xFF {
+			r[k] = 0
+		}
+	}
+	x = leerFotoT(t, "roto", r, 32, nil).pixeles()
+	if d := distancia(bien[17*40*3:], x[17*40*3:]); d > 0 {
+		t.Errorf("roto: la fila buena se aparta %d", d)
+	}
+}
+
+func TestImagenesJPEGAltoMentido(t *testing.T) {
+	b := fotoRara(t, "base")
+	bien := leerFotoT(t, "base", b, 32, nil).pixeles()
+	i := bytes.Index(b, []byte{0xFF, 0xC0}) + 5
+	b[i], b[i+1] = 0xFF, 0xD0
+	if m := leerFotoT(t, "enorme", b, 32, nil); m.h != 32 || distancia(bien, m.pixeles()) > 0 {
+		t.Errorf("enorme: %d x %d", m.w, m.h)
+	}
+	b[i], b[i+1] = 0, 0 // lo dice una DNL
+	b = append(b[:len(b)-2:len(b)-2], 0xFF, 0xDC, 0, 4, 0, 32, 0xFF, 0xD9)
+	if m := leerFotoT(t, "DNL", b, 32, nil); m.h != 32 || distancia(bien, m.pixeles()) > 0 {
+		t.Errorf("DNL: %d x %d", m.w, m.h)
+	}
+}
+
+// La marca de Adobe manda sobre todo lo demás y, sin ella, /ColorTransform (7.4.8).
+func TestImagenesJPEGTransformacion(t *testing.T) {
+	im := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for i := range im.Pix {
+		im.Pix[i] = 255
+		if i%4 == 1 {
+			im.Pix[i] = 60
+		}
+	}
+	var w bytes.Buffer
+	jpeg.Encode(&w, im, nil)
+	b := w.Bytes()
+	con := func(marcas ...string) []byte {
+		o := bytes.Clone(b[:2])
+		for _, m := range marcas {
+			o = append(o, 0xFF, m[0], 0, byte(len(m)+1))
+			o = append(o, m[1:]...)
+		}
+		return append(o, b[2:]...)
+	}
+	ids := func(b []byte) []byte {
+		b = bytes.Clone(b)
+		i, j := bytes.Index(b, []byte{0xFF, 0xC0})+10, bytes.Index(b, []byte{0xFF, 0xDA})+5
+		for k, v := range []byte("RGB") {
+			b[i+3*k], b[j+2*k] = v, v
+		}
+		return b
+	}
+	const jfif = "\xE0JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+	adobe := func(t byte) string { return "\xEEAdobe\x00\x64\x00\x00\x00\x00" + string([]byte{t}) }
+	for _, c := range []struct {
+		nombre string
+		b      []byte
+		transf any
+		ycc    bool
+	}{
+		{"nada", con(), nil, true}, {"nada, 0", con(), 0, false}, {"JFIF y Adobe 0", con(jfif, "\xEEAdobe\x00\x64\x00\x00\x00\x00\x00"), nil, false},
+		{"Adobe 1 y RGB", ids(con(adobe(1))), nil, true}, {"RGB", ids(con()), nil, false}, {"RGB, 1", ids(con()), 1, true},
+		{"Adobe 0, 1", con(adobe(0)), 1, false}, {"Adobe 1, 0", con(adobe(1)), 0, true},
+	} {
+		if m := leerFotoT(t, c.nombre, c.b, 16, c.transf); m.ycc != c.ycc {
+			t.Errorf("%s: %v", c.nombre, m.ycc)
+		}
+	}
+}
+
+// pintaImagenes dibuja a 100 x 100 un contenido que puede usar /I7, /I8... (los objetos dados) y da el color de cada píxel.
+func pintaImagenes(t *testing.T, contenido string, objetos ...string) func(x, y int) [3]int {
+	t.Helper()
+	rec := ""
+	for i := range objetos {
+		rec += fmt.Sprintf("/I%d %d 0 R ", i+7, i+7)
+	}
+	f := form("/BBox [0 0 100 100] /Resources << /XObject << "+rec+">> >>", contenido)
+	d := pdfAnotaciones(t, "5 0 R", append([]string{"<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /AP << /N 6 0 R >> >>", f}, objetos...)...)
+	p, err := d.Pagina(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	px := DibujarPagina(d, p, 100, 100, NuevasCaches())
+	return func(x, y int) [3]int { i := 3 * (y*100 + x); return [3]int{int(px[i]), int(px[i+1]), int(px[i+2])} }
+}
+
+func objImagen(dic string, datos []byte) string {
+	return fmt.Sprintf("<< /Type /XObject /Subtype /Image %s /Length %d >>\nstream\n%s\nendstream", dic, len(datos), datos)
+}
+
+func casiIgual(a, b [3]int, tol int) bool {
+	for i := range a {
+		if a[i]-b[i] > tol || b[i]-a[i] > tol {
+			return false
+		}
+	}
+	return true
+}
+
+func TestImagenesMascaras(t *testing.T) {
+	const cien = "/Width 300 /Height 300 /BitsPerComponent 8 "
+	const dibuja = "100 0 0 100 0 0 cm /I7 Do"
+	liso := func(n int, c ...byte) []byte { return bytes.Repeat(c, n) }
+	// Un /Decode que no llega a cero deja ver algo donde la muestra es cero, y con su color (la mitad de rojo sobre blanco).
+	p := pintaImagenes(t, dibuja, objImagen(cien+"/ColorSpace /DeviceRGB /SMask 8 0 R", liso(90000, 255, 0, 0)),
+		objImagen(cien+"/ColorSpace /DeviceGray /Decode [0.5 1]", liso(90000, 0)))
+	if c := p(50, 50); !casiIgual(c, [3]int{255, 127, 127}, 2) {
+		t.Errorf("/Decode a medias: %v", c)
+	}
+	// El mate se quita también si la imagen va en cuatro tintas: negro mezclado a medias con papel blanco es negro.
+	p = pintaImagenes(t, dibuja, objImagen(cien+"/ColorSpace /DeviceCMYK /SMask 8 0 R", liso(90000, 0, 0, 0, 128)),
+		objImagen(cien+"/ColorSpace /DeviceGray /Matte [0 0 0 0]", liso(90000, 128)))
+	q := pintaImagenes(t, dibuja, objImagen(cien+"/ColorSpace /DeviceCMYK", liso(90000, 0, 0, 0, 128)))
+	if c, b := p(50, 50), q(50, 50); !casiIgual(c, b, 12) {
+		t.Errorf("mate en CMYK: %v y debe ser %v", c, b)
+	}
+	// Una /Mask que no es /ImageMask hace de máscara suave.
+	p = pintaImagenes(t, dibuja, objImagen(cien+"/ColorSpace /DeviceRGB /Mask 8 0 R", liso(90000, 255, 0, 0)),
+		objImagen(cien+"/ColorSpace /DeviceGray", append(liso(45000, 0), liso(45000, 255)...)))
+	if a, b := p(50, 25), p(50, 75); !casiIgual(a, [3]int{255, 255, 255}, 1) || !casiIgual(b, [3]int{255, 0, 0}, 1) {
+		t.Errorf("/Mask de grises: %v %v", a, b)
+	}
+	// Dos columnas de color y tres de máscara: cada una cambia en su sitio.
+	p = pintaImagenes(t, dibuja, objImagen("/Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 8 0 R", []byte{255, 0, 0, 0, 0, 255}),
+		objImagen("/Width 3 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", []byte{255, 255, 0}))
+	if a, b, c := p(46, 50), p(54, 50), p(72, 50); !casiIgual(a, [3]int{255, 0, 0}, 1) || !casiIgual(b, [3]int{0, 0, 255}, 1) || !casiIgual(c, [3]int{255, 255, 255}, 1) {
+		t.Errorf("tamaños sin nada en común: %v %v %v", a, b, c)
+	}
+}
+
+// Los datos de una imagen en línea pueden llevar dentro un «EI» entre blancos: dónde acaban lo dicen ellos, o /L (8.9.7).
+func TestImagenesEnLineaConEIDentro(t *testing.T) {
+	const trampa = "\n EI 1 g 0 0 1 1 re f \n"
+	fila := trampa + strings.Repeat("\x00", 100-len(trampa))
+	rl := string([]byte{byte(len(fila) - 1)}) + fila
+	datos := strings.Repeat(rl, 100) + "\x80"
+	for _, c := range [][2]string{{"RL", "/F /RL"}, {"RL y /L", fmt.Sprintf("/F /RL /L %d", len(datos))}, {"/L falsa", "/F /RL /L 40"}} {
+		p := pintaImagenes(t, "q 100 0 0 100 0 0 cm BI /W 100 /H 100 /BPC 8 /CS /G "+c[1]+" ID "+datos+"\nEI Q 1 0 0 rg 0 0 10 10 re f")
+		if a, b := p(60, 90), p(5, 95); !casiIgual(a, [3]int{}, 1) || !casiIgual(b, [3]int{255, 0, 0}, 1) {
+			t.Errorf("%s: %v %v", c[0], a, b)
+		}
+	}
+}

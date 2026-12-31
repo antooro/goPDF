@@ -49,19 +49,19 @@ func TestLeerJPEGConBasura(t *testing.T) {
 	b := bu.Bytes()
 	cuerpo := b[:len(b)-2] // sin la marca de fin
 	for _, cola := range [][]byte{nil, {0xFF, 0x02, 1, 2, 3}, {0xFF, 0x4F, 0, 1}, []byte("SEFH\x00\x01")} {
-		x, err := leerJPEG(append(bytes.Clone(cuerpo), cola...))
+		x, err := leerFoto(append(bytes.Clone(cuerpo), cola...), 64, nil)
 		if err != nil {
 			t.Errorf("cola %x: %v", cola, err)
 			continue
 		}
-		if v := x.(*image.Gray).GrayAt(40, 40).Y; v < 190 || v > 210 {
+		if v := x.pixeles()[40*64+40]; v < 190 || v > 210 {
 			t.Errorf("cola %x: píxel %d", cola, v)
 		}
 	}
-	if _, err := leerJPEG(append([]byte("\n"), b...)); err != nil {
+	if _, err := leerFoto(append([]byte("\n"), b...), 64, nil); err != nil {
 		t.Errorf("con un salto de línea delante: %v", err)
 	}
-	if _, err := leerJPEG([]byte("no es un JPEG")); err == nil {
+	if _, err := leerFoto([]byte("no es un JPEG"), 64, nil); err == nil {
 		t.Error("acepta cualquier cosa")
 	}
 }
