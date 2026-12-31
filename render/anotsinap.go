@@ -96,7 +96,13 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 		} else if !color("C", trazo) {
 			b.WriteString("0 G\n")
 		}
+		vistos, tramos := map[[8]float64]bool{}, 0
 		for ; len(q) >= 8; q = q[8:] {
+			if v := [8]float64(q[:8]); vistos[v] {
+				continue // la misma marca, encima de sí misma
+			} else if len(q) >= 16 || len(vistos) > 0 {
+				vistos[v] = true
+			}
 			// En la práctica: arriba izquierda, arriba derecha, abajo izquierda, abajo derecha.
 			if tipo == "Highlight" {
 				fmt.Fprintf(&b, "%g %g m %g %g l %g %g l %g %g l h f\n", q[0], q[1], q[2], q[3], q[6], q[7], q[4], q[5])
@@ -115,6 +121,9 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 			}
 			paso := max(alto*0.1, 1)
 			n := int(min(max((x1-x0)/paso, 1), 10000))
+			if tramos += n; tramos > maxNumsTinta {
+				n = 1 // son demasiadas para verle la onda a ninguna
+			}
 			fmt.Fprintf(&b, "%g w %g %g m", max(alto*0.04, 0.4), x0, y0)
 			for i := 1; i <= n; i++ {
 				t := float64(i) / float64(n)

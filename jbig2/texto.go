@@ -4,15 +4,42 @@ package jbig2
 type ctxTexto struct {
 	dt, fs, ds, it, ri, rdw, rdh, rdx, rdy ctxEntero
 	id                                     []uint8
+	idLargo                                map[int]*uint8 // si serían demasiados
 }
 
-func nuevoCtxTexto(largoID int) *ctxTexto { return &ctxTexto{id: make([]uint8, 1<<uint(largoID))} }
+// maxLargoID: con más bits, los contextos de los números de símbolo se hacen según se usan.
+const maxLargoID = 20
+
+func nuevoCtxTexto(largoID int) *ctxTexto {
+	if largoID > maxLargoID {
+		return &ctxTexto{idLargo: map[int]*uint8{}}
+	}
+	return &ctxTexto{id: make([]uint8, 1<<uint(largoID))}
+}
+
+// identidad lee un número de símbolo.
+func (c *ctxTexto) identidad(t *arit, n int) int {
+	if c.idLargo == nil {
+		return t.identidad(c.id, n)
+	}
+	prev := 1
+	for range n {
+		p := c.idLargo[prev]
+		if p == nil {
+			p = new(uint8)
+			c.idLargo[prev] = p
+		}
+		prev = prev<<1 | int(t.bit(p))
+	}
+	return prev - 1<<uint(n)
+}
 
 // texto son los parámetros de una región de texto (6.4).
 type texto struct {
 	huff, refina, transpuesta bool
 	w, h, n                   int
 	logTiras                  uint
+	previos                   *lista // los primeros símbolos; puede ser nil
 	simbolos                  []*mapa
 	largoID                   int
 	ids                       *tabla
@@ -72,12 +99,9 @@ func (p *texto) decodificar(q *deco, m *mapa, t *arit, l *lector, cx *ctxTexto, 
 			if p.huff {
 				id = p.ids.valor(l)
 			} else {
-				id = t.identidad(cx.id, p.largoID)
+				id = cx.identidad(t, p.largoID)
 			}
-			if id >= len(p.simbolos) || p.simbolos[id] == nil {
-				panic(errMal)
-			}
-			b := p.simbolos[id]
+			b := simboloDe(p.previos, p.simbolos, id)
 			refinado := false
 			if p.refina {
 				if p.huff {
@@ -119,10 +143,29 @@ func (p *texto) decodificar(q *deco, m *mapa, t *arit, l *lector, cx *ctxTexto, 
 	}
 }
 
+// simboloDe da el símbolo id de los de previos seguidos de los de ms.
+func simboloDe(previos *lista, ms []*mapa, id int) (b *mapa) {
+	if previos != nil && id < previos.n {
+		b = previos.en(id)
+	} else {
+		if previos != nil {
+			id -= previos.n
+		}
+		if id < len(ms) {
+			b = ms[id]
+		}
+	}
+	if b == nil {
+		panic(errMal)
+	}
+	return b
+}
+
 // diccionario son los parámetros de un diccionario de símbolos (6.5).
 type diccionario struct {
 	huff, agrega  bool
-	entrada       []*mapa
+	previos       *lista  // los de los diccionarios a los que se refiere
+	entrada       []*mapa // o estos, si no son muchos
 	nuevos, salen int
 	dh, dw        *tabla
 	bm, inst      *tabla
@@ -137,14 +180,20 @@ func techoLog(n int) (k int) {
 	return k
 }
 
-func (p *diccionario) decodificar(q *deco, d []byte, cxG, cxR []uint8) []*mapa {
+func (p *diccionario) decodificar(q *deco, d []byte, cxG, cxR []uint8) *lista {
 	var t *arit
 	l := &lector{d: d}
 	if !p.huff {
 		t = nuevoArit(d)
 	}
+	previos, base := p.previos, 0
+	if previos != nil && previos.n <= maxHoja {
+		p.entrada, previos = previos.hoja, nil
+	} else if previos != nil {
+		base = previos.n
+	}
 	todos := append(make([]*mapa, 0, len(p.entrada)+min(p.nuevos, 1<<16)), p.entrada...)
-	fin := len(p.entrada) + p.nuevos
+	fin := base + len(p.entrada) + p.nuevos
 	largoID := techoLog(fin)
 	if p.huff {
 		largoID = max(1, largoID)
@@ -168,7 +217,7 @@ func (p *diccionario) decodificar(q *deco, d []byte, cxG, cxR []uint8) []*mapa {
 		return v
 	}
 	alto := 0
-	for len(todos) < fin {
+	for base+len(todos) < fin {
 		q.gastar(64)
 		alto += valor(p.dh, &iadh)
 		ancho, suma, ini := 0, 0, len(todos)
@@ -178,7 +227,7 @@ func (p *diccionario) decodificar(q *deco, d []byte, cxG, cxR []uint8) []*mapa {
 			if !ok {
 				break
 			}
-			if len(todos)+len(anchos) >= fin {
+			if base+len(todos)+len(anchos) >= fin {
 				panic(errMal)
 			}
 			ancho += dw
@@ -203,20 +252,18 @@ func (p *diccionario) decodificar(q *deco, d []byte, cxG, cxR []uint8) []*mapa {
 					dx, dy = normas[15].valor(l), normas[15].valor(l)
 					a = nuevoArit(l.tomar(normas[1].valor(l)))
 				} else {
-					id = t.identidad(cx.id, largoID)
+					id = cx.identidad(t, largoID)
 					dx, dy = valor(nil, &cx.rdx), valor(nil, &cx.rdy)
 				}
-				if id >= len(todos) {
-					panic(errMal)
-				}
-				todos = append(todos, a.refinar(ancho, alto, p.plR, todos[id], dx, dy, false, p.atR, cxR))
+				todos = append(todos, a.refinar(ancho, alto, p.plR, simboloDe(previos, todos, id), dx, dy, false, p.atR, cxR))
 				continue
 			}
-			r := texto{huff: p.huff, refina: true, w: ancho, h: alto, n: n, simbolos: todos, largoID: largoID, esquina: 1,
+			r := texto{huff: p.huff, refina: true, w: ancho, h: alto, n: n, previos: previos, simbolos: todos, largoID: largoID, esquina: 1,
 				plR: p.plR, atR: p.atR}
 			if p.huff {
 				r.fs, r.ds, r.dt, r.rsize = normas[6], normas[8], normas[11], normas[1]
 				r.rdw, r.rdh, r.rdx, r.rdy = normas[15], normas[15], normas[15], normas[15]
+				q.gastar(fin)
 				ls := make([]linea, fin)
 				for i := range ls {
 					ls[i] = linea{largo: largoID, base: i}
@@ -252,7 +299,11 @@ func (p *diccionario) decodificar(q *deco, d []byte, cxG, cxR []uint8) []*mapa {
 			q.gastar(1 << 12) // clase de altura vacía: legal, pero que no sea eterno
 		}
 	}
-	var salida []*mapa
+	juntos := unaLista(todos)
+	if previos != nil {
+		juntos = juntar([]*lista{previos, juntos})
+	}
+	var salida []*lista
 	sale := false
 	for i := 0; i < fin; {
 		n := valor(normas[1], &iaex)
@@ -260,11 +311,11 @@ func (p *diccionario) decodificar(q *deco, d []byte, cxG, cxR []uint8) []*mapa {
 			panic(errMal)
 		}
 		if sale {
-			salida = append(salida, todos[i:i+n]...)
+			salida = append(salida, juntos.trozo(i, i+n))
 		}
 		i += n
 		sale = !sale
 		q.gastar(256)
 	}
-	return salida
+	return juntar(salida)
 }

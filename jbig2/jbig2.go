@@ -36,7 +36,7 @@ type segmento struct {
 
 // hecho es lo que deja un segmento para los que se refieren a él.
 type hecho struct {
-	simbolos []*mapa
+	simbolos *lista
 	patrones []*mapa
 	tabla    *tabla
 	region   *mapa
@@ -383,14 +383,16 @@ func (p *propias) elegir(v, propia int, de ...int) *tabla {
 	return normas[de[v]]
 }
 
-func (q *deco) simbolosDe(s *segmento) (ms []*mapa) {
+func (q *deco) simbolosDe(s *segmento) *lista {
+	var ls []*lista
 	for _, k := range s.refs {
-		if h := q.hechos[k]; h != nil {
-			ms = append(ms, h.simbolos...)
+		if h := q.hechos[k]; h != nil && h.simbolos != nil {
+			ls = append(ls, h.simbolos)
 		}
 	}
-	q.gastar(len(ms))
-	return ms
+	l := juntar(ls)
+	q.gastar(len(ls) + len(l.hoja))
+	return l
 }
 
 func (q *deco) simbolos(s *segmento, l *lector) {
@@ -412,7 +414,7 @@ func (q *deco) simbolos(s *segmento, l *lector) {
 	if p.nuevos > 1<<22 {
 		panic(errMal)
 	}
-	p.entrada = q.simbolosDe(s)
+	p.previos = q.simbolosDe(s)
 	h := &hecho{dicc: true}
 	if f&0x100 != 0 { // los contextos siguen donde los dejó el último diccionario
 		for _, k := range s.refs {
@@ -447,9 +449,9 @@ func (q *deco) texto(s *segmento, l *lector) {
 		p.atR = leerAT(l, 2)
 	}
 	p.n = l.u32()
-	p.simbolos = q.simbolosDe(s)
+	p.previos = q.simbolosDe(s)
 	q.cabe(r.w, r.h)
-	p.largoID = techoLog(len(p.simbolos))
+	p.largoID = techoLog(p.previos.n)
 	var t *arit
 	if p.huff {
 		ts := q.propias(s)
@@ -461,7 +463,8 @@ func (q *deco) texto(s *segmento, l *lector) {
 		p.rdx = ts.elegir(hf>>10&3, 3, 14, 15)
 		p.rdy = ts.elegir(hf>>12&3, 3, 14, 15)
 		p.rsize = ts.elegir(hf>>14&1, 1, 1)
-		p.ids = leerIDs(l, len(p.simbolos))
+		q.gastar(p.previos.n)
+		p.ids = leerIDs(l, p.previos.n)
 	} else {
 		t = nuevoArit(l.resto())
 	}
