@@ -71,6 +71,7 @@ func (it *Interprete) grupoDoble(ctm Matriz, lim IRect, recursos pdf.Dict, conte
 	h := it.subinterprete(g, it.estadoGrupo(m, nil), recursos)
 	h.borde = [2]float64{}
 	h.baseFija = &m
+	h.gs.patronesEn(Matriz{2, 0, 0, 2, 0, 0})
 	h.alDoble = true
 	// Las copias de los grupos de dentro, tan finas como sin doblar: más no mejora y cuesta el doble.
 	h.sobre = 2 * max(it.sobre, 1)

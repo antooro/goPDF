@@ -180,6 +180,7 @@ type Interprete struct {
 	trabajo   *atomic.Int64 // ver gastar
 	vistos    *sync.Map     // contenidos anidados que ya se han ejecutado
 	pisados   *atomic.Int64 // ver trazosolape.go
+	fundido   *atomic.Int64 // ver patronConFondo
 	enTiras   bool          // ver bytesNivel
 	enGlifo   bool          // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
 	c         *Caches
@@ -257,7 +258,7 @@ const profMax = 1024
 const profHonda = 5
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), vistos: new(sync.Map), pisados: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), vistos: new(sync.Map), pisados: new(atomic.Int64), fundido: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	it.txt.tm, it.txt.tlm = Identidad, Identidad // hay quien escribe sin BT
 	// Como un q antes del contenido: una Q de más vuelve al estado inicial (y las siguientes no hacen nada).
@@ -734,7 +735,11 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			if !ok {
 				return // solo hay patrones en el espacio /Pattern
 			}
-			col.Patron = it.patron(pdf.Name(ops[len(ops)-1].s))
+			p := it.patron(pdf.Name(ops[len(ops)-1].s))
+			if p == nil {
+				return // no está o no vale: sigue el color que había, como hacen los demás lectores
+			}
+			col.Patron = p
 			ops = ops[:len(ops)-1]
 			if pe.base != nil {
 				v := []float64{}
@@ -1661,6 +1666,10 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 	}
 	var f Fuente
 	if col.Patron != nil {
+		if it.patronConFondo(col.Patron, cov.R) {
+			it.pintarPatronConFondo(cov, col.Patron, col, alfa)
+			return
+		}
 		if it.mejorDirecto(col.Patron, cov.R) {
 			it.pintarPatronDirecto(cov, col.Patron, col, alfa)
 			return

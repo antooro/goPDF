@@ -198,7 +198,7 @@ func dibujarPorPuntos(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 // grupoPorPuntos dibuja un grupo aislado leyendo, en cada punto, una copia hecha una vez por escala. Falso si no puede.
 func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64) bool {
 	aislado, _ := it.doc.Resolver(it.doc.Dic(s.Dict["Group"])["I"]).(bool)
-	if !aislado || len(caja) < 4 {
+	if !aislado || len(caja) < 4 || it.heredaPatron() {
 		return false
 	}
 	r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}

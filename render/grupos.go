@@ -57,8 +57,8 @@ func (c *Lienzo) excluir(x, y int, cs [3]float32, f, q float32, modo Fusion) {
 
 // grupoSobreFondo dibuja un grupo no aislado: sus elementos se funden con lo que ya hay debajo. Se pinta sobre
 // una copia del fondo y el resultado se mezcla con él según el alfa y la máscara del grupo, que en modo
-// Normal equivale a componer el grupo sin su fondo.
-func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64, excluye bool) {
+// Normal equivale a componer el grupo sin su fondo. pintar, si no es nil, lo dibuja en vez de contenido.
+func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64, excluye bool, pintar func(h *Interprete)) {
 	lim = lim.Interseca(it.dest.R)
 	if lim.Vacio() {
 		return
@@ -81,8 +81,12 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 			copy(g.baseKO, g.P)
 		}
 		h.dest = g
-		h.recortarCaja(caja)
-		h.Ejecutar(contenido)
+		if pintar != nil {
+			pintar(h)
+		} else {
+			h.recortarCaja(caja)
+			h.Ejecutar(contenido)
+		}
 		h.vaciarPend()
 		g.vaciarCola()
 		paralelo(lim.Y0, lim.Y1, 2*lim.W()*lim.H(), func(ya, yb int) {
@@ -113,7 +117,7 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 // grupoFundido dibuja un grupo no aislado que se compone en un modo que no es Normal y que dentro también tiene modos. Se
 // pinta sobre una copia del fondo, se le quita luego el fondo al color (11.4.8) y lo que queda se funde con él. Para quitarlo
 // hace falta la opacidad del grupo solo: se dibuja otra vez aparte sin modos, que no la cambian (soloAlfa).
-func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64, excluye bool) {
+func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64, excluye bool, pintar func(h *Interprete)) {
 	lim = lim.Interseca(it.dest.R)
 	if lim.Vacio() {
 		return
@@ -136,8 +140,12 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 		for i, h := range [2]*Interprete{h, ha} {
 			h.dest = [2]*Lienzo{g, a}[i]
 			h.borde, h.baseFija = it.borde, &ctm
-			h.recortarCaja(caja)
-			h.Ejecutar(contenido)
+			if pintar != nil {
+				pintar(h)
+			} else {
+				h.recortarCaja(caja)
+				h.Ejecutar(contenido)
+			}
 			h.vaciarPend()
 			h.dest.vaciarCola()
 		}

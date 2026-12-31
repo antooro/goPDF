@@ -1,0 +1,81 @@
+package render
+
+import (
+	"testing"
+)
+
+const (
+	// celda de 20x20: abajo a la izquierda roja, arriba a la derecha azul.
+	celdaPat = "1 0 0 rg 0 0 10 10 re f 0 0 1 rg 10 10 10 10 re f"
+	cabPat   = "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 20 /YStep 20 "
+	usarPat  = "/Pattern cs /P scn 0 0 100 100 re f"
+)
+
+func recursosPat(mas string) string {
+	return "/Resources << /Pattern << /P 5 0 R /Q 6 0 R >> " + mas + " >>"
+}
+
+func TestPatronesCaza(t *testing.T) {
+	verde := [3]int{0, 255, 0}
+	mult := "<< /BM /Multiply >>"
+	dif := "<< /BM /Difference >>"
+	for _, c := range []struct {
+		n, rec, cont string
+		objs         []string
+		ps           []puntoRotos
+	}{
+		// 11.6.7: el patrón es un grupo no aislado; lo de dentro se funde también con lo que ya hay en la página.
+		{"celda con Multiply", "", "1 1 0 rg 0 0 100 100 re f " + usarPat,
+			[]string{objFlujo(cabPat+"/Resources << /ExtGState << /G "+mult+" >> >>", "/G gs 0 1 1 rg 0 0 10 10 re f")},
+			[]puntoRotos{{5, 95, verde}, {15, 95, amR}, {45, 55, verde}}},
+		{"celda con Difference, trazo", "", "1 1 0 rg 0 0 100 100 re f /Pattern CS /P SCN 40 w 0 20 m 100 20 l S",
+			[]string{objFlujo(cabPat+"/Resources << /ExtGState << /G "+dif+" >> >>", "/G gs 1 1 1 rg 0 0 10 10 re f")},
+			[]puntoRotos{{5, 95, azulR}, {15, 95, amR}, {5, 55, amR}}},
+		{"celda con Multiply pintada con Multiply", "/ExtGState << /G " + mult + " >>", "1 1 0 rg 0 0 100 100 re f /G gs " + usarPat,
+			[]string{objFlujo(cabPat+"/Resources << /ExtGState << /G "+mult+" >> >>", "/G gs 0 1 1 rg 0 0 10 10 re f")},
+			[]puntoRotos{{5, 95, verde}, {15, 95, amR}}},
+		{"celda con Multiply a medio pintar", "/ExtGState << /G << /ca .5 >> >>", "1 1 0 rg 0 0 100 100 re f /G gs " + usarPat,
+			[]string{objFlujo(cabPat+"/Resources << /ExtGState << /G "+mult+" >> >>", "/G gs 0 1 1 rg 0 0 10 10 re f")},
+			[]puntoRotos{{5, 95, [3]int{128, 255, 0}}, {15, 95, amR}}},
+		// Celdas pegadas que se funden con el fondo: ni costuras ni bordes comidos, tampoco en el filo de lo que se pinta.
+		{"celdas pegadas con Difference", "", "1 1 0 rg 0 0 100 100 re f /Pattern cs /P scn 20 20 60 60 re f",
+			[]string{objFlujo("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 3.3 4.7] /XStep 3.3 /YStep 4.7 /Matrix [1 0 0 1 .4 .3] /Resources << /ExtGState << /G "+dif+" >> >>",
+				"/G gs 1 1 1 rg 0 0 3.3 4.7 re f")},
+			[]puntoRotos{{20, 20, azulR}, {20, 47, azulR}, {33, 79, azulR}, {79, 79, azulR}, {79, 41, azulR}, {19, 50, amR}, {80, 50, amR}}},
+		// Un patrón heredado sigue anclado a la página, aunque el grupo que lo usa se dibuje aparte y a otra escala.
+		{"grupo aislado que hereda el patrón", "/XObject << /X 6 0 R >>", "/Pattern cs /P scn q .5 0 0 .5 20 0 cm /X Do Q q .5 0 0 .5 30 50 cm /X Do Q",
+			[]string{objFlujo(cabPat, celdaPat), objFlujo("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /I true >>", "0 0 100 100 re f")},
+			[]puntoRotos{{25, 95, rojoR}, {35, 85, azulR}, {45, 95, rojoR}, {35, 95, blancoR}, {45, 35, rojoR}, {55, 25, azulR}, {35, 25, azulR}, {35, 35, blancoR}}},
+		// Sin inversa no hay rejilla que pintar.
+		{"matriz a cero", "", usarPat, []string{objFlujo(cabPat+"/Matrix [0 0 0 0 0 0]", celdaPat)}, []puntoRotos{{5, 95, blancoR}, {50, 50, blancoR}}},
+		{"matriz singular", "", usarPat, []string{objFlujo(cabPat+"/Matrix [1 1 1 1 0 0]", celdaPat)}, []puntoRotos{{5, 95, blancoR}, {50, 50, blancoR}}},
+		// Un nombre que no está, o un patrón que no vale, deja el color que había.
+		{"patrón que falta", "", "/Pattern cs /P scn /Falta scn 0 0 100 100 re f", []string{objFlujo(cabPat, celdaPat)}, []puntoRotos{{5, 95, rojoR}, {15, 85, azulR}}},
+		{"patrón sin sombreado", "", "/Pattern cs /P scn /Q scn 0 0 100 100 re f", []string{objFlujo(cabPat, celdaPat), "<< /PatternType 2 >>"}, []puntoRotos{{5, 95, rojoR}, {15, 85, azulR}}},
+		{"patrón de tipo 3", "", "/Pattern cs /P scn /Q scn 0 0 100 100 re f",
+			[]string{objFlujo(cabPat, celdaPat), objFlujo("/PatternType 3 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9", "0 1 0 rg 0 0 9 9 re f")},
+			[]puntoRotos{{5, 95, rojoR}, {15, 85, azulR}}},
+		{"patrón sin tipo", "", usarPat, []string{objFlujo("/PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9", "0 1 0 rg 0 0 9 9 re f")}, []puntoRotos{{5, 95, blancoR}}},
+	} {
+		mirarRotos(t, c.n, pdfRotos(recursosPat(c.rec), "", c.cont, c.objs...), c.ps)
+	}
+}
+
+// Miles de patrones distintos en una página: las teselas que ya no caben se sueltan.
+func TestPatronesCazaPesoTeselas(t *testing.T) {
+	c := NuevasCaches()
+	for i := range 40 {
+		x := &tesela{px: make([]float32, 1<<21)}
+		c.mu.Lock()
+		c.guardada(x)
+		c.teselas[teselaClave{a: int64(i)}] = x
+		c.mu.Unlock()
+	}
+	n := 0
+	for _, x := range c.teselas {
+		n += 8 * cap(x.px)
+	}
+	if n > maxPesoTeselas || len(c.teselas) == 0 {
+		t.Errorf("quedan %d MB en %d teselas", n>>20, len(c.teselas))
+	}
+}

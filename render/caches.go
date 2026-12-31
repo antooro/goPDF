@@ -24,6 +24,7 @@ type Caches struct {
 	fuentes    map[any]*Tipo
 	imagenes   map[imgClave]*imagenDec
 	teselas    map[teselaClave]*tesela
+	pesoTes    int // octetos de teselas, más o menos (ver guardada)
 	grupos     map[grupoClave]*Lienzo
 	gruposRem  map[grupoRemClave]*Lienzo
 	mallas     map[mallaClave]*Lienzo
@@ -98,8 +99,11 @@ func (c *Caches) nuevaPagina() {
 			}
 		}
 	}
+	c.pesoTes = 0
 	for _, v := range c.teselas {
-		suma(v.pag, v.bytes())
+		n := v.bytes()
+		c.pesoTes += n
+		suma(v.pag, n)
 	}
 	for _, v := range c.grupos {
 		suma(v.pag, 4*cap(v.P))
