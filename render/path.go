@@ -38,6 +38,9 @@ type Trazado struct {
 	bufOut []Polilinea
 	// Lo mismo por trozo, para aplanar en paralelo los trazados enormes.
 	bufPPar [][]float64
+	// Mientras se aplana para trazarlo con una pluma ancha: cuánto pueden girar sus curvas de un tramo al siguiente (ver
+	// giroPluma). 0: da igual.
+	giro float64
 }
 
 func (t *Trazado) Reset() {
@@ -288,7 +291,11 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 			x2, y2 := m.Aplicar(P[i+2], P[i+3])
 			x3, y3 := m.Aplicar(P[i+4], P[i+5])
 			i += 6
-			buf = aplanarCubica(buf, lx, ly, x1, y1, x2, y2, x3, y3, tol)
+			if t.giro > 0 {
+				buf = aplanarParaPluma(buf, lx, ly, x1, y1, x2, y2, x3, y3, tol, t.giro)
+			} else {
+				buf = aplanarCubica(buf, lx, ly, x1, y1, x2, y2, x3, y3, tol)
+			}
 			lx, ly = x3, y3
 		case opCerrar:
 			if len(buf)-ini >= 2 {

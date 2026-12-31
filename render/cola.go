@@ -444,6 +444,7 @@ type trabajoFranja struct {
 	pix    []float32
 	tinta  [][]tintaPix
 	mask   mascarasPunto
+	pisado trabajoPisado
 	// Grupo de trazos de tinta parcial (ver componerGrupo), en las filas de la franja y el ancho del lienzo:
 	// suma de coberturas con tinta, suma de coberturas, y 1 - producto de (1 - cobertura con tinta).
 	gS, gC, gU []float32
@@ -1209,6 +1210,9 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 		}
 		acumular(segs, acc, rng, ox, oy, w, hh, 0, hh)
 		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo))
+		if e.modo == modoPisado {
+			t.pisado.quitar(segs, IRect{r.X0, y0, r.X1, y1}, cov)
+		}
 		if e.grupo >= 0 {
 			// Miembro de un grupo: su cobertura se suma a la del grupo, que se compone de una vez al acabar.
 			for k := 0; k < hh; k++ {

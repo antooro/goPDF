@@ -48,6 +48,141 @@ func trazoPisado(l *Lineas) ([]Polilinea, bool) {
 	return ps, u < maxSinSolape*t
 }
 
+// puedePisarse dice si alguna de las líneas ps, trazada con radio hw, puede pasar dos veces por el mismo sitio sin contar las
+// esquinas, que ya van bien (ver trazocontorno.go). Seguro que no si siempre avanza hacia el mismo lado, o si es un contorno
+// cerrado y convexo.
+func puedePisarse(ps []Polilinea, hw float64) bool {
+	var cajas [8]Rect
+	n := 0
+	for _, p := range ps {
+		if len(p.P) < 4 {
+			continue
+		}
+		if n == len(cajas) || !avanza(p) && !(p.Cerrada && convexa(p.P)) {
+			return true
+		}
+		c := Rect{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+		for i := 0; i+1 < len(p.P); i += 2 {
+			c.X0, c.X1 = min(c.X0, p.P[i]), max(c.X1, p.P[i])
+			c.Y0, c.Y1 = min(c.Y0, p.P[i+1]), max(c.Y1, p.P[i+1])
+		}
+		for _, o := range cajas[:n] {
+			if c.X0-2*hw < o.X1 && o.X0-2*hw < c.X1 && c.Y0-2*hw < o.Y1 && o.Y0-2*hw < c.Y1 {
+				return true
+			}
+		}
+		cajas[n] = c
+		n++
+	}
+	return false
+}
+
+func avanza(p Polilinea) bool {
+	q, n := p.P, len(p.P)
+	if p.Cerrada {
+		return n == 4 // ida y vuelta: se traza una vez
+	}
+	if n == 4 {
+		return true
+	}
+	dx, dy := q[n-2]-q[0], q[n-1]-q[1]
+	for i := 0; i+3 < n; i += 2 {
+		ex, ey := q[i+2]-q[i], q[i+3]-q[i+1]
+		if !(ex*dx+ey*dy > 0) && (ex != 0 || ey != 0) {
+			return false
+		}
+	}
+	return true
+}
+
+// convexa: el polígono p gira siempre hacia el mismo lado y da una sola vuelta.
+func convexa(p []float64) bool {
+	n := len(p)
+	if p[0] == p[n-2] && p[1] == p[n-1] {
+		n -= 2
+	}
+	izq, der, cambios := false, false, 0
+	ax, ay := p[0]-p[n-2], p[1]-p[n-1]
+	for i := 0; i < n; i += 2 {
+		j := i + 2
+		if j == n {
+			j = 0
+		}
+		bx, by := p[j]-p[i], p[j+1]-p[i+1]
+		if bx == 0 && by == 0 {
+			continue
+		}
+		c := ax*by - ay*bx
+		izq, der = izq || c > 0, der || c < 0
+		if c == 0 && ax*bx+ay*by < 0 {
+			return false // vuelve por donde venía
+		}
+		// Una vuelta pasa dos veces de subir a bajar o al revés.
+		if (ay > 0 || ay == 0 && ax > 0) != (by > 0 || by == 0 && bx > 0) {
+			cambios++
+		}
+		ax, ay = bx, by
+	}
+	return izq != der && cambios <= 2
+}
+
+// guionesPegados dice si los guiones de un trazo pueden tocarse unos a otros.
+func guionesPegados(e Estilo, ancho float64) bool {
+	n := len(e.Guiones)
+	for k := 1; k < 2*n; k += 2 {
+		if h := e.Guiones[k%n]; h <= 0 || e.Cap != 0 && h < ancho {
+			return true
+		}
+		if n%2 == 0 && k+2 >= n+1 {
+			break
+		}
+	}
+	return false
+}
+
+// modoTrazo es la regla con que se pinta un trazo corto, ya en l.
+func (it *Interprete) modoTrazo(l *Lineas) int {
+	n := len(l.S) / 4
+	if !l.pisa || sinSolapeTrazo || n >= minSegsSolape || len(l.Trozos) > 0 {
+		return modoNoNulo
+	}
+	if it.pisados != nil {
+		if it.pisados.Load() > maxSegsPagina {
+			return modoNoNulo
+		}
+		it.pisados.Add(int64(n))
+	}
+	return modoPisado
+}
+
+// coberturaPisada es lo que cubre un trazo corto que se pinta con ese modo.
+func coberturaPisada(l *Lineas, lim IRect, modo int) *Cobertura {
+	cov := RasterizarModo(l, lim, modo)
+	if modo == modoPisado && cov != nil {
+		quitarPisado([]Polilinea{{P: l.S, Sueltas: true}}, cov)
+	}
+	return cov
+}
+
+// trabajoPisado: memoria para quitar lo pisado en una franja.
+type trabajoPisado struct {
+	cortes      [][]corteLinea
+	aux         []corteLinea
+	union, suma []float32
+}
+
+// quitar es quitarPisado en las filas r, con su cobertura en cov, y sin repartir.
+func (t *trabajoPisado) quitar(segs []float64, r IRect, cov []float32) {
+	w, h := r.W(), r.H()
+	if len(t.cortes) == 0 {
+		t.cortes = make([][]corteLinea, bandaLineas*lineasTrazo)
+	}
+	if len(t.union) < w+1 {
+		t.union, t.suma = make([]float32, w+1), make([]float32, w+1)
+	}
+	t.aux = corregirFilas([]Polilinea{{P: segs, Sueltas: true}}, r, 0, h, escalaCortes(w), t.cortes, t.aux, t.union[:w+1], t.suma[:w+1], cov, false)
+}
+
 // trazoPisado: como la función, mientras la página no haya gastado ya lo que puede costar.
 func (it *Interprete) trazoPisado(l *Lineas) ([]Polilinea, bool) {
 	if it.pisados != nil && it.pisados.Load() > maxSegsPagina {
@@ -117,34 +252,40 @@ func corregirPisado(ps []Polilinea, cov *Cobertura, hondo bool) {
 	escala := escalaCortes(w)
 	bandas := (h + bandaLineas - 1) / bandaLineas
 	paralelo(0, bandas, len(ps[0].P)*lineasTrazo, func(ba, bb int) {
-		cortes := make([][]corteLinea, bandaLineas*lineasTrazo)
-		var aux []corteLinea
-		union, suma := make([]float32, w+1), make([]float32, w+1)
-		for b := ba; b < bb; b++ {
-			ya, yb := b*bandaLineas, min((b+1)*bandaLineas, h)
-			cortarLineas(ps, r, ya, (yb-ya)*lineasTrazo, lineasTrazo, escala, cortes)
-			for y := ya; y < yb; y++ {
-				clear(union)
-				clear(suma)
-				for _, c := range cortes[(y-ya)*lineasTrazo : (y-ya+1)*lineasTrazo] {
-					if len(aux) < len(c) {
-						aux = make([]corteLinea, 2*len(c))
-					}
-					unirLinea(ordenarCortes(c, aux), escala, union, suma)
+		corregirFilas(ps, r, ba*bandaLineas, min(bb*bandaLineas, h), escala, make([][]corteLinea, bandaLineas*lineasTrazo), nil,
+			make([]float32, w+1), make([]float32, w+1), cov.A, hondo)
+	})
+}
+
+// corregirFilas corrige las filas de fa a fb de A, la cobertura de r. Lo demás es memoria de trabajo; devuelve aux, que puede
+// haber crecido.
+func corregirFilas(ps []Polilinea, r IRect, fa, fb int, escala float32, cortes [][]corteLinea, aux []corteLinea, union, suma, A []float32, hondo bool) []corteLinea {
+	w := r.W()
+	for ya := fa; ya < fb; ya += bandaLineas {
+		yb := min(ya+bandaLineas, fb)
+		cortarLineas(ps, r, ya, (yb-ya)*lineasTrazo, lineasTrazo, escala, cortes)
+		for y := ya; y < yb; y++ {
+			clear(union)
+			clear(suma)
+			for _, c := range cortes[(y-ya)*lineasTrazo : (y-ya+1)*lineasTrazo] {
+				if len(aux) < len(c) {
+					aux = make([]corteLinea, 2*len(c))
 				}
-				if hondo {
-					for x := range w {
-						cov.A[y*w+x] = min(union[x]/lineasTrazo, 1)
-					}
-					continue
+				unirLinea(ordenarCortes(c, aux), escala, union, suma)
+			}
+			if hondo {
+				for x := range w {
+					A[y*w+x] = min(union[x]/lineasTrazo, 1)
 				}
-				for x, a := range cov.A[y*w:][:w] {
-					u, s := union[x]/lineasTrazo, suma[x]/lineasTrazo
-					if a > 0 && s-u > 1.0/1024 {
-						cov.A[y*w+x] = max(0, min(a, a-min(s, 1)+u))
-					}
+				continue
+			}
+			for x, a := range A[y*w:][:w] {
+				u, s := union[x]/lineasTrazo, suma[x]/lineasTrazo
+				if a > 0 && s-u > 1.0/1024 {
+					A[y*w+x] = max(0, min(a, a-min(s, 1)+u))
 				}
 			}
 		}
-	})
+	}
+	return aux
 }

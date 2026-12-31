@@ -900,11 +900,11 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		}
 	case "J":
 		if v := a(1); v != nil {
-			gs.Estilo.Cap = int(v[0])
+			ponerForma(&gs.Estilo.Cap, v[0])
 		}
 	case "j":
 		if v := a(1); v != nil {
-			gs.Estilo.Join = int(v[0])
+			ponerForma(&gs.Estilo.Join, v[0])
 		}
 	case "M":
 		if v := a(1); v != nil {
@@ -967,6 +967,13 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	// ------------------------------------------------ contenido marcado
 	case "BMC", "BDC", "EMC":
 		it.marcaContenido(string(op), ops)
+	}
+}
+
+// ponerForma pone la forma de los remates o de las uniones. Solo hay 0, 1 y 2: con otra cosa se queda la que había.
+func ponerForma(forma *int, v float64) {
+	if v >= 0 && v < 3 {
+		*forma = int(v)
 	}
 }
 
@@ -1094,7 +1101,7 @@ func (it *Interprete) coberturaTrazo() *Cobertura {
 	}
 	l := it.lineas.Reiniciar()
 	tinta := float32(Trazar(&it.tr, it.gs.CTM, it.gs.Estilo, l, lim))
-	cov := Rasterizar(l, lim, false)
+	cov := coberturaPisada(l, lim, it.modoTrazo(l))
 	if cov != nil && tinta < 1 {
 		for i := range cov.A {
 			cov.A[i] *= tinta
@@ -1414,7 +1421,7 @@ func (it *Interprete) trazar() {
 	if lim.Vacio() {
 		return
 	}
-	ext := it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()/2 + it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()*it.gs.Estilo.Inglete + 2
+	ext := it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()/2 + it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()*max(it.gs.Estilo.Inglete, 1) + 2
 	caja := it.tr.Caja(it.gs.CTM)
 	caja = Rect{caja.X0 - ext, caja.Y0 - ext, caja.X1 + ext, caja.Y1 + ext}
 	if caja.Pixeles().Interseca(lim).Vacio() {
@@ -1437,14 +1444,15 @@ func (it *Interprete) trazar() {
 	if !sePisa {
 		pisado, sePisa = it.trazoPisado(l)
 	}
+	modo := it.modoTrazo(l)
 	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok && !sePisa {
-		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
+		if it.dest.encolarLineasT(l, lim, modo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
 			return
 		}
 	} else {
 		it.dest.vaciarCola()
 	}
-	cov := Rasterizar(l, lim, false)
+	cov := coberturaPisada(l, lim, modo)
 	if cov == nil {
 		return
 	}
@@ -1795,11 +1803,11 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 			}
 		case "LC":
 			if f, ok := d.Num(v); ok {
-				gs.Estilo.Cap = int(f)
+				ponerForma(&gs.Estilo.Cap, f)
 			}
 		case "LJ":
 			if f, ok := d.Num(v); ok {
-				gs.Estilo.Join = int(f)
+				ponerForma(&gs.Estilo.Join, f)
 			}
 		case "ML":
 			if f, ok := d.Num(v); ok {

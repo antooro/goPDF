@@ -77,11 +77,11 @@ type Lineas struct {
 	// Trozos: más segmentos, que van detrás de S y en este orden (los contornos de un trazo enorme hechos
 	// en paralelo, sin copiarlos a S). Solo los lee el rasterizador; quien encola mira NSegs.
 	Trozos [][]float64
-	// Memoria de trabajo de circulo (aparte: no hace falta ponerla a cero en cada llamada).
-	tmp    *[128]float64
 	limpio []float64 // memoria de trabajo de trazarPoli
 	// directa: si no es nil, los segmentos se suman ahí en vez de añadirse (ver trazarDirecto).
 	directa *areasDirectas
+	// pisa: son de un trazo corto que quizá se pisa a sí mismo (ver trazosolape.go).
+	pisa bool
 }
 
 // NSegs: número de segmentos, con los de los trozos.
@@ -125,6 +125,7 @@ func (l *Lineas) Reiniciar() *Lineas {
 	l.S = l.S[:0]
 	clear(l.Trozos)
 	l.Trozos = l.Trozos[:0]
+	l.pisa = false
 	l.MinX, l.MinY, l.MaxX, l.MaxY = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	return l
 }
@@ -199,6 +200,8 @@ const (
 	// modoDensidad: la suma de áreas se toma como densidad de muchos subtrazados finos e independientes
 	// (cobertura 1 - e^-a), que es lo que se ve cuando miles de figuras menores que un píxel se solapan.
 	modoDensidad
+	// modoPisado: no nulo, y luego se quita lo que cuenta de más donde se pisan las líneas (ver trazosolape.go).
+	modoPisado
 )
 
 func RasterizarModo(l *Lineas, lim IRect, modo int) *Cobertura {

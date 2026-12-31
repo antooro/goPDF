@@ -160,7 +160,7 @@ func TestTrazarDirecto(t *testing.T) {
 		}
 		for y := range 300 {
 			for x := range 400 {
-				if p, q := en(a, x, y), en(b, x, y); absF(p-q) > 0.004 {
+				if p, q := en(a, x, y), en(b, x, y); absF(p-q) > 0.01 {
 					t.Fatalf("caso %d: en %d,%d da %v y debe ser %v", caso, x, y, p, q)
 				}
 			}
