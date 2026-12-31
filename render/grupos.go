@@ -22,7 +22,12 @@ func (c *Lienzo) excluirFilas(cov *Cobertura, r IRect, p Pintura, ya, yb int) {
 				f = cov.A[(y-cov.R.Y0)*cov.R.W()+(x-cov.R.X0)]
 			}
 			s := src[4*(x-r.X0) : 4*(x-r.X0)+4]
-			q := p.Alfa * s[3]
+			q := p.Alfa
+			if p.Forma {
+				f *= s[3]
+			} else {
+				q *= s[3]
+			}
 			if p.Mascara != nil {
 				q *= p.Mascara.A[(y-p.Mascara.R.Y0)*p.Mascara.R.W()+(x-p.Mascara.R.X0)]
 			}

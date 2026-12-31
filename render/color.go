@@ -536,6 +536,47 @@ func espacioValido(d *pdf.Doc, o any, recursos pdf.Dict, e EspacioColor) bool {
 	return false
 }
 
+// espacioBienEscrito dice si o es un espacio de color bien escrito, también por dentro, para una imagen; leerEspacio, con los que no, hace lo que puede.
+func espacioBienEscrito(d *pdf.Doc, o any, recursos pdf.Dict, prof int) bool {
+	if prof > 10 {
+		return false
+	}
+	switch v := d.Resolver(o).(type) {
+	case pdf.Name:
+		switch v {
+		case "DeviceGray", "G", "CalGray", "DeviceRGB", "RGB", "CalRGB", "DeviceCMYK", "CMYK", "Pattern":
+			return true
+		}
+		x, ok := d.Dic(recursos["ColorSpace"])[v]
+		return ok && espacioBienEscrito(d, x, nil, prof+1)
+	case pdf.Array:
+		if len(v) == 0 {
+			return false
+		}
+		switch d.Nombre(v[0]) {
+		case "DeviceGray", "G", "DeviceRGB", "RGB", "DeviceCMYK", "CMYK", "Pattern":
+			return true
+		case "CalGray", "CalRGB", "Lab":
+			return len(v) > 1 && d.Dic(v[1]) != nil
+		case "ICCBased":
+			if len(v) < 2 {
+				return false
+			}
+			s := d.Str(v[1])
+			if s == nil {
+				return false
+			}
+			n, _ := pdf.Int(d.Resolver(s.Dict["N"]))
+			return n == 1 || n == 3 || n == 4 || espacioBienEscrito(d, s.Dict["Alternate"], recursos, prof+1)
+		case "Indexed", "I":
+			return len(v) > 3 && espacioBienEscrito(d, v[1], recursos, prof+1)
+		case "Separation", "DeviceN":
+			return len(v) > 3
+		}
+	}
+	return false
+}
+
 // espacioBase lee el espacio en el que se apoya otro. Si es de dispositivo y los recursos ponen uno en su lugar, es ese (8.6.5.6).
 func espacioBase(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 	e := leerEspacio(d, o, recursos, prof)

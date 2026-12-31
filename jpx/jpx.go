@@ -99,6 +99,7 @@ type parametros struct {
 	mct          bool
 	c            []parComp
 	progs        []progresion
+	heredadas    bool // las progs son las de la cabecera general: si la tesela da las suyas, no valen (A.6.6)
 	hayCOD       bool
 	hayQCD       bool
 }
@@ -109,6 +110,7 @@ func (p *parametros) copia() parametros {
 	for i := range q.c {
 		q.c[i].coc, q.c[i].qcc = false, false
 	}
+	q.heredadas = true
 	return q
 }
 
@@ -398,7 +400,7 @@ func (p *parametros) marca(m byte, d []byte) error {
 			}
 		}
 	case 0x53: // COC
-		if len(d) < 8 {
+		if len(d) < 7 {
 			return errMal
 		}
 		i, r := idx()
@@ -438,6 +440,9 @@ func (p *parametros) marca(m byte, d []byte) error {
 			p.c[i].roi = int(r[1])
 		}
 	case 0x5F: // POC
+		if p.heredadas {
+			p.progs, p.heredadas = nil, false
+		}
 		n := 7
 		if len(p.c) > 256 {
 			n = 9

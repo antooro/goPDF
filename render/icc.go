@@ -240,9 +240,10 @@ func espacioICC(d *pdf.Doc, s *pdf.Stream, n int) EspacioColor {
 	return e
 }
 
-// labICC: un perfil cuyos valores son ya L*a*b*. Sin /Range, de 0 a 1 como en todos.
+// labICC: un perfil cuyos valores son ya L*a*b*. Sin /Range, los suyos: el de 0 a 1 de los demás lo
+// dejaría todo negro.
 func labICC(d *pdf.Doc, s *pdf.Stream) EspacioColor {
-	e := esLab{rango: [6]float64{0, 1, 0, 1, 0, 1}}
+	e := esLab{rango: [6]float64{0, 100, -128, 127, -128, 127}}
 	if r := d.Nums(s.Dict["Range"]); len(r) >= 6 {
 		copy(e.rango[:], r)
 	}

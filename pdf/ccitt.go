@@ -118,6 +118,9 @@ var errCCITT = errors.New("ccitt: código no válido")
 // maxColumnasCCITT limita el ancho (como el de las imágenes) para no reservar filas desmesuradas.
 const maxColumnasCCITT = 1 << 20
 
+// maxSalidaCCITT: octetos que da un flujo como mucho; una fila de un millón de píxeles puede ocupar un bit.
+const maxSalidaCCITT = 1 << 33
+
 type lectorCCITT struct {
 	datos   []byte
 	bit     int // posición en bits
@@ -134,12 +137,15 @@ type lectorCCITT struct {
 	fila     []byte
 	pend     []byte
 	hechas   int
+	conEOL   int  // filas que han empezado con su EOL
+	perdido  bool // con /K > 0, hasta una fila unidimensional no se sabe cómo va cada una
 	agotado  bool // los datos se acabaron o son malos: el resto de filas sale en blanco
 	fin      bool
 }
 
 // NuevoLectorCCITT decodifica los datos CCITT de r con los parámetros p (/DecodeParms). ancho y alto son
-// los de la imagen: cada fila sale con ceil(ancho/8) bytes, y salen alto filas (en blanco las que falten).
+// los de la imagen: salen los bytes de alto filas de ceil(ancho/8), en blanco los que falten. Si /Columns dice otro ancho, las filas
+// que salen son de ese, una tras otra, como de cualquier otro filtro (7.4.6).
 func NuevoLectorCCITT(r io.Reader, p Dict, d *Doc, ancho, alto int) (io.Reader, error) {
 	datos, err := io.ReadAll(r)
 	if err != nil && len(datos) == 0 {
@@ -172,11 +178,11 @@ func NuevoLectorCCITT(r io.Reader, p Dict, d *Doc, ancho, alto int) (io.Reader, 
 	if z.cols <= 0 || z.cols > maxColumnasCCITT {
 		return nil, errors.New("ccitt: /Columns fuera de rango")
 	}
-	if ancho <= 0 {
-		ancho = z.cols
+	z.salida = (z.cols + 7) / 8
+	if pide := (ancho + 7) / 8; alto > 0 && pide > 0 {
+		z.total = (alto*pide + z.salida - 1) / z.salida
 	}
-	z.salida = (ancho + 7) / 8
-	z.fila = make([]byte, (max(ancho, z.cols)+7)/8)
+	z.fila = make([]byte, z.salida)
 	z.pend = z.fila[:0]
 	return z, nil
 }
@@ -267,6 +273,27 @@ func (z *lectorCCITT) finDeLinea() bool {
 	}
 	z.bit = b + 1
 	return true
+}
+
+// buscarEOL va al próximo EOL, si lo hay y no es el del fin de bloque.
+func (z *lectorCCITT) buscarEOL() bool {
+	ceros := 0
+	for b := z.bit; b < z.nbits; b++ {
+		if z.bitEn(b) == 0 {
+			ceros++
+			continue
+		}
+		if ceros >= 11 {
+			ini := z.bit
+			if z.bit = b - 11; z.finDeBloque() {
+				z.bit = ini
+				return false
+			}
+			return true
+		}
+		ceros = 0
+	}
+	return false
 }
 
 // bitEn da el bit de la posición b (0 pasado el final).
@@ -393,7 +420,7 @@ func (z *lectorCCITT) fila2D() error {
 
 // siguienteFila decodifica y empaqueta la fila siguiente en z.pend; false si no hay más.
 func (z *lectorCCITT) siguienteFila() bool {
-	if z.fin || (z.total > 0 && z.hechas >= z.total) {
+	if z.fin || (z.total > 0 && z.hechas >= z.total) || z.hechas > maxSalidaCCITT/z.salida {
 		return false
 	}
 	z.cur = z.cur[:0]
@@ -405,7 +432,12 @@ func (z *lectorCCITT) siguienteFila() bool {
 					return false
 				}
 			}
-			z.agotado = true
+			// Con EOL se puede seguir en la fila siguiente; la estropeada queda con lo que se entendió.
+			if err == errCCITT && z.k >= 0 && z.buscarEOL() {
+				z.perdido = z.k > 0
+			} else {
+				z.agotado = true
+			}
 		}
 	}
 	z.empaquetar()
@@ -423,11 +455,25 @@ func (z *lectorCCITT) decodificarFila() error {
 	if z.finDeBloque() {
 		return io.EOF
 	}
-	// Sin EOL, con /EncodedByteAlign cada fila empieza en byte. Con EOL, sus ceros de relleno ya alinean.
-	if z.alinear && !z.eol {
-		z.bit = (z.bit + 7) &^ 7
+	// Sin EOL, con /EncodedByteAlign cada fila empieza en byte. Con EOL, sus ceros de relleno ya alinean; que los haya puede no
+	// estar dicho, y estar dicho y que no los haya.
+	hay := false
+	if ini := z.bit; !z.alinear || z.eol || z.conEOL > 0 {
+		hay = z.finDeLinea()
+		if hay && z.alinear && z.conEOL == 0 && ini > 0 && z.bit&7 != 0 {
+			hay, z.bit = false, ini // eran el relleno y los ceros de un código
+		}
 	}
-	z.finDeLinea()
+	if !hay && z.alinear {
+		z.bit = (z.bit + 7) &^ 7
+		hay = z.finDeLinea()
+	}
+	if hay {
+		z.conEOL++
+	} else if z.k >= 0 && z.conEOL > 1 && z.conEOL == z.hechas {
+		z.buscarEOL() // a la anterior le sobraba algo
+		z.conEOL++
+	}
 	if z.bit >= z.nbits {
 		return io.EOF
 	}
@@ -435,6 +481,11 @@ func (z *lectorCCITT) decodificarFila() error {
 	if z.k > 0 {
 		dosD = z.ver(1) == 0
 		z.bit++
+		if z.perdido && dosD {
+			z.cur = append(z.cur, z.ref...) // la de antes, a falta de otra cosa
+			return errCCITT
+		}
+		z.perdido = false
 	}
 	if dosD {
 		return z.fila2D()

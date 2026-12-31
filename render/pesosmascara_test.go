@@ -12,7 +12,7 @@ func TestMascaraMediaEnReducida(t *testing.T) {
 	for x := range 6 {
 		m.px[4*x+3] = 1
 	}
-	aplicarMascaraImagen(img, m, true)
+	aplicarMascaraImagen(img, m, true, 0, 0)
 	if a, b := img.px[3], img.px[7]; a != 1 || b != 0.5 {
 		t.Errorf("salen %v y %v y deben ser 1 y 0,5", a, b)
 	}
