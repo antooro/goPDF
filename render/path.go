@@ -44,6 +44,7 @@ func (t *Trazado) Reset() {
 	t.Ops = t.Ops[:0]
 	t.P = t.P[:0]
 	t.hay = false
+	t.cx, t.cy, t.sx, t.sy = 0, 0, 0, 0
 	t.pre = 0
 	t.quitarPre = false
 	t.nl = 0
@@ -103,9 +104,9 @@ func (t *Trazado) Mover(x, y float64) {
 	t.hay = true
 }
 
+// Linea y Curva, sin punto actual, no hacen nada: la norma lo pide antes (8.5.2.1), y así lo tratan todos.
 func (t *Trazado) Linea(x, y float64) {
 	if !t.hay {
-		t.Mover(x, y)
 		return
 	}
 	if t.ligero {
@@ -121,7 +122,7 @@ func (t *Trazado) Linea(x, y float64) {
 
 func (t *Trazado) Curva(x1, y1, x2, y2, x3, y3 float64) {
 	if !t.hay {
-		t.Mover(x1, y1)
+		return
 	}
 	if t.ligero {
 		t.nl++

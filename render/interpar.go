@@ -455,6 +455,7 @@ func (ip *interPar) cortar() ([64]operando, int) {
 	if previo != nil && previo.pend != nil {
 		it.pend = previo.pend
 		if previo.pendActual {
+			it.sinMarco() // como lo dejó el relleno que se aplazó (ver aplazarRelleno)
 			it.pend.rc = it.gs.Rec
 		}
 	}
@@ -486,7 +487,7 @@ func (it *Interprete) recuperarRecortes() {
 		}
 		c := copias[rc]
 		if c == nil {
-			c = &Recorte{R: rc.R, tr: rc.tr, marco: rc.marco, hecho: rc.hecho, dentro: rc.dentro, dueño: it, compartido: true, padre: rc}
+			c = &Recorte{R: rc.R, tr: rc.tr, marco: rc.marco, hecho: rc.hecho, dentro: rc.dentro, dueño: it, compartido: true, padre: rc, recto: rc.recto, q: rc.q}
 			if rc.tr == nil && rc.marco == nil {
 				c.Cov = rc.Cov
 			}

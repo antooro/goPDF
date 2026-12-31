@@ -41,7 +41,8 @@ type Recorte struct {
 	hecho  *marcoHecho
 	dentro IRect
 	copia  *Recorte
-	recto  bool // es el rectángulo q (sin contar lo que se ve del lienzo)
+	origen *Recorte // el marco del que es copia, mientras no se estreche: comparten la cobertura, con lo pintado en su borde
+	recto  bool     // es el rectángulo q (sin contar lo que se ve del lienzo)
 	q      Rect
 	lado   IRect      // el que comparten, en píxeles
 	vecino *Cobertura // la del recorte con el que se pintó justo antes que con este (ver anotarRecorte)
@@ -973,7 +974,9 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 func (it *Interprete) finTrazado() {
 	if it.recPend != 0 {
 		it.materializar()
-		it.recortar(it.recPend == 2)
+		if !it.tr.Vacio() { // sin trazado no hay con qué recortar
+			it.recortar(it.recPend == 2)
+		}
 		it.recPend = 0
 	}
 	it.tr.Reset()
@@ -981,8 +984,18 @@ func (it *Interprete) finTrazado() {
 	it.reinicios++
 }
 
-// limite es la zona de dispositivo donde se puede pintar ahora mismo.
+// limite es la zona de dispositivo donde se puede pintar ahora mismo. Con intersecciones aplazadas en el recorte (ver
+// Recorte.ops) las aplica antes: su caja es solo aproximada, y al preguntarle por su forma se estrecha; lo que queda entre
+// las dos parecería libre de recorte.
 func (it *Interprete) limite() IRect {
+	if rc := it.gs.Rec; rc != nil && len(rc.ops) > 0 {
+		rc.tramos()
+	}
+	return it.limiteHolgado()
+}
+
+// limiteHolgado contiene a limite, sin aplicar nada: para descartar lo que cae fuera.
+func (it *Interprete) limiteHolgado() IRect {
 	r := it.dest.R
 	if it.gs.Rec != nil {
 		r = r.Interseca(it.gs.Rec.R)
@@ -1162,7 +1175,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if !parImpar && it.hueco == nil && it.rellenoDiminuto() {
 		return
 	}
-	lim := it.limite()
+	lim := it.limiteHolgado()
 	if lim.Vacio() {
 		return
 	}
@@ -1171,6 +1184,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if toca.Vacio() {
 		return
 	}
+	lim = it.limite()
 	if it.prof >= profHonda && (it.activos == nil || it.activos.repe) && !it.gastar(int64(toca.W()*toca.H()/32)) {
 		return
 	}
@@ -1670,7 +1684,7 @@ func (it *Interprete) recortar(parImpar bool) {
 		it.recorteCortado = true
 	}
 	it.gs.recCortado = false
-	lim := it.limite()
+	lim := it.limiteHolgado()
 	if lim.Vacio() {
 		it.gs.Rec = &Recorte{R: IRect{}}
 		return

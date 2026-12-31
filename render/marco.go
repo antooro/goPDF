@@ -199,7 +199,7 @@ func (it *Interprete) sinMarco() {
 	defer rc.muCov.Unlock()
 	if rc.copia == nil {
 		m := rc.marco
-		rc.copia = &Recorte{R: rc.R, dueño: rc.dueño, compartido: rc.compartido, multihilo: rc.multihilo, padre: rc, recto: rc.recto, q: rc.q,
+		rc.copia = &Recorte{R: rc.R, dueño: rc.dueño, compartido: rc.compartido, multihilo: rc.multihilo, padre: rc.padre, origen: rc, recto: rc.recto, q: rc.q,
 			tr: &tramos{sy0: m.sy0, sy1: m.sy1, ini: append([]int32(nil), m.ini...), iv: append([]float64(nil), m.iv...)}}
 	}
 	it.gs.Rec = rc.copia
