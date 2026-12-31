@@ -255,7 +255,7 @@ func (it *Interprete) aparienciaCampo(a pdf.Dict) *pdf.Stream {
 				break
 			}
 			if ca == "" {
-				if ca = "4"; redondo {
+				if ca = "3"; redondo {
 					ca = "l"
 				}
 			}

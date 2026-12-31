@@ -88,9 +88,22 @@ func (it *Interprete) guardarLetra(tr *Trazado, m Matriz, modo int, caja IRect) 
 	return true
 }
 
+// mismoEspacio compara dos espacios de color. Un Lab lleva listas, y Go no las compara con ==: revienta.
+func mismoEspacio(a, b EspacioColor) bool {
+	switch x := a.(type) {
+	case esLab:
+		y, ok := b.(esLab)
+		return ok && slices.Equal(x.wp, y.wp) && slices.Equal(x.rango, y.rango)
+	case esPatron:
+		y, ok := b.(esPatron)
+		return ok && mismoEspacio(x.base, y.base)
+	}
+	return a == b
+}
+
 func mismaPintura(a, b *Estado) bool {
 	color := func(a, b *Color) bool {
-		return a.r == b.r && a.g == b.g && a.b == b.b && a.Patron == b.Patron && a.Esp == b.Esp
+		return a.r == b.r && a.g == b.g && a.b == b.b && a.Patron == b.Patron && mismoEspacio(a.Esp, b.Esp)
 	}
 	return a.Rec == b.Rec && a.CTM == b.CTM && a.Mascara == b.Mascara && a.Modo == b.Modo && a.AlfaR == b.AlfaR && a.AlfaT == b.AlfaT &&
 		color(&a.Relleno, &b.Relleno) && color(&a.Trazo, &b.Trazo) && a.Estilo.Ancho == b.Estilo.Ancho && a.Estilo.Cap == b.Estilo.Cap &&

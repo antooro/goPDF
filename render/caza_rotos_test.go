@@ -79,6 +79,8 @@ func TestRotosContenido(t *testing.T) {
 	// Lo que revienta deja de dibujar lo que sigue: aquí, el cuadro azul.
 	mirarRotos(t, "Indexed negativo", pdfRotos("/Resources<</ColorSpace<</I[/Indexed/DeviceRGB -1<FF0000>]>>>>", "", "/I cs 0 sc 10 10 30 30 re f"+cola), []puntoRotos{azul})
 	dibujarRotos(t, "BI sin acabar", pdfRotos("", "", "1 0 0 rg 0 0 9 9 re f BI /W 1 "))
+	mirarRotos(t, "letras en Lab", pdfRotos("/Resources<</ColorSpace<</L[/Lab<</WhitePoint[0.95 1 1.09]>>]>>/ExtGState<</G<</ca 0.5>>>>/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>", "",
+		"/G gs /L cs 50 0 0 sc BT /F 20 Tf 0 0 Td (MMM) Tj ET /G gs 0 0 1 rg 60 60 30 30 re f"), []puntoRotos{{75, 25, [3]int{128, 128, 255}}})
 	dibujarRotos(t, "BI sin acabar 2", pdfRotos("", "", "BI /W"))
 	mirarRotos(t, "malla con bits imposibles", pdfRotos("/Resources<</Shading<</M 5 0 R>>>>", "", "/M sh"+cola,
 		"<</ShadingType 4/ColorSpace/DeviceGray/BitsPerCoordinate 9223372036854775807/BitsPerComponent 8/BitsPerFlag 8/Decode[0 100 0 100 0 1]/Length 9>>\nstream\n123456789\nendstream"), []puntoRotos{azul})
