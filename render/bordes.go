@@ -5,7 +5,6 @@ import (
 	"os"
 	"sort"
 	"sync"
-	"sync/atomic"
 )
 
 // Bordes de los recortes.
@@ -41,7 +40,7 @@ type fondoBorde struct {
 	x      []int32 // columnas, relativas a la caja del recorte
 	b      [][4]float32
 	visto  []bool
-	recto  bool // un rectángulo derecho
+	recto  bool // un rectángulo derecho (el recorte, no solo lo que se ve de él en el lienzo)
 }
 
 // arregloBorde: lo que hay que sumar a un píxel tras componer.
@@ -52,7 +51,9 @@ type arregloBorde struct {
 
 // comoMascara da la cobertura de un recorte para pintar con ella tal cual.
 func (rec *Cobertura) comoMascara() *Cobertura {
-	return &Cobertura{R: rec.R, A: rec.A, Fil: rec.Fil, retenida: atomic.LoadUint32(&rec.retenida), rec: rec}
+	c := &Cobertura{R: rec.R, A: rec.A, Fil: rec.Fil, rec: rec}
+	c.retenida.Store(rec.retenida.Load())
+	return c
 }
 
 func (rec *Cobertura) bordes() *fondoBorde {
@@ -61,31 +62,22 @@ func (rec *Cobertura) bordes() *fondoBorde {
 		w, h := rec.R.W(), rec.R.H()
 		llenas := nuevasFilasLlenas(rec).x
 		f.ini = make([]int32, h+1)
-		ext := make([][2]int32, h) // columnas primera y última con algo
 		trozos := make([][]int32, h)
 		paralelo(0, h, w*h/4, func(ya, yb int) {
 			var xs []int32
 			for y := ya; y < yb; y++ {
 				a, n := rec.A[y*w:][:w], len(xs)
-				e := [2]int32{int32(w), -1}
 				lado := func(x0, x1 int) {
 					for x, k := range a[x0:x1] {
-						if k > 0 {
-							q := int32(x0 + x)
-							e[0], e[1] = min(e[0], q), max(e[1], q)
-							if k < 1 {
-								xs = append(xs, q)
-							}
+						if k > 0 && k < 1 {
+							xs = append(xs, int32(x0+x))
 						}
 					}
 				}
 				q := llenas[y]
 				lado(0, int(q[0]))
-				if q[0] < q[1] {
-					e[0], e[1] = min(e[0], q[0]), max(e[1], q[1]-1)
-				}
 				lado(int(q[1]), w)
-				ext[y], f.ini[y+1] = e, int32(len(xs)-n)
+				f.ini[y+1] = int32(len(xs) - n)
 			}
 			trozos[ya] = xs
 		})
@@ -96,33 +88,10 @@ func (rec *Cobertura) bordes() *fondoBorde {
 		for _, xs := range trozos {
 			f.x = append(f.x, xs...)
 		}
-		f.recto = f.esRectangulo(ext)
 		f.b = make([][4]float32, len(f.x))
 		f.visto = make([]bool, len(f.x))
 	})
 	return f
-}
-
-// esRectangulo dice si el recorte, con algo en las columnas ext de cada fila, es un rectángulo derecho: todos los píxeles
-// de su borde están en su contorno.
-func (f *fondoBorde) esRectangulo(ext [][2]int32) bool {
-	x0, x1, y0, y1 := int32(math.MaxInt32), int32(-1), len(ext), -1
-	for y, e := range ext {
-		if e[1] >= 0 {
-			x0, x1, y0, y1 = min(x0, e[0]), max(x1, e[1]), min(y0, y), y
-		}
-	}
-	for y := range ext {
-		if y == y0 || y == y1 {
-			continue
-		}
-		for _, x := range f.x[f.ini[y]:f.ini[y+1]] {
-			if x != x0 && x != x1 {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // antesDeBorde apunta en l los arreglos de la fila y desde la columna x0, que se va a componer en modo Normal con la
@@ -288,7 +257,12 @@ func padreDe(rc *Recorte) *Recorte {
 // olvidarCov: el recorte se va a estrechar en el sitio. Lo que ya se ha pintado con él, si algo, se hizo con la cobertura
 // de ahora, que queda como la de un recorte de fuera.
 func (rc *Recorte) olvidarCov() {
-	if c := rc.lista.Load(); c != nil && c.fb != nil {
+	c := rc.lista.Load()
+	if c == nil && rc.origen != nil {
+		c = rc.origen.lista.Load()
+	}
+	rc.origen = nil
+	if c != nil && c.fb != nil {
 		v := &Recorte{R: rc.R, padre: rc.padre}
 		v.lista.Store(c)
 		rc.padre = v

@@ -427,6 +427,7 @@ func (c *Lienzo) encolarFuturo(fut *futuroTrazo, lim IRect, col Solida, alfa flo
 // trabajoFranja: memoria de cada núcleo al vaciar.
 type trabajoFranja struct {
 	arreglos []arregloBorde // ver bordes.go
+	regla    memoriaRegla
 	acc      []float32
 	rng      []int32
 	cov      []float32
@@ -1208,7 +1209,10 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 			segs = segs[e.s0:e.s1]
 		}
 		acumular(segs, acc, rng, ox, oy, w, hh, 0, hh)
-		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo))
+		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo&^modoPisado))
+		if e.modo&modoPisado != 0 {
+			t.regla.corregirRegla(segs, cov, r.X0, y0, w, hh, e.modo&modoParImpar != 0)
+		}
 		if e.grupo >= 0 {
 			// Miembro de un grupo: su cobertura se suma a la del grupo, que se compone de una vez al acabar.
 			for k := 0; k < hh; k++ {

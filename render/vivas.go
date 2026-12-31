@@ -51,7 +51,7 @@ const (
 // Clase de cada código, y cuántos números lleva si es de los que fijan algo entero.
 var claseDe [256]claseOp
 var numsDe [256]uint8
-var codCierra, codMueve, codRect = codigoTrazado("h"), codigoTrazado("m"), codigoTrazado("re")
+var codMueve, codRect = codigoTrazado("m"), codigoTrazado("re")
 
 // codigoTrazado: como codDe, para antes de que estén hechas las tablas.
 func codigoTrazado(n string) uint8 { return uint8(slices.Index(nombresOp, n)) }
@@ -95,10 +95,9 @@ func init() {
 func (t *fichas) buscarVivas(b []byte) {
 	t.vivas, t.espacios, t.podado = t.vivas[:0], t.espacios[:0], false
 	// Lo que ya fija entero algo de más adelante (sin que nada lo lea entre medias).
-	// punto: del trazado abierto solo cuenta su cola (punto actual, comienzo del subtrazado y última orden), que es lo
-	// que hay desde el último m o re (2: falta por encontrarlo). De uno ya acabado, solo dónde estaba el punto actual
-	// (lo usa un v sin m delante): 1, falta la orden que lo fija; 2, se cerró y falta el comienzo del subtrazado.
-	punto := 2
+	// abierto: del trazado abierto solo cuenta su cola (punto actual, comienzo del subtrazado y última orden), que es lo
+	// que hay desde el último m o re (falta por encontrarlo). De uno ya acabado no queda nada.
+	abierto := true
 	var acabado, relleno, trazo, ancho, fuente, bt, tm, tlm bool
 	// muertas: las clases que ahora mismo ni están vivas ni cambian nada de lo de arriba. Son casi todos los operadores,
 	// y así se pasan con un solo salto.
@@ -120,21 +119,13 @@ func (t *fichas) buscarVivas(b []byte) {
 		case clNada:
 			vivo = false
 		case clTraza:
-			vivo = punto > 0
-			if vivo && cod == codCierra {
-				punto = 2
-			} else if vivo && entero && (punto == 1 || cod == codMueve || cod == codRect) {
-				punto = 0
+			vivo = abierto
+			if entero && (cod == codMueve || cod == codRect) {
+				abierto = false
 			}
 		case clAcaba:
-			vivo = !acabado || punto > 0
-			if punto > 0 {
-				if cod == codDe("s") || cod == codDe("b") || cod == codDe("b*") {
-					punto = 2 // antes cierran
-				} else if !acabado {
-					punto = 1
-				}
-			}
+			vivo = !acabado
+			abierto = false
 			acabado = true
 		case clGuarda:
 			relleno, trazo, ancho, fuente = false, false, false, false
@@ -209,7 +200,7 @@ func (t *fichas) buscarVivas(b []byte) {
 			t.vivas = append(t.vivas, int32(j))
 		}
 		muertas = siempre
-		if punto == 0 {
+		if !abierto {
 			muertas |= 1 << clTraza
 			if acabado {
 				muertas |= 1 << clAcaba

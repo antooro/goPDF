@@ -14,8 +14,8 @@ type Cobertura struct {
 	// Fil, si no es nil, da para cada fila el intervalo [a, b] (relativo a R.X0) fuera del cual la cobertura
 	// es cero. Sirve para no recorrer la caja entera de figuras finas y en diagonal.
 	Fil []int32
-	// retenida, si no es 0: la usa una grabación (ver Lienzo.grab), no vuelve al pool. La de un recorte la marcan varios hilos.
-	retenida uint32
+	// retenida: la usa una grabación (ver Lienzo.grab), no vuelve al pool. La de un recorte la pueden retener varios hilos.
+	retenida atomic.Bool
 	// En la de un recorte, lo que había en su borde; en otra, el recorte por el que ya está multiplicada (ver bordes.go).
 	fb  *fondoBorde
 	rec *Cobertura
@@ -25,7 +25,7 @@ type Cobertura struct {
 
 func (c *Cobertura) retener() {
 	if c != nil {
-		atomic.StoreUint32(&c.retenida, 1)
+		c.retenida.Store(true)
 		c.rec.retener()
 	}
 }
@@ -149,7 +149,7 @@ func pedirCov(n int) []float32 {
 
 // Soltar devuelve la memoria de una cobertura que ya no se va a usar.
 func (c *Cobertura) Soltar() {
-	if c == nil || atomic.LoadUint32(&c.retenida) != 0 || cap(c.A) < 1<<14 {
+	if c == nil || c.retenida.Load() || cap(c.A) < 1<<14 {
 		return
 	}
 	w := c.R.W()
