@@ -1263,7 +1263,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 	} else if i < len(b) && pdf.EsBlanco(b[i]) {
 		i++
 	}
-	ini := i
+	ini := min(i, len(b))
 	// Fin: "EI" rodeado de blancos.
 	fin := -1
 	desde := ini

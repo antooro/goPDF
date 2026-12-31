@@ -90,7 +90,9 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 			m := hw * max(2, e.Inglete)
 			ver = &Rect{v.X0 - m, v.Y0 - m, v.X1 + m, v.Y1 + m}
 		}
-		ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, ver)
+		if !huecosTapados(ps, e, totalG, esc) {
+			ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, ver)
+		}
 	}
 	if nh := runtime.NumCPU(); len(ps) >= 4096 && nh > 1 {
 		// Muchos subtrazados: cada hilo hace los contornos de un tramo seguido y luego se juntan en el
@@ -363,6 +365,39 @@ func tramoVisible(x0, y0, x1, y1 float64, r *Rect) (float64, float64) {
 	return a, b
 }
 
+// muchosGuiones: a partir de cuántos se mira si se ven (ver huecosTapados).
+const muchosGuiones = 1 << 14
+
+// huecosTapados dice si con remates redondos no queda a la vista ningún hueco entre los guiones: la línea es tan ancha que
+// cada par de remates vecinos se juntan a menos de 1/16 de píxel del borde. Solo importa si son muchos, que cada uno sería
+// un círculo enorme.
+func huecosTapados(ps []Polilinea, e Estilo, total, esc float64) bool {
+	if e.Cap != 1 {
+		return false
+	}
+	hw := e.Ancho / 2
+	for k := 1; k < 2*len(e.Guiones); k += 2 {
+		g := e.Guiones[k%len(e.Guiones)] / 2
+		if !(g < hw) || !((hw-math.Sqrt(hw*hw-g*g))*esc < 1.0/16) {
+			return false
+		}
+	}
+	largo := 0.0
+	for _, p := range ps {
+		for i := 0; i+3 < len(p.P); i += 2 {
+			largo += math.Hypot(p.P[i+2]-p.P[i], p.P[i+3]-p.P[i+1])
+		}
+	}
+	return largo > muchosGuiones*total
+}
+
+// maxGuiones: medios guiones que se hacen como mucho en un trazo; lejisimos, periodos que caben en lo que se mira cuando la
+// pluma mide muchísimas páginas.
+const (
+	maxGuiones = 5_000_000
+	lejisimos  = 1 << 20
+)
+
 // aplicarGuiones corta las polilíneas en guiones. Los que caen lejos de ver (si no es nil) no se hacen.
 func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate int, ver *Rect) []Polilinea {
 	var out []Polilinea
@@ -371,7 +406,10 @@ func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate int
 		g = append(append([]float64{}, g...), g...)
 		n *= 2
 	}
-	limite := 5_000_000
+	limite := maxGuiones
+	if ver != nil && ver.X1-ver.X0 > lejisimos*total {
+		limite /= 10 // una pluma disparatada: todo queda cerca y cada guion la tapa entera
+	}
 	for _, p := range ps {
 		pts := p.P
 		if p.Cerrada && len(pts) >= 4 {
@@ -397,6 +435,13 @@ func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate int
 			x0, y0, x1, y1 := pts[i], pts[i+1], pts[i+2], pts[i+3]
 			lseg := math.Hypot(x1-x0, y1-y0)
 			pos := 0.0
+			if !(lseg < 1e14*total) {
+				// Tan largo que sumar un guion a la posición no la mueve: no se corta.
+				if on {
+					cur = append(cur, x1, y1)
+				}
+				continue
+			}
 			va, vb := 0.0, lseg
 			if ver != nil && lseg > minSalto*total {
 				va, vb = tramoVisible(x0, y0, x1, y1, ver)

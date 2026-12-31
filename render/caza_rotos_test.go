@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +79,9 @@ func TestRotosContenido(t *testing.T) {
 	// Lo que revienta deja de dibujar lo que sigue: aquí, el cuadro azul.
 	mirarRotos(t, "Indexed negativo", pdfRotos("/Resources<</ColorSpace<</I[/Indexed/DeviceRGB -1<FF0000>]>>>>", "", "/I cs 0 sc 10 10 30 30 re f"+cola), []puntoRotos{azul})
 	dibujarRotos(t, "BI sin acabar", pdfRotos("", "", "1 0 0 rg 0 0 9 9 re f BI /W 1 "))
+	dibujarRotos(t, "BI sin acabar 2", pdfRotos("", "", "BI /W"))
+	mirarRotos(t, "malla con bits imposibles", pdfRotos("/Resources<</Shading<</M 5 0 R>>>>", "", "/M sh"+cola,
+		"<</ShadingType 4/ColorSpace/DeviceGray/BitsPerCoordinate 9223372036854775807/BitsPerComponent 8/BitsPerFlag 8/Decode[0 100 0 100 0 1]/Length 9>>\nstream\n123456789\nendstream"), []puntoRotos{azul})
 	// Un /Tr que no existe no cambia el que había.
 	letra := func(tr string) []byte {
 		return dibujarRotos(t, tr, pdfRotos("/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>", "", "BT /F 80 Tf "+tr+" 10 20 Td (M) Tj ET"))
@@ -200,6 +204,36 @@ func TestRotosCamposRaros(t *testing.T) {
 		dibujarRotos(t, a[:min(len(a), 40)], pdfRotos("/Annots[5 0 R]", "/AcroForm<</Fields[5 0 R]>>", "", "<</Type/Annot/Subtype/Widget/Rect[0 0 100 100]"+a+">>"))
 		if s := time.Since(t0); s > 3*time.Second {
 			t.Errorf("%.40s: %v", a, s)
+		}
+	}
+}
+
+// Líneas de guiones con anchos y largos disparatados: ni gigas ni una eternidad.
+func TestRotosGuiones(t *testing.T) {
+	for _, c := range []string{
+		"64000 w 1 J [4 2] 0 d 0 0 m 1000000 900000 l S",
+		"64000 w 2 J [4 2] 0 d 0 0 m 10000000 9000000 l S",
+		"3 w 1 J [4 2] 0 d 0 0 m 1e20 1e20 l S",
+	} {
+		c = strings.ReplaceAll(c, "1e20", "1"+strings.Repeat("0", 20))
+		b := pdfRotos("", "", c)
+		var x, y runtime.MemStats
+		runtime.ReadMemStats(&x)
+		t0 := time.Now()
+		dibujarRotos(t, c, b)
+		runtime.ReadMemStats(&y)
+		if s, m := time.Since(t0), (y.TotalAlloc-x.TotalAlloc)>>20; s > 5*time.Second || m > 1200 {
+			t.Errorf("%s: %v y %d MB", c, s, m)
+		}
+	}
+	// Con remates redondos muy anchos y huecos cortos, sale lo mismo que sin guiones.
+	recta := func(d string) []byte {
+		return dibujarRotos(t, d, pdfRotos("", "", "60 w 1 J "+d+" 0 d -100000 50 m 100000 60 l S"))
+	}
+	a, b := recta("[2 1]"), recta("[]")
+	for i := range a {
+		if d := int(a[i]) - int(b[i]); d > 8 || d < -8 {
+			t.Fatalf("octeto %d: %d y %d", i, a[i], b[i])
 		}
 	}
 }
