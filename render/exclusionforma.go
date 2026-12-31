@@ -56,7 +56,7 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 		f := NuevoLienzo(lim) // después: con muchos anidados, no están todos a la vez
 		dibujar(hf, f)
 		var a *Lienzo
-		if ha != nil {
+		if ha != nil && !sinTinta(base) { // sin fondo no hay nada que quitar, y la opacidad es la de g
 			a = NuevoLienzo(lim)
 			a.ko = excluye
 			dibujar(ha, a)
@@ -132,4 +132,14 @@ func estadoOpaco(d *pdf.Doc, e pdf.Dict) bool {
 // estadoNormal dice si un /ExtGState no pone ningún modo de fusión.
 func estadoNormal(d *pdf.Doc, e pdf.Dict) bool {
 	return modoFusion(d, e["BM"]) == FNormal
+}
+
+// sinTinta dice si unos píxeles son todos transparentes.
+func sinTinta(p []float32) bool {
+	for i := 3; i < len(p); i += 4 {
+		if p[i] != 0 {
+			return false
+		}
+	}
+	return true
 }

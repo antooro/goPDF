@@ -180,9 +180,14 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 					}
 					var cs [3]float32
 					for c := range cs {
+						// Como sinFondo, pero aquí: Go lo compila mucho mejor.
 						cs[c] = s[c] / s[3]
+						if t[3] > 0 {
+							cs[c] += (cs[c] - t[c]/t[3]) * (t[3]/ag - t[3])
+						}
+						cs[c] = min(max(cs[c], 0), 1)
 					}
-					mezclar(t, sinFondo(cs, t, ag), k, modo)
+					mezclar(t, cs, k, modo)
 				}
 			}
 		})

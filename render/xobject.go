@@ -227,10 +227,9 @@ func (it *Interprete) grupoTransparente(s *pdf.Stream, ctm Matriz, lim IRect, re
 		it.grupoFundido(ctm, lim, recursos, contenido, caja, excluye)
 		return
 	}
-	// En un grupo de exclusión el recorte es forma: no se puede juntar con la máscara (ver mascaraConRecorte).
-	repetible := !excluye && (!it.dest.ko || it.gs.Rec.esRect()) && !it.soloAlfa && !(lim.W()*lim.H() <= 64 && hojaMinima(contenido)) && it.gs.Estilo.Ancho > 0 && !conPelo(contenido)
+	repetible := !excluye && !it.soloAlfa && !(lim.W()*lim.H() <= 64 && hojaMinima(contenido)) && it.gs.Estilo.Ancho > 0 && !conPelo(contenido)
 	if it.puntos > 0 {
-		if extra == nil && repetible && it.grupoPorPuntos(s, ctm, lim, recursos, contenido, caja) {
+		if extra == nil && repetible && (!it.dest.ko || it.gs.Rec.esRect()) && it.grupoPorPuntos(s, ctm, lim, recursos, contenido, caja) {
 			return
 		}
 		repetible = false // las otras copias promedian
@@ -240,7 +239,7 @@ func (it *Interprete) grupoTransparente(s *pdf.Stream, ctm Matriz, lim IRect, re
 	}
 	if repetible {
 		if g := it.grupoCacheado(s, ctm, lim, recursos, contenido, caja); g != nil {
-			it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), lim)
+			it.componerCopia(g, lim)
 			return
 		}
 	}
@@ -596,7 +595,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 		m = m.Mul(Matriz{0.5, 0, 0, 0.5, 0, 0})
 	}
 	remuestrear(tmp, g, m, muestrasRemuestreo(ratio))
-	it.dest.ComponerLienzo(tmp, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), zona)
+	it.componerCopia(tmp, zona)
 	tmp.Liberar()
 	return true
 }
@@ -776,6 +775,24 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 	// Vista desplazada (comparte los píxeles).
 	dx, dy := int(ox), int(oy)
 	return &Lienzo{R: IRect{g.R.X0 + dx, g.R.Y0 + dy, g.R.X1 + dx, g.R.Y1 + dy}, P: g.P}
+}
+
+// componerCopia compone un grupo dibujado sin recortar. En uno de exclusión el recorte es forma, y no se puede juntar con la
+// máscara: fuera de él no se borra lo de debajo.
+func (it *Interprete) componerCopia(g *Lienzo, lim IRect) {
+	if !it.dest.ko || it.gs.Rec.esRect() {
+		it.dest.ComponerLienzo(g, it.gs.AlfaR, it.gs.Modo, it.mascaraConRecorte(), lim)
+		return
+	}
+	cov := it.gs.Rec.cobertura()
+	if lim = lim.Interseca(g.R).Interseca(cov.R); lim.Vacio() {
+		return
+	}
+	g.vaciarCola()
+	if it.dest.grab != nil {
+		g.retenido = true
+	}
+	it.dest.Componer(cov, lim, Pintura{Fuente: &fuenteLienzo{g}, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara, Forma: alfaEsForma})
 }
 
 // mascaraConRecorte junta el recorte actual (si no es un rectángulo) con la máscara suave, para

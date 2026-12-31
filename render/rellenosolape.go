@@ -5,6 +5,7 @@ import (
 	"math/bits"
 	"os"
 	"slices"
+	"sync"
 	"sync/atomic"
 )
 
@@ -51,6 +52,12 @@ func simple(ps []Polilinea) bool {
 	return !(mas && menos)
 }
 
+// cortesBuscar y memoriasRegla: cada letra Type 3 tiene su intérprete, y pedir esta memoria en cada uno cuesta más que usarla.
+var (
+	cortesBuscar  = sync.Pool{New: func() any { return new([lineasBuscar][]corteLinea) }}
+	memoriasRegla = sync.Pool{New: func() any { return new(memoriaRegla) }}
+)
+
 // rellenoPisado dice si en las líneas de un relleno, que se va a pintar en lim, hay algo que dé más de una vuelta, o unas
 // a un lado y otras al otro.
 func (it *Interprete) rellenoPisado(l *Lineas, lim IRect) bool {
@@ -63,13 +70,13 @@ func (it *Interprete) rellenoPisado(l *Lineas, lim IRect) bool {
 	if w <= 0 || h <= 0 || w > maxLadoSolape || h > maxLadoSolape {
 		return false
 	}
-	if it.cortes == nil {
-		it.cortes = make([][]corteLinea, lineasBuscar)
-	}
+	mem := cortesBuscar.Get().(*[lineasBuscar][]corteLinea)
+	defer cortesBuscar.Put(mem)
+	cortes := mem[:]
 	escala := escalaCortes(w)
-	cortarLineas([]Polilinea{{P: l.S, Sueltas: true}}, r, 0, lineasBuscar, lineasBuscar/float64(h), escala, it.cortes)
+	cortarLineas([]Polilinea{{P: l.S, Sueltas: true}}, r, 0, lineasBuscar, lineasBuscar/float64(h), escala, cortes)
 	mas, menos, varias := uint64(0), uint64(0), uint64(0)
-	for _, c := range it.cortes {
+	for _, c := range cortes {
 		slices.Sort(c)
 		v, ant := 0, corteLinea(0)
 		for _, e := range c {
@@ -228,8 +235,9 @@ func corregirRegla(segs []float64, cov *Cobertura, parImpar bool) {
 	r := cov.R
 	w, h := r.W(), r.H()
 	paralelo(0, (h+bandaLineas-1)/bandaLineas, len(segs)*lineasTrazo, func(ba, bb int) {
-		var m memoriaRegla
+		m := memoriasRegla.Get().(*memoriaRegla)
 		ya, yb := ba*bandaLineas, min(bb*bandaLineas, h)
 		m.corregirRegla(segs, cov.A[ya*w:yb*w], r.X0, r.Y0+ya, w, yb-ya, parImpar)
+		memoriasRegla.Put(m) // si algo ha fallado, no: no está a cero
 	})
 }
