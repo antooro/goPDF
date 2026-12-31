@@ -33,7 +33,11 @@ func (d *Doc) filtros(s *Stream) ([]Name, []Dict) {
 			}
 		}
 	}
-	switch p := res(s.Dict["DecodeParms"]).(type) {
+	parms := res(s.Dict["DecodeParms"])
+	if parms == nil {
+		parms = res(s.Dict["DP"]) // la abreviatura es de las imágenes en línea, pero la entienden todos
+	}
+	switch p := parms.(type) {
 	case Dict:
 		ps = []Dict{p}
 	case Array:

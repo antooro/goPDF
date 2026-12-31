@@ -205,6 +205,7 @@ type Pintura struct {
 	Alfa    float32
 	Modo    Fusion
 	Mascara *Cobertura // máscara suave en coordenadas de dispositivo (nil: ninguna)
+	Forma   bool       // el alfa de la fuente es su forma y no su opacidad: solo importa en los grupos de exclusión
 }
 
 // Componer pinta la fuente donde dice la cobertura (nil = todo lim).

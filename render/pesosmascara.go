@@ -118,22 +118,32 @@ func leerPesos(d *pdf.Doc, dic pdf.Dict) *pesosMascara {
 
 // lector da las opacidades de cada fila de una imagen de w x h.
 func (p *pesosMascara) lector(w, h int) func(y int) []byte {
-	var buf []byte
-	if p.w != w {
-		buf = make([]byte, w)
+	if p.w == w && h%p.h == 0 {
+		return func(y int) []byte { return p.a[y/(h/p.h)*w:][:w] }
 	}
-	hecha := -1
+	// Una muestra que toca varias de la máscara lleva su media, y nunca cero si se ve algo de ella: se quedaría sin color.
+	buf, suma := make([]byte, w), make([]uint32, p.w)
+	h0, h1 := -1, -1
 	return func(y int) []byte {
-		ym := y * p.h / h
-		m := p.a[ym*p.w:][:p.w]
-		if p.w == w {
-			return m
+		y0, y1 := y*p.h/h, ((y+1)*p.h+h-1)/h
+		if y0 == h0 && y1 == h1 {
+			return buf
 		}
-		if ym != hecha {
-			hecha = ym
-			for x := range buf {
-				buf[x] = m[x*p.w/w]
+		h0, h1 = y0, y1
+		clear(suma)
+		for v := y0; v < y1; v++ {
+			for i, a := range p.a[v*p.w:][:p.w] {
+				suma[i] += uint32(a)
 			}
+		}
+		for x := range buf {
+			x0, x1 := x*p.w/w, ((x+1)*p.w+w-1)/w
+			var s uint32
+			for _, a := range suma[x0:x1] {
+				s += a
+			}
+			n := uint32((x1 - x0) * (y1 - y0))
+			buf[x] = byte((s + n - 1) / n)
 		}
 		return buf
 	}

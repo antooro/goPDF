@@ -118,6 +118,9 @@ var errCCITT = errors.New("ccitt: código no válido")
 // maxColumnasCCITT limita el ancho (como el de las imágenes) para no reservar filas desmesuradas.
 const maxColumnasCCITT = 1 << 20
 
+// maxSalidaCCITT: octetos que da un flujo como mucho; una fila de un millón de píxeles puede ocupar un bit.
+const maxSalidaCCITT = 1 << 33
+
 type lectorCCITT struct {
 	datos   []byte
 	bit     int // posición en bits
@@ -177,7 +180,7 @@ func NuevoLectorCCITT(r io.Reader, p Dict, d *Doc, ancho, alto int) (io.Reader, 
 	if ancho <= 0 {
 		ancho = z.cols
 	}
-	z.salida = (ancho + 7) / 8
+	z.salida = max((ancho+7)/8, 1)
 	z.fila = make([]byte, (max(ancho, z.cols)+7)/8)
 	z.pend = z.fila[:0]
 	return z, nil
@@ -416,7 +419,7 @@ func (z *lectorCCITT) fila2D() error {
 
 // siguienteFila decodifica y empaqueta la fila siguiente en z.pend; false si no hay más.
 func (z *lectorCCITT) siguienteFila() bool {
-	if z.fin || (z.total > 0 && z.hechas >= z.total) {
+	if z.fin || (z.total > 0 && z.hechas >= z.total) || z.hechas > maxSalidaCCITT/z.salida {
 		return false
 	}
 	z.cur = z.cur[:0]

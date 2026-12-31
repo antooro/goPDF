@@ -429,8 +429,13 @@ func (l *lectorJPEG) marco(d []byte) error {
 		return errJPEG
 	}
 	l.mxx, l.myy = (l.w+8*l.maxH-1)/(8*l.maxH), (l.h+8*l.maxV-1)/(8*l.maxV)
+	bloques := 0
 	for i := range c {
 		c[i].bw, c[i].bh = l.mxx*c[i].h, l.myy*c[i].v
+		bloques += c[i].bw * c[i].bh
+	}
+	if bloques > 8*len(l.b) { // cada uno gasta al menos un bit: las medidas mienten o faltan datos
+		return errJPEG
 	}
 	return nil
 }

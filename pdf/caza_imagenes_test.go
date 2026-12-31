@@ -70,3 +70,10 @@ func TestImagenesCCITTFilaMala(t *testing.T) {
 		}
 	}
 }
+
+func TestImagenesParametrosAbreviados(t *testing.T) {
+	s := &Stream{Dict: Dict{"Filter": Name("ASCIIHexDecode"), "DP": Dict{"Predictor": 15}}}
+	if _, p := (*Doc)(nil).UltimoFiltro(s); p["Predictor"] != 15 {
+		t.Error("no se lee /DP")
+	}
+}

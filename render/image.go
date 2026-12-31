@@ -30,6 +30,7 @@ type imagenDec struct {
 	invX, invY bool
 	suave      bool // pide /Interpolate
 	opaca      bool // toda: el alfa de cada elemento es 1
+	deForma    bool // lo transparente no es de la imagen: máscara explícita o por clave de color
 	cx, cy     *cortesEje
 	bits       *filasBits // en vez de px (ver rejilla.porFilas)
 	ven        ventana    // si no es la imagen entera
@@ -262,7 +263,7 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 			return
 		}
 	}
-	it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+	it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara, Forma: img.mascara || img.deForma})
 }
 
 // cubre dice si el cuadrado unidad, llevado por m sin girarlo, tapa enteros los píxeles r.
@@ -573,9 +574,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		}
 		r, bpc = bytes.NewReader(bitsJB), 1
 	} else if filtro == "JPXDecode" || filtro == "JBIG2Decode" {
-		// Una máscara en JPEG 2000 no es legal: un gris neutro.
-		img := &imagenDec{w: 1, h: 1, px: []float32{0.5, 0.5, 0.5, 1}, mascara: esMascara}
-		return img
+		return nil // una /ImageMask en JPEG 2000 no es legal, y nadie la pinta
 	} else {
 		if s != nil {
 			r, err = d.Lector(s)
@@ -869,6 +868,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	// Los datos truncados dejan partes transparentes.
 	img.opaca = !esMascara && claves == nil && (!hecha && leidas == h || hecha && (!unBit || leidasBits >= h))
+	img.deForma = claves != nil || esStencil && d.Str(dic["SMask"]) == nil
 	// Máscara suave o máscara explícita.
 	if jp != nil && jp.alfa != nil {
 		aplicarMascaraImagen(img, jp.mascara(), false)
@@ -973,22 +973,48 @@ func (it *Interprete) rejillaMascara(g rejilla, m *pdf.Stream) rejilla {
 	return r
 }
 
-// ampliar pasa la imagen a w x h muestras, al vecino más cercano.
+// ampliar pasa la imagen a w x h muestras: al vecino más cercano o, si pide /Interpolate, interpolando.
 func (m *imagenDec) ampliar(w, h int) {
 	px := make([]float32, 4*w*h)
-	for y := range h {
-		o := px[4*y*w : 4*(y+1)*w]
-		if y > 0 && y*m.h/h == (y-1)*m.h/h {
-			copy(o, px[4*(y-1)*w:])
-			continue
-		}
-		fila := m.px[4*(y*m.h/h)*m.w:]
-		for x := range w {
-			*(*[4]float32)(o[4*x:]) = [4]float32(fila[4*(x*m.w/w):])
+	if m.suave {
+		m.interpolar(px, w, h)
+	} else {
+		for y := range h {
+			o := px[4*y*w : 4*(y+1)*w]
+			if y > 0 && y*m.h/h == (y-1)*m.h/h {
+				copy(o, px[4*(y-1)*w:])
+				continue
+			}
+			fila := m.px[4*(y*m.h/h)*m.w:]
+			for x := range w {
+				*(*[4]float32)(o[4*x:]) = [4]float32(fila[4*(x*m.w/w):])
+			}
 		}
 	}
 	poolPix.guardar(m.px) // aún no la tiene nadie más
 	m.w, m.h, m.px = w, h, px
+}
+
+// interpolar deja en px la imagen ampliada a w x h.
+func (m *imagenDec) interpolar(px []float32, w, h int) {
+	// sitio da las dos muestras de n entre las que cae la i de otras k, y el peso de la segunda.
+	sitio := func(i, k, n int) (int, int, float32) {
+		v := max((float64(i)+0.5)*float64(n)/float64(k)-0.5, 0)
+		a := min(int(v), n-1)
+		return a, min(a+1, n-1), float32(v - float64(a))
+	}
+	for y := range h {
+		ya, yb, ty := sitio(y, h, m.h)
+		fa, fb := m.px[4*ya*m.w:4*(ya+1)*m.w], m.px[4*yb*m.w:4*(yb+1)*m.w]
+		for x := range w {
+			xa, xb, tx := sitio(x, w, m.w)
+			o := px[4*(y*w+x):][:4]
+			for c := range o {
+				p, q := fa[4*xa+c]+(fa[4*xb+c]-fa[4*xa+c])*tx, fb[4*xa+c]+(fb[4*xb+c]-fb[4*xa+c])*tx
+				o[c] = p + (q-p)*ty
+			}
+		}
+	}
 }
 
 // quitarMate deshace la mezcla previa de los colores con el mate m (11.6.5.3): c = m + (c' - m) / alfa.
@@ -1032,29 +1058,51 @@ func (m *imagenDec) media(c int, u0, u1, v0, v1 float64) float32 {
 // redujo de forma exacta y m no, promediando el trozo de máscara que cae en cada píxel).
 func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
 	img.opaca = false
-	if !img.exacta && !m.exacta && (m.w != img.w || m.h != img.h) && img.cx.n() == len(img.cx.de) && img.cy.n() == len(img.cy.de) {
+	libreX, libreY := img.cx.entero(), img.cy.entero()
+	if !img.exacta && !m.exacta && (libreX && m.w != img.w || libreY && m.h != img.h) {
 		// Si la máscara es más fina que la imagen, se pasa la imagen a su resolución para no perder el contorno. Si son
-		// pequeñas, a la primera en la que caben justas las muestras de las dos, que se verán grandes.
-		w, h := comunMultiplo(img.w, m.w), comunMultiplo(img.h, m.h)
+		// pequeñas, a la primera en la que caben justas las muestras de las dos, que se verán grandes. Un eje reducido se queda
+		// como está.
+		medidas := func(f func(a, b int) int) (w, h int) {
+			if w, h = img.w, img.h; libreX {
+				w = f(w, m.w)
+			}
+			if libreY {
+				h = f(h, m.h)
+			}
+			return w, h
+		}
+		w, h := medidas(comunMultiplo)
 		if w > maxMuestrasJustas/h {
-			w, h = max(m.w, img.w), max(m.h, img.h)
+			w, h = medidas(func(a, b int) int { return max(a, b) })
+			if !libreX || !libreY {
+				w, h = min(w, max(img.w, maxMuestrasUnEje/h)), min(h, max(img.h, maxMuestrasUnEje/w))
+			}
 		}
 		if w != img.w || h != img.h {
 			img.ampliar(w, h)
 		}
 	}
+	if m.suave && !m.exacta && !esStencil && !img.exacta && img.w >= m.w && img.h >= m.h && img.w*img.h > m.w*m.h && libreX && libreY {
+		m.ampliar(img.w, img.h)
+	}
 	canal := 0 // gris
 	if esStencil {
 		canal = 3 // ya invertido: 1 donde se pinta
 	}
-	reducida := img.cx.n() != len(img.cx.de) || img.cy.n() != len(img.cy.de)
-	if !m.exacta && (img.exacta || reducida && (m.w != img.w || m.h != img.h)) {
+	if !m.exacta && (img.exacta || (!libreX || !libreY) && (m.w != img.w || m.h != img.h)) {
 		// Cada píxel lleva la opacidad media de su trozo de máscara, no la de un punto.
+		trozo := func(c *cortesEje, o, hay, n int) (float64, float64) {
+			if !img.exacta && c.entero() { // quizá ampliado
+				return float64(o*n) / float64(hay), float64((o+1)*n) / float64(hay)
+			}
+			return c.fraccion(o, n)
+		}
 		for y := 0; y < img.h; y++ {
-			v0, v1 := img.cy.fraccion(y, m.h)
+			v0, v1 := trozo(img.cy, y, img.h, m.h)
 			for x := 0; x < img.w; x++ {
 				if o := &img.px[4*(y*img.w+x)+3]; *o > 0 {
-					u0, u1 := img.cx.fraccion(x, m.w)
+					u0, u1 := trozo(img.cx, x, img.w, m.w)
 					*o *= m.media(canal, u0, u1, v0, v1)
 				}
 			}
@@ -1077,6 +1125,9 @@ func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
 
 // maxMuestrasJustas: las de una imagen y su máscara, como mucho, para casarlas sin redondeos.
 const maxMuestrasJustas = 1 << 18
+
+// maxMuestrasUnEje: a las que se amplía como mucho una imagen que en el otro eje está reducida.
+const maxMuestrasUnEje = 1 << 22
 
 func comunMultiplo(a, b int) int {
 	x, y := a, b

@@ -11,7 +11,7 @@ import (
 // se para: lo que no llega queda en gris y se vuelve a empezar en la siguiente marca de reinicio (T.81, anexos D a G).
 
 // maxMuestrasRaro: muestras de todos los componentes que se admiten; las medidas de un JPEG roto pueden ser cualquiera.
-const maxMuestrasRaro = 1 << 29
+const maxMuestrasRaro = 1 << 30
 
 type jpegRaro struct {
 	lectorJPEG // las tablas y las marcas

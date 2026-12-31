@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -267,6 +268,85 @@ func TestImagenesEnLineaConEIDentro(t *testing.T) {
 		p := pintaImagenes(t, "q 100 0 0 100 0 0 cm BI /W 100 /H 100 /BPC 8 /CS /G "+c[1]+" ID "+datos+"\nEI Q 1 0 0 rg 0 0 10 10 re f")
 		if a, b := p(60, 90), p(5, 95); !casiIgual(a, [3]int{}, 1) || !casiIgual(b, [3]int{255, 0, 0}, 1) {
 			t.Errorf("%s: %v %v", c[0], a, b)
+		}
+	}
+}
+
+// En un grupo de exclusión, la máscara explícita de una imagen es su forma: fuera de ella no borra lo de debajo (11.4.6).
+func TestImagenesFormaEnExclusion(t *testing.T) {
+	mascara := objImagen("/Width 2 /Height 1 /BitsPerComponent 1 /ImageMask true", []byte{0x40}) // se pinta la mitad izquierda
+	foto := objImagen("/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Mask 7 0 R", []byte{255, 0, 0})
+	clave := objImagen("/Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Mask [9 9]", []byte{255, 9})
+	suave := objImagen("/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 11 0 R", []byte{255, 0, 0})
+	gris := objImagen("/Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", []byte{255, 0})
+	objs := []string{mascara, foto, clave, suave, gris}
+	verde, blanco := [3]int{0, 255, 0}, [3]int{255, 255, 255}
+	for i, quiero := range [][3]int{verde, verde, verde, blanco} {
+		g := form("/BBox [0 0 100 100] /Group << /S /Transparency /K true >> /Resources << /XObject << /I7 7 0 R /I8 8 0 R /I9 9 0 R /I10 10 0 R >> >>",
+			fmt.Sprintf("0 1 0 rg 0 0 100 100 re f q 100 0 0 100 0 0 cm /I%d Do Q", 7+i))
+		if c := pintaImagenes(t, "/I12 Do", append(objs, g)...)(75, 50); !casiIgual(c, quiero, 1) {
+			t.Errorf("imagen %d: %v y debe ser %v", 7+i, c, quiero)
+		}
+	}
+}
+
+// /Interpolate vale también si la imagen tiene una máscara más fina que ella.
+func TestImagenesInterpolarConMascara(t *testing.T) {
+	p := pintaImagenes(t, "100 0 0 100 0 0 cm /I7 Do", objImagen("/Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Interpolate true /SMask 8 0 R", []byte{0, 200}),
+		objImagen("/Width 25 /Height 25 /BitsPerComponent 8 /ColorSpace /DeviceGray", bytes.Repeat([]byte{255}, 625)))
+	if a, b, c := p(10, 50), p(50, 50), p(90, 50); !casiIgual(a, [3]int{}, 3) || !casiIgual(b, [3]int{100, 100, 100}, 8) || !casiIgual(c, [3]int{200, 200, 200}, 3) {
+		t.Errorf("%v %v %v", a, b, c)
+	}
+}
+
+// Unas medidas que no caben en los datos no hacen reservar memoria.
+func TestImagenesJPEGMedidasImposibles(t *testing.T) {
+	b := []byte{0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0}
+	b = append(b, bytes.Repeat([]byte{1}, 64)...)
+	b = append(b, 0xFF, 0xC4, 0, 20, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+	b = append(b, 0xFF, 0xC2, 0, 11, 8, 0x60, 0, 0x60, 0, 1, 1, 0x11, 0) // progresivo, de 24.576 x 24.576
+	b = append(b, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0, 0, 0, 0, 0xFF, 0xD9)
+	var antes, despues runtime.MemStats
+	runtime.ReadMemStats(&antes)
+	if _, err := leerJPEGPropio(b); err == nil {
+		t.Error("se cree las medidas")
+	}
+	runtime.ReadMemStats(&despues)
+	if n := despues.TotalAlloc - antes.TotalAlloc; n > 1<<24 {
+		t.Errorf("reserva %d MB para %d octetos", n>>20, len(b))
+	}
+}
+
+// Una imagen que se reduce en un solo eje, con una máscara más fina que ella en el otro: el contorno no se pierde ni salen
+// manchas negras donde una muestra pisa dos de la máscara.
+func TestImagenesMascaraYReduccionEnUnEje(t *testing.T) {
+	const w, h = 1200, 4
+	mascara := make([]byte, 0, 100*100)
+	for y := range 100 {
+		for x := range 100 {
+			v := byte(0)
+			if x+y < 100 {
+				v = 255
+			}
+			mascara = append(mascara, v)
+		}
+	}
+	p := pintaImagenes(t, "100 0 0 100 0 0 cm /I7 Do",
+		objImagen(fmt.Sprintf("/Width %d /Height %d /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 8 0 R", w, h), bytes.Repeat([]byte{255, 0, 0}, w*h)),
+		objImagen("/Width 100 /Height 100 /BitsPerComponent 8 /ColorSpace /DeviceGray", mascara))
+	for y := 2; y < 98; y++ {
+		if a, b := p(97-y, y), p(min(102-y, 99), y); !casiIgual(a, [3]int{255, 0, 0}, 2) || y > 3 && !casiIgual(b, [3]int{255, 255, 255}, 2) {
+			t.Fatalf("contorno, fila %d: %v %v", y, a, b)
+		}
+	}
+	// Todo lo que se ve es rojo, más o menos opaco: sobre blanco, el rojo no baja.
+	mascara = bytes.Repeat([]byte{255, 0, 0, 255, 0, 255, 0, 255, 255, 0, 255, 0, 0, 255, 0, 255, 255}, 7)
+	p = pintaImagenes(t, "100 0 0 100 0 0 cm /I7 Do",
+		objImagen("/Width 347 /Height 37 /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 8 0 R", bytes.Repeat([]byte{255, 0, 0}, 347*37)),
+		objImagen("/Width 17 /Height 7 /BitsPerComponent 8 /ColorSpace /DeviceGray", mascara))
+	for i := range 100 * 100 {
+		if c := p(i%100, i/100); c[0] < 253 {
+			t.Fatalf("mancha en %d,%d: %v", i%100, i/100, c)
 		}
 	}
 }
