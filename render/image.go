@@ -17,8 +17,9 @@ import (
 )
 
 type imgClave struct {
-	s *pdf.Stream
-	g rejilla
+	s   *pdf.Stream
+	g   rejilla
+	por sustitutos
 }
 
 // imagenDec es una imagen decodificada (quizá reducida): RGBA no premultiplicado.
@@ -65,6 +66,11 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 	img := it.decodificarImagen(s, g)
 	if img == nil {
 		return
+	}
+	if it.gs.Mascara != nil && conOpacidadPropia(it.doc, s) {
+		// La máscara de la imagen sustituye a la del estado gráfico (11.6.5.3).
+		defer func(m *Cobertura) { it.gs.Mascara = m }(it.gs.Mascara)
+		it.gs.Mascara = nil
 	}
 	borde := ctm
 	if img.exacta && it.sinPareja(s) {
@@ -421,11 +427,34 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 	}
 }
 
+// conOpacidadPropia dice si la imagen trae su máscara de opacidad, aparte (/SMask) o en sus datos (/SMaskInData).
+func conOpacidadPropia(d *pdf.Doc, s *pdf.Stream) bool {
+	if d.Str(s.Dict["SMask"]) != nil {
+		return true
+	}
+	v, _ := pdf.Int(d.Resolver(s.Dict["SMaskInData"]))
+	f, _ := d.UltimoFiltro(s)
+	return v > 0 && f == "JPXDecode"
+}
+
+// claveImagen: la misma imagen da otros colores donde los recursos ponen otro espacio en lugar del suyo (8.6.5.6).
+func claveImagen(d *pdf.Doc, s *pdf.Stream, g rejilla, recursos pdf.Dict) imgClave {
+	k := imgClave{s: s, g: g}
+	if a := d.Arr(s.Dict["ColorSpace"]); len(a) > 0 {
+		switch d.Nombre(a[0]) {
+		case "ICCBased", "CalRGB", "CalGray", "Lab":
+			return k // no se apoyan en ninguno de dispositivo
+		}
+	}
+	k.por = claveSustitutos(soloSustitutos(d, recursos))
+	return k
+}
+
 // decodificarImagen lee la imagen reduciéndola como dice g.
 func (it *Interprete) decodificarImagen(s *pdf.Stream, g rejilla) *imagenDec {
 	defer it.pagadoUnaVez(time.Now())
 	c := it.c
-	k := imgClave{s, g}
+	k := claveImagen(it.doc, s, g, it.recursos)
 	return unaVez(c, c.imagenes, k, func() *imagenDec { return it.decodificar(s, s.Dict, g, nil) }, func(img *imagenDec) {
 		if img != nil {
 			img.pag = c.pag

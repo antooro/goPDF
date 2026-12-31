@@ -248,7 +248,29 @@ func (c *Caches) sustituto(d *pdf.Doc, nombre pdf.Name, e EspacioColor, recursos
 // espacioCon: un espacio leído con unos recursos que sustituyen los de dispositivo.
 type espacioCon struct {
 	r   pdf.Ref
-	por [3]any
+	por sustitutos
+}
+
+// sustitutos distingue unos espacios de sustitución de otros: la referencia o el nombre de cada uno o, si está escrito ahí
+// mismo, dónde está su primer elemento.
+type sustitutos [3]any
+
+// claveSustitutos: s es de soloSustitutos.
+func claveSustitutos(s pdf.Dict) (k sustitutos) {
+	if s == nil {
+		return
+	}
+	for i, n := range []pdf.Name{"DefaultGray", "DefaultRGB", "DefaultCMYK"} {
+		switch x := s["ColorSpace"].(pdf.Dict)[n].(type) {
+		case pdf.Ref, pdf.Name:
+			k[i] = x
+		case pdf.Array:
+			if len(x) > 0 {
+				k[i] = &x[0]
+			}
+		}
+	}
+	return
 }
 
 // soloSustitutos da unos recursos que solo tienen los espacios que ocupan el lugar de los de dispositivo; nil si no hay.
@@ -303,17 +325,7 @@ func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 	case pdf.Ref:
 		var k any = v
 		if s := soloSustitutos(d, recursos); s != nil {
-			e := espacioCon{r: v}
-			for i, n := range []pdf.Name{"DefaultGray", "DefaultRGB", "DefaultCMYK"} {
-				switch x := s["ColorSpace"].(pdf.Dict)[n].(type) {
-				case nil:
-				case pdf.Ref, pdf.Name:
-					e.por[i] = x
-				default:
-					return LeerEspacio(d, o, recursos) // escrito ahí mismo: no hay con qué distinguirlo
-				}
-			}
-			k = e
+			k = espacioCon{v, claveSustitutos(s)}
 		}
 		c.mu.Lock()
 		e, hay := c.espacios[k]

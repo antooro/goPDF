@@ -14,9 +14,10 @@ import (
 // de ida y vuelta, así que no basta con mirar los subtrayectos enteros.
 
 const (
-	maxGrosorFino = 0.25 // píxeles; ver geometriaFina
-	minGrosorGr   = 0.75 // de una pieza que se aparta: 2·área / perímetro
-	maxParteGr    = 0.1  // del perímetro total: si hay más, no son unas pocas entre las finas
+	maxGrosorFino  = 0.25 // píxeles; ver geometriaFina
+	maxGrosorMedio = 1    // ver medirFinura
+	minGrosorGr    = 0.75 // de una pieza que se aparta: 2·área / perímetro
+	maxParteGr     = 0.1  // del perímetro total: si hay más, no son unas pocas entre las finas
 )
 
 // medidaPieza: área con signo y perímetro.

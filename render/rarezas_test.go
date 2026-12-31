@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -203,5 +204,101 @@ func TestConPelo(t *testing.T) {
 		if conPelo([]byte(s)) != bien {
 			t.Errorf("%q: %v", s, !bien)
 		}
+	}
+}
+
+// Piezas de medio píxel de grosor que se pisan: lo pisado cuenta una vez. Se compara con una cuenta a puntos.
+func TestPiezasMedianasQueSePisan(t *testing.T) {
+	var b strings.Builder
+	type raya struct{ x, y, c, s float64 }
+	var rs []raya
+	for i := range 220 {
+		for j := range 75 {
+			x, y := 10+float64(j)*3.7+float64(i%7)*0.31, 10+float64(i)*1.13
+			for _, g := range []float64{0.76, 0.81} {
+				r := raya{x, y, math.Cos(g), math.Sin(g)}
+				rs = append(rs, r)
+				u, v, p, q := r.c*2, r.s*2, -r.s*0.25, r.c*0.25
+				fmt.Fprintf(&b, "%.4f %.4f m %.4f %.4f l %.4f %.4f l %.4f %.4f l h ", x-u-p, y-v-q, x+u-p, y+v-q, x+u+p, y+v+q, x-u+p, y-v+q)
+			}
+		}
+	}
+	l := lienzoCon(300, 270, "0 g "+b.String()+"f", nil)
+	sale, bien := 0.0, 0.0
+	const n = 8
+	for y := 120; y < 140; y++ {
+		for x := 130; x < 160; x++ {
+			sale += 1 - float64(l.P[4*((269-y)*300+x)])
+			for k := range n * n {
+				px, py := float64(x)+(float64(k%n)+0.5)/n, float64(y)+(float64(k/n)+0.5)/n
+				for _, r := range rs {
+					dx, dy := px-r.x, py-r.y
+					if math.Abs(dx*r.c+dy*r.s) <= 2 && math.Abs(dy*r.c-dx*r.s) <= 0.25 {
+						bien += 1.0 / (n * n)
+						break
+					}
+				}
+			}
+		}
+	}
+	if sale, bien = sale/600, bien/600; math.Abs(sale-bien) > 0.01 {
+		t.Errorf("cubren %.3f y tenía que ser %.3f", sale, bien)
+	}
+}
+
+// Una imagen con su /SMask no hace caso de la máscara del estado gráfico; sin ella, sí.
+func TestMascaraDeImagenManda(t *testing.T) {
+	uno := func(cs string, dic pdf.Dict, px ...byte) *pdf.Stream {
+		d := pdf.Dict{"Subtype": pdf.Name("Image"), "Width": 1, "Height": 1, "BitsPerComponent": 8, "ColorSpace": pdf.Name(cs)}
+		for k, v := range dic {
+			d[k] = v
+		}
+		return &pdf.Stream{Dict: d, Raw: px}
+	}
+	g := &pdf.Stream{Dict: pdf.Dict{"Subtype": pdf.Name("Form"), "BBox": pdf.Array{0, 0, 20, 20},
+		"Group": pdf.Dict{"S": pdf.Name("Transparency"), "CS": pdf.Name("DeviceGray")}}, Raw: []byte("0 g 0 0 20 20 re f")}
+	rec := pdf.Dict{"ExtGState": pdf.Dict{"M": pdf.Dict{"SMask": pdf.Dict{"S": pdf.Name("Luminosity"), "G": g}}},
+		"XObject": pdf.Dict{"C": uno("DeviceRGB", pdf.Dict{"SMask": uno("DeviceGray", nil, 255)}, 0, 0, 255), "S": uno("DeviceRGB", nil, 0, 0, 255)}}
+	l := lienzoCon(20, 20, "/M gs q 10 0 0 20 0 0 cm /C Do Q q 10 0 0 20 10 0 cm /S Do Q", rec)
+	cerca(t, "con la suya", l, 5, 10, [3]float64{0, 0, 1})
+	cerca(t, "sin ella", l, 15, 10, [3]float64{1, 1, 1})
+}
+
+// La clave de una imagen distingue los espacios que sustituyen a los de dispositivo.
+func TestClaveDeImagenConSustitutos(t *testing.T) {
+	d := &pdf.Doc{}
+	s := &pdf.Stream{Dict: pdf.Dict{"ColorSpace": pdf.Name("DeviceRGB")}}
+	con := func() pdf.Dict {
+		return pdf.Dict{"ColorSpace": pdf.Dict{"DefaultRGB": pdf.Array{pdf.Name("CalRGB"), pdf.Dict{}}}}
+	}
+	a, b := con(), con()
+	k := func(r pdf.Dict) imgClave { return claveImagen(d, s, rejilla{}, r) }
+	if k(a) == k(nil) || k(a) == k(b) || k(a) != k(a) || k(nil) != k(pdf.Dict{"ColorSpace": pdf.Dict{}}) {
+		t.Error("claves mal repartidas")
+	}
+	s.Dict["ColorSpace"] = pdf.Array{pdf.Name("CalRGB"), pdf.Dict{}}
+	if k(a) != k(nil) {
+		t.Error("una imagen con espacio propio no depende de los recursos")
+	}
+}
+
+// /Differences con /.notdef quita la letra que ese código tenía en la fuente.
+func TestNotdefEnDifferences(t *testing.T) {
+	fuente := func(n string) pdf.Dict {
+		dat := type1Prueba()
+		return pdf.Dict{"Font": pdf.Dict{"F": pdf.Dict{"Type": pdf.Name("Font"), "Subtype": pdf.Name("Type1"), "BaseFont": pdf.Name("Caja"),
+			"FirstChar": 65, "LastChar": 65, "Widths": pdf.Array{1000}, "Encoding": pdf.Dict{"Differences": pdf.Array{65, pdf.Name(n)}},
+			"FontDescriptor": pdf.Dict{"Flags": 4, "FontFile": &pdf.Stream{Dict: pdf.Dict{}, Raw: dat}}}}}
+	}
+	tinta := func(n string) (s float64) {
+		for i, v := range lienzoCon(40, 40, "BT /F 30 Tf 5 5 Td (A) Tj ET", fuente(n)).P {
+			if i%4 == 0 {
+				s += 1 - float64(v)
+			}
+		}
+		return
+	}
+	if a, b := tinta("box"), tinta(".notdef"); a < 10 || b != 0 {
+		t.Errorf("con la letra, %v; con .notdef, %v", a, b)
 	}
 }

@@ -522,6 +522,9 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 					g = f.prog.glifoRuna(runaDeNombre(nombres[code]))
 				}
 			}
+			if dichos[code] && nombres[code] == ".notdef" {
+				continue // dice que ese código no tiene letra, aunque la fuente le ponga una
+			}
 			if g == 0 {
 				g = f.prog.glifoNombre(f.prog.codif[code])
 			}

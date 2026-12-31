@@ -1136,15 +1136,17 @@ func (it *Interprete) rellenar(parImpar bool) {
 	var gruesas []Polilinea
 	if parImpar {
 		modo = modoParImpar
-	} else if areas, fina := medirFinura(ps); fina {
+	} else if areas, fina, media := medirFinura(ps); fina {
 		if ps, gruesas = separarGruesas(ps); gruesas != nil {
-			areas, _ = medirFinura(ps)
+			areas, _, _ = medirFinura(ps)
 		}
 		orientarPiezas(ps, areas)
 		ps = simplificarAristas(ps)
 		// El solape se mide mientras se preparan las líneas (las dos cosas solo leen ps).
 		solape = make(chan bool, 1)
 		go func() { solape <- solapeFino(ps) < maxSinSolape }()
+	} else if media && solapeFino(ps) < maxSinSolape {
+		seSolapa, modo = true, modoDensidad
 	}
 	l := it.lineas.Reiniciar()
 	LineasRelleno(ps, l)
@@ -1204,17 +1206,20 @@ func (it *Interprete) rellenar(parImpar bool) {
 // (2·área / perímetro) por debajo de un cuarto de píxel, con bastante perímetro para que importe. Las
 // piezas se orientan todas igual (ver orientarPiezas).
 func geometriaFina(ps []Polilinea) bool {
-	areas, fina := medirFinura(ps)
+	areas, fina, _ := medirFinura(ps)
 	if fina {
 		orientarPiezas(ps, areas)
 	}
 	return fina
 }
 
-// medirFinura da el área con signo de cada pieza y si el conjunto es de geometría fina.
-func medirFinura(ps []Polilinea) ([]float64, bool) {
+// medirFinura da el área con signo de cada pieza y si el conjunto es de geometría fina. O media: más gruesa, pero aún de
+// piezas que no llenan sus píxeles, y todas en el mismo sentido (con otro grosor, una del revés puede ser un agujero). En
+// las dos lo que se pisa contaría varias veces en la suma de áreas.
+func medirFinura(ps []Polilinea) (areas []float64, fina, media bool) {
 	area, perim := 0.0, 0.0
-	areas := make([]float64, len(ps))
+	areas = make([]float64, len(ps))
+	mas, menos := false, false
 	for i, p := range ps {
 		n := len(p.P) / 2
 		if n < 3 {
@@ -1232,8 +1237,10 @@ func medirFinura(ps []Polilinea) ([]float64, bool) {
 		}
 		areas[i] = a / 2
 		area += math.Abs(a / 2)
+		mas, menos = mas || a > 0, menos || a < 0
 	}
-	return areas, perim >= 1e5 && 2*area/perim <= maxGrosorFino
+	muchas, grosor := perim >= 1e5, 2*area/perim
+	return areas, muchas && grosor <= maxGrosorFino, muchas && grosor <= maxGrosorMedio && mas != menos
 }
 
 // orientarPiezas da la vuelta a las piezas de área negativa: con esa finura, dos de sentido contrario casi nunca se
