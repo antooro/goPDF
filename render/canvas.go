@@ -205,6 +205,32 @@ type Pintura struct {
 	Alfa    float32
 	Modo    Fusion
 	Mascara *Cobertura // máscara suave en coordenadas de dispositivo (nil: ninguna)
+	Forma   formaFuente
+}
+
+// formaFuente dice qué es la opacidad propia de una fuente. Solo importa en un grupo de exclusión, donde lo transparente
+// borra lo de debajo y lo que queda fuera de la forma no (11.6.4.2, ver grupos.go).
+type formaFuente uint8
+
+const (
+	opacidadSola   formaFuente = iota // toda la cobertura es forma: la /SMask de una imagen
+	alfaEsForma                       // un esténcil, una /Mask, un degradado que no se extiende
+	formaDondeToca                    // las dos cosas, sin separar: un patrón con partes a medio transparente
+)
+
+// fuenteForma es la forma de una fuente, sin su opacidad (ver Interprete.soloForma).
+type fuenteForma struct {
+	Fuente
+	que formaFuente
+}
+
+func (f fuenteForma) Fila(y, x0, x1 int, out []float32) {
+	f.Fuente.Fila(y, x0, x1, out)
+	for i := 3; i < len(out); i += 4 {
+		if f.que == opacidadSola || out[i] > 0 {
+			out[i] = 1
+		}
+	}
 }
 
 // Componer pinta la fuente donde dice la cobertura (nil = todo lim).

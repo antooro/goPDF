@@ -30,6 +30,7 @@ type Recorte struct {
 	// entonces una caja que lo contiene, no la ajustada. mu protege la aplicación de ops.
 	ops       []opRecorte
 	nPtos     int
+	holgada   IRect // la R de antes de aplicar ops, si era mayor: quien pregunta puede tener aún esa (ver lleno)
 	mu        sync.Mutex
 	muCov     sync.Mutex                  // para calcular Cov una sola vez
 	lista     atomic.Pointer[Cobertura]   // Cov, ya calculada
@@ -1609,7 +1610,11 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 	} else {
 		f = Solida{col.r, col.g, col.b}
 	}
-	it.dest.Componer(cov, cov.R, Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+	p := Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara, Forma: it.formaPatron(col.Patron)}
+	if it.soloForma && p.Forma == formaDondeToca {
+		p.Fuente = fuenteForma{f, p.Forma}
+	}
+	it.dest.Componer(cov, cov.R, p)
 }
 
 // recortar interseca el recorte con el trazado actual.
@@ -1768,24 +1773,7 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 				gs.AlfaR = float32(recortar(f, 0, 1))
 			}
 		case "BM":
-			var n pdf.Name
-			switch b := d.Resolver(v).(type) {
-			case pdf.Name:
-				n = b
-			case pdf.Array:
-				// El primero que se conozca.
-				for _, x := range b {
-					n = d.Nombre(x)
-					if _, ok := nombresFusion[string(n)]; ok {
-						break
-					}
-				}
-			}
-			if m, ok := nombresFusion[string(n)]; ok {
-				gs.Modo = m
-			} else {
-				gs.Modo = FNormal
-			}
+			gs.Modo = modoFusion(d, v)
 		case "SMask":
 			if d.Nombre(v) == "None" {
 				gs.Mascara = nil

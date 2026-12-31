@@ -1620,6 +1620,7 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 	h := it.subinterprete(it.dest, gs, rec)
 	h.colorFijo = false // cada glifo dice con d0 o d1 si pone colores
 	h.enGlifo = true
+	h.soloForma, h.soloAlfa = it.soloForma, it.soloAlfa
 	if !medir {
 		h.Ejecutar(b)
 		return

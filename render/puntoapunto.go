@@ -94,7 +94,7 @@ func puntosPorPixel(d *pdf.Doc, recursos pdf.Dict, contenido func() []byte, pixe
 	if ladoPuntosFijo == 1 || !gruposFundidos(d, recursos, map[*pdf.Stream]bool{}) {
 		return 1
 	}
-	if !usaModo(d, recursos, map[*pdf.Stream]bool{}, func(n pdf.Name) bool { return nombresFusion[string(n)] != FNormal }) {
+	if !usaModo(d, recursos, map[*pdf.Stream]bool{}, func(m Fusion) bool { return m != FNormal }) {
 		return 1
 	}
 	f := copiasFundidas{c, d, map[*pdf.Stream][2]int{}}

@@ -19,13 +19,20 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 		return h
 	}
 	h, hf := preparar(false), preparar(true)
+	// Si el grupo se funde y lo de dentro también, al color hay que quitarle el fondo, con la opacidad del grupo solo (ver
+	// grupoFundido).
+	var ha *Interprete
+	if !aislado && it.gs.Modo != FNormal && it.usaFusion(recursos) {
+		ha = preparar(false)
+		ha.soloAlfa = true
+	}
 	alfa, modo, masc := it.gs.AlfaR, it.gs.Modo, it.gs.Mascara
 	masc.retener()
 	conFondo := !aislado && modo == FNormal
 	it.dest.directo(func(d *Lienzo) {
 		w := lim.W()
 		var base []float32
-		if conFondo && d.baseKO != nil {
+		if (conFondo || ha != nil) && d.baseKO != nil {
 			if lim == d.R {
 				base = d.baseKO // nadie la cambia
 			} else {
@@ -48,6 +55,12 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 		dibujar(h, g)
 		f := NuevoLienzo(lim) // después: con muchos anidados, no están todos a la vez
 		dibujar(hf, f)
+		var a *Lienzo
+		if ha != nil {
+			a = NuevoLienzo(lim)
+			a.ko = excluye
+			dibujar(ha, a)
+		}
 		paralelo(lim.Y0, lim.Y1, 2*w*lim.H(), func(ya, yb int) {
 			for y := ya; y < yb; y++ {
 				dst := d.P[4*((y-d.R.Y0)*d.R.W()+lim.X0-d.R.X0):]
@@ -80,13 +93,22 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 					if s[3] > 0 {
 						cs = [3]float32{s[0] / s[3], s[1] / s[3], s[2] / s[3]}
 					}
-					d.excluir(x+lim.X0, y, cs, forma, min(s[3]*k/forma, 1), modo)
+					ag := s[3]
+					if a != nil {
+						if ag = min(a.P[i+3], 1); ag > 0 && base != nil {
+							cs = sinFondo(cs, base[i:i+4], ag)
+						}
+					}
+					d.excluir(x+lim.X0, y, cs, forma, min(ag*k/forma, 1), modo)
 				}
 			}
 		})
 		g.baseKO = nil
 		g.Liberar()
 		f.Liberar()
+		if a != nil {
+			a.Liberar()
+		}
 	})
 }
 
@@ -109,10 +131,5 @@ func estadoOpaco(d *pdf.Doc, e pdf.Dict) bool {
 
 // estadoNormal dice si un /ExtGState no pone ningún modo de fusión.
 func estadoNormal(d *pdf.Doc, e pdf.Dict) bool {
-	bm := d.Resolver(e["BM"])
-	if a, ok := bm.(pdf.Array); ok && len(a) > 0 {
-		bm = d.Resolver(a[0])
-	}
-	n, ok := bm.(pdf.Name)
-	return !ok || nombresFusion[string(n)] == FNormal
+	return modoFusion(d, e["BM"]) == FNormal
 }

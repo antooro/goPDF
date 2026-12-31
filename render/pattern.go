@@ -51,6 +51,14 @@ func (it *Interprete) patron(nombre pdf.Name) *Patron {
 	return p
 }
 
+// formaPatron: qué es la opacidad de lo que pinta p (nil, un color).
+func (it *Interprete) formaPatron(p *Patron) formaFuente {
+	if p != nil && p.Tipo == 1 && (it.dest.ko || it.soloForma) && (it.usaOpacidad(p.Recursos) || it.usaMascaras(p.Recursos)) {
+		return formaDondeToca
+	}
+	return alfaEsForma
+}
+
 // teselas cacheadas: un patrón dibujado una vez a la escala del dispositivo.
 type teselaClave struct {
 	s          *pdf.Stream
@@ -1112,7 +1120,11 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	if it.dest.grab != nil {
 		dest.retenido = true
 	}
-	it.dest.Componer(cov, cov.R, Pintura{Fuente: &fuenteLienzo{dest}, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+	pt2 := Pintura{Fuente: &fuenteLienzo{dest}, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara, Forma: it.formaPatron(p)}
+	if it.soloForma && pt2.Forma == formaDondeToca {
+		pt2.Fuente = fuenteForma{pt2.Fuente, pt2.Forma}
+	}
+	it.dest.Componer(cov, cov.R, pt2)
 	dest.Liberar()
 }
 

@@ -26,11 +26,7 @@ func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.St
 	}
 	funde := false
 	for _, v := range d.Dic(recursos["ExtGState"]) {
-		bm := d.Resolver(d.Dic(v)["BM"])
-		if a, ok := bm.(pdf.Array); ok && len(a) > 0 {
-			bm = d.Resolver(a[0])
-		}
-		if n, ok := bm.(pdf.Name); ok && n != "Normal" && n != "Compatible" && nombresFusion[string(n)] != FNormal {
+		if modoFusion(d, d.Dic(v)["BM"]) != FNormal {
 			funde = true
 			break
 		}

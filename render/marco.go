@@ -29,6 +29,11 @@ const pocasPreguntas = 8
 
 // lleno dice si un recorte con cualquier forma cubre enteros los píxeles r.
 func (rc *Recorte) lleno(r IRect) bool {
+	if h := rc.holgada; !h.Vacio() {
+		if r = r.Interseca(h); r.Interseca(rc.R) != r {
+			return r.Vacio()
+		}
+	}
 	if r = r.Interseca(rc.R); r.Vacio() {
 		return true
 	}

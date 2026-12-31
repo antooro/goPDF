@@ -76,7 +76,11 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 	if img.exacta && it.sinPareja(s) {
 		borde = bordeSuave(exacta, ctm, pix, it.pagina)
 	}
-	it.dibujarImagen(img, ctm, borde, lim, pix)
+	que := alfaEsForma
+	if conOpacidadPropia(it.doc, s) {
+		que = opacidadSola
+	}
+	it.dibujarImagen(img, ctm, borde, lim, pix, que)
 }
 
 // rejillaImagen decide cómo se reduce la imagen s, que cae en pix. exacta es su transformación y ctm la ajustada a píxeles
@@ -216,7 +220,7 @@ func potenciaDeDos(v float64) int {
 }
 
 // dibujarImagen pinta img dentro de borde. pix son los píxeles de la imagen entera (solo hacen falta si es exacta).
-func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix IRect) {
+func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix IRect, que formaFuente) {
 	if !img.ven.entera() {
 		ctm = img.ven.matriz().Mul(ctm)
 	}
@@ -265,7 +269,11 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 			return
 		}
 	}
-	it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+	p := Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara, Forma: que}
+	if it.soloForma && que == opacidadSola {
+		p.Fuente = fuenteForma{f, que}
+	}
+	it.dest.Componer(cov, lim, p)
 }
 
 // cubre dice si el cuadrado unidad, llevado por m sin girarlo, tapa enteros los píxeles r.
@@ -1342,7 +1350,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			g = g.asomar(w, h, it.entero(dic, "BitsPerComponent", "BPC"), inv, lim)
 		}
 		if img := it.decodificar(st, dic, g, it.recursos); img != nil {
-			it.dibujarImagen(img, ctm, ctm, lim, pix)
+			it.dibujarImagen(img, ctm, ctm, lim, pix, alfaEsForma)
 		}
 	}
 	return fin + 2

@@ -204,7 +204,7 @@ const (
 
 // grupoTransparente dibuja el grupo s aparte, en la zona lim, y lo compone.
 func (it *Interprete) grupoTransparente(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64, excluye, aislado bool, extra func(h *Interprete)) {
-	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || it.usaOpacidad(recursos) || !aislado && it.usaFusion(recursos)) {
+	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || it.usaOpacidad(recursos) || it.usaMascaras(recursos) || !aislado && it.usaFusion(recursos)) {
 		it.grupoEnExclusion(ctm, lim, recursos, contenido, caja, excluye, aislado)
 		return
 	}
@@ -216,7 +216,8 @@ func (it *Interprete) grupoTransparente(s *pdf.Stream, ctm Matriz, lim IRect, re
 		it.grupoFundido(ctm, lim, recursos, contenido, caja, excluye)
 		return
 	}
-	repetible := !excluye && !it.soloAlfa && !(lim.W()*lim.H() <= 64 && hojaMinima(contenido)) && it.gs.Estilo.Ancho > 0 && !conPelo(contenido)
+	// En un grupo de exclusión el recorte es forma: no se puede juntar con la máscara (ver mascaraConRecorte).
+	repetible := !excluye && (!it.dest.ko || it.gs.Rec.esRect()) && !it.soloAlfa && !(lim.W()*lim.H() <= 64 && hojaMinima(contenido)) && it.gs.Estilo.Ancho > 0 && !conPelo(contenido)
 	if it.puntos > 0 {
 		if extra == nil && repetible && it.grupoPorPuntos(s, ctm, lim, recursos, contenido, caja) {
 			return
