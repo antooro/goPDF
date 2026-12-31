@@ -58,25 +58,97 @@ var (
 	memoriasRegla = sync.Pool{New: func() any { return new(memoriaRegla) }}
 )
 
-// rellenoPisado dice si en las líneas de un relleno, que se va a pintar en lim, hay algo que dé más de una vuelta, o unas
-// a un lado y otras al otro.
-func (it *Interprete) rellenoPisado(l *Lineas, lim IRect) bool {
+// cortarBusca es cortarLineas para rellenoPisado: unas pocas líneas en toda la caja r y miles de tramos, que casi nunca
+// cruzan ninguna. Los tramos van seguidos, y la línea en la que acaba uno sirve para el siguiente.
+func cortarBusca(segs []float64, r IRect, escala float32, cortes *[lineasBuscar][]corteLinea) {
+	for i := range cortes {
+		cortes[i] = cortes[i][:0]
+	}
+	ox, oy, xmax, e := float64(r.X0), float64(r.Y0), float64(r.W()), float64(escala)
+	porFila := lineasBuscar / float64(r.H())
+	// linea es la primera que queda por debajo de la altura y.
+	linea := func(y float64) int { return min(max(int((y-oy)*porFila+0.5), 0), lineasBuscar) }
+	px, py, ka := math.NaN(), 0.0, 0
+	for ; len(segs) >= 4; segs = segs[4:] {
+		ax, ay, bx, by := segs[0], segs[1], segs[2], segs[3]
+		if ax != px || ay != py {
+			ka = linea(ay)
+		}
+		kb := linea(by)
+		if ka != kb {
+			lo, hi, d := ka, kb, corteLinea(1)
+			if kb < ka {
+				lo, hi, d = kb, ka, 0
+			}
+			x, y := ax-ox, (ay-oy)*porFila-0.5
+			m := (bx - ax) / ((by - ay) * porFila)
+			for k := lo; k < hi; k++ {
+				cortes[k] = append(cortes[k], corteLinea(max(0, min(x+m*(float64(k)-y), xmax))*e)<<1|d)
+			}
+		}
+		px, py, ka = bx, by, kb
+	}
+}
+
+// cabe dice si un relleno es de los que se miran: ni tan simple que no puede pisarse, ni tan grande que no compensa.
+func (cuenta *cuentaPisados) cabe(l *Lineas) bool {
 	n := len(l.S) / 4
-	if sinSolapeRelleno || n < 4 || n > maxSegsPisado || len(l.Trozos) > 0 || it.pisados != nil && it.pisados.rellenos.Load() > maxPisadosPagina {
+	if cuenta == nil || sinSolapeRelleno || n < 4 || n > maxSegsPisado || len(l.Trozos) > 0 {
 		return false
 	}
 	r := l.Caja().Pixeles()
-	w, h := r.W(), r.H()
-	if w <= 0 || h <= 0 || w > maxLadoSolape || h > maxLadoSolape {
+	return r.W() > 0 && r.H() > 0 && r.W() <= maxLadoSolape && r.H() <= maxLadoSolape
+}
+
+// mirarPisados mira qué rellenos de las colas se pisan: al pintarlas, entre varios hilos, y no al leer la página.
+func mirarPisados(qs []*colaFranjas) {
+	for _, q := range qs {
+		if len(q.porVer) == 0 {
+			continue
+		}
+		paralelo(0, len(q.porVer), len(q.segs)/4, func(a, b int) {
+			for _, k := range q.porVer[a:b] {
+				e := &q.elems[k]
+				if q.pisados.rellenoPisado(q.segs[e.s0:e.s1], IRect{int(e.r.x0), int(e.r.y0), int(e.r.x1), int(e.r.y1)}) {
+					e.modo |= modoPisado
+				}
+			}
+		})
+		q.porVer = q.porVer[:0]
+	}
+}
+
+// rellenoPisado dice si en los tramos segs de un relleno, que se va a pintar en lim, hay algo que dé más de una vuelta, o unas
+// a un lado y otras al otro.
+func (cuenta *cuentaPisados) rellenoPisado(segs []float64, lim IRect) bool {
+	if cuenta.rellenos.Load() > maxPisadosPagina {
 		return false
 	}
+	c := Rect{segs[0], segs[1], segs[0], segs[1]}
+	for s := segs; len(s) >= 4; s = s[4:] {
+		c.X0, c.X1 = min(c.X0, s[0], s[2]), max(c.X1, s[0], s[2])
+		c.Y0, c.Y1 = min(c.Y0, s[1], s[3]), max(c.Y1, s[1], s[3])
+	}
+	r := c.Pixeles()
+	w := r.W()
 	mem := cortesBuscar.Get().(*[lineasBuscar][]corteLinea)
 	defer cortesBuscar.Put(mem)
-	cortes := mem[:]
 	escala := escalaCortes(w)
-	cortarLineas([]Polilinea{{P: l.S, Sueltas: true}}, r, 0, lineasBuscar, lineasBuscar/float64(h), escala, cortes)
+	cortarBusca(segs, r, escala, mem)
 	mas, menos, varias := uint64(0), uint64(0), uint64(0)
-	for _, c := range cortes {
+	for _, c := range mem {
+		if len(c) == 2 && (c[0]^c[1])&1 != 0 { // lo normal: entra y sale
+			d := uint64(c[1]>>1) - uint64(c[0]>>1)
+			if c[1]>>1 < c[0]>>1 {
+				d = -d
+			}
+			if (c[0]&1 != 0) == (c[0]>>1 <= c[1]>>1) {
+				mas += d
+			} else {
+				menos += d
+			}
+			continue
+		}
 		slices.Sort(c)
 		v, ant := 0, corteLinea(0)
 		for _, e := range c {
@@ -96,14 +168,12 @@ func (it *Interprete) rellenoPisado(l *Lineas, lim IRect) bool {
 	if float64(varias+min(mas, menos)) <= minPisado*float64(escala) {
 		return false
 	}
-	if it.pisados != nil {
-		alto := 0.0
-		y0, y1 := float64(lim.Y0), float64(lim.Y1)
-		for s := l.S; len(s) >= 4; s = s[4:] {
-			alto += math.Abs(clampf(s[3], y0, y1) - clampf(s[1], y0, y1))
-		}
-		it.pisados.rellenos.Add(int64(alto) + int64(n))
+	alto := 0.0
+	y0, y1 := float64(lim.Y0), float64(lim.Y1)
+	for s := segs; len(s) >= 4; s = s[4:] {
+		alto += math.Abs(clampf(s[3], y0, y1) - clampf(s[1], y0, y1))
 	}
+	cuenta.rellenos.Add(int64(alto) + int64(len(segs)/4))
 	return true
 }
 

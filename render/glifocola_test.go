@@ -29,7 +29,7 @@ func TestElemGlifo(t *testing.T) {
 				ps, _ := tr.aplanarOps(tr.Ops, tr.P, m, tolGlifo(m), nil, nil)
 				ls := (&Lineas{}).Reiniciar()
 				LineasRelleno(ps, ls)
-				if !l.encolarLineasT(ls, l.R, modoNoNulo, Solida{0.2, 0.1, 0.4}, 0.8, false, nil) {
+				if !l.encolarLineasT(ls, l.R, modoNoNulo, Solida{0.2, 0.1, 0.4}, 0.8, false, nil, nil) {
 					t.Fatal("no se han encolado los segmentos", m)
 				}
 			}

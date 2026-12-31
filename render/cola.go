@@ -82,6 +82,9 @@ type colaFranjas struct {
 	ini, idx []int32
 	aMedida  bool // copia ajustada (ver compacta)
 	menudas  bool // tiene marcas menudas (ver menudas.go)
+	// Los elementos de los que falta saber si se pisan, y la cuenta de su página (ver mirarPisados).
+	porVer  []int32
+	pisados *cuentaPisados
 }
 
 // glifoCola: una letra, con lo que la lleva a píxeles. Su trazado es el de la fuente, y no cambia.
@@ -182,6 +185,8 @@ func (q *colaFranjas) compacta() *colaFranjas {
 		glifos:  append([]glifoCola(nil), q.glifos...),
 		aMedida: true,
 		menudas: q.menudas,
+		porVer:  append([]int32(nil), q.porVer...),
+		pisados: q.pisados,
 	}
 }
 
@@ -221,7 +226,7 @@ func (c *Lienzo) cola() *colaFranjas {
 // encolarLineas guarda un relleno de las líneas l dentro de lim. Falso si no se puede encolar (y entonces la
 // cola ya está vacía, para que quien llama pinte directamente).
 func (c *Lienzo) encolarLineas(l *Lineas, lim IRect, modo int, col Solida, alfa float32, rec *Cobertura) bool {
-	return c.encolarLineasT(l, lim, modo, col, alfa, false, rec)
+	return c.encolarLineasT(l, lim, modo, col, alfa, false, rec, nil)
 }
 
 // recorteCola apunta en q el recorte rec (nil, ninguno) y devuelve lo que va en elemCola.rec.
@@ -248,9 +253,9 @@ func (q *colaFranjas) recortar(e *elemCola, cov []float32, x, y int) {
 	}
 }
 
-// encolarLineasT es encolarLineas; con tinta, el elemento es un trazo de tinta parcial y se agrupa con el
+// encolarLineasT es encolarLineas; con ver, hay que mirar si se pisa (ver mirarPisados); con tinta, el elemento es un trazo de tinta parcial y se agrupa con el
 // anterior si también lo es y del mismo color (ver componerGrupo).
-func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa float32, tinta bool, rec *Cobertura) bool {
+func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa float32, tinta bool, rec *Cobertura, ver *cuentaPisados) bool {
 	if sinCola || c.ko || len(l.Trozos) > 0 || len(l.S)/4 > maxSegsCola || alfa <= 0 {
 		c.vaciarCola()
 		return false
@@ -281,6 +286,9 @@ func (c *Lienzo) encolarLineasT(l *Lineas, lim IRect, modo int, col Solida, alfa
 		}
 	}
 	q.elems = append(conSitio(q.elems, 1), elemCola{r: enCola(r), s0: int32(s0), s1: int32(len(q.segs)), modo: uint8(modo), col: col, alfa: alfa, grupo: grupo, rec: nr})
+	if ver != nil {
+		q.porVer, q.pisados = append(q.porVer, int32(len(q.elems)-1)), ver
+	}
 	// Cada franja que toca recorre todos sus segmentos; y luego hay que componer su área.
 	q.coste += len(l.S)/4*(1+r.H()/16) + r.W()*r.H()
 	// Un grupo no se corta por coste (cortado, sus trozos se componen por separado y vuelven las costuras):
@@ -719,7 +727,7 @@ func (c *Lienzo) sellar() {
 		apuntarTipico(&tipicoElems, len(q.elems))
 		if p := q.compacta(); p != nil {
 			c.grab.cmds = append(c.grab.cmds, cmdGrab{cola: p})
-			q.segs, q.cel, q.elems, q.menudas = q.segs[:0], q.cel[:0], q.elems[:0], false
+			q.segs, q.cel, q.elems, q.menudas, q.porVer = q.segs[:0], q.cel[:0], q.elems[:0], false, q.porVer[:0]
 			q.coste, q.puntos, q.futs, q.recs = 0, soltar(q.puntos), soltar(q.futs), soltar(q.recs)
 			q.glifos = soltar(q.glifos)
 			return
@@ -768,6 +776,7 @@ const altoFranjaBanda = 16
 // que toca algo más (tramos, relativos a c.R.X0): fuera de ahí cada píxel es el del fondo, y tras lo sabe.
 func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int, tramos []int32)) {
 	c.ultimo = nil
+	mirarPisados(qs)
 	coste := 0
 	menudas := false
 	for _, q := range qs {
@@ -895,6 +904,7 @@ func (c *Lienzo) pintarColas(qs []*colaFranjas, tras func(l *Lienzo, ya, yb int,
 		q.elems = q.elems[:0]
 		q.coste = 0
 		q.menudas = false
+		q.porVer = q.porVer[:0]
 		q.ini = nil // (q.idx se queda: su memoria se reutiliza)
 	}
 }

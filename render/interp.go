@@ -1250,16 +1250,16 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if tiempos {
 		t2 = time.Now()
 	}
-	pisado, enCola := solape == nil && !seSolapa && !simple(ps) && it.rellenoPisado(l, lim), modo
-	if pisado {
-		enCola |= modoPisado
+	var ver *cuentaPisados
+	if solape == nil && !seSolapa && !simple(ps) && it.pisados.cabe(l) {
+		ver = it.pisados
 	}
 	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && !seSolapa && it.hueco == nil {
 		if it.liso.vale = conLiso; conLiso {
 			it.antesDeLiso(ps, lim, rec)
 			it.liso.vale = false
 		}
-		if it.dest.encolarLineas(l, lim, enCola, col, it.gs.AlfaR, rec) {
+		if it.dest.encolarLineasT(l, lim, modo, col, it.gs.AlfaR, false, rec, ver) {
 			it.trasLiso(ps, col)
 			return
 		}
@@ -1267,7 +1267,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 		it.dest.vaciarCola()
 	}
 	cov := RasterizarModo(l, lim, modo)
-	if pisado && cov != nil {
+	if ver != nil && cov != nil && ver.rellenoPisado(l.S, lim) {
 		corregirRegla(l.S, cov, parImpar)
 	}
 	if seSolapa && cov != nil {
@@ -1482,7 +1482,7 @@ func (it *Interprete) trazar() {
 		pisado, sePisa = it.trazoPisado(l)
 	}
 	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok && !sePisa {
-		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
+		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec, nil) {
 			return
 		}
 	} else {
