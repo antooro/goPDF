@@ -1314,9 +1314,6 @@ func (it *Interprete) mostrar(s []byte) {
 				it.glifoT3(f, code, tam)
 			} else {
 				g := f.glifoDe(code)
-				if modo >= 4 && ta.recorte == nil {
-					ta.recorte = &Trazado{} // aunque sea un espacio: entonces no queda nada a la vista
-				}
 				if !g.tr.Vacio() {
 					m := Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}.Mul(ta.tm).Mul(it.gs.CTM)
 					if vertical {

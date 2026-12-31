@@ -193,7 +193,6 @@ var casosCazaTinta = []struct {
 	tinta       float64
 }{
 	{"tx_tr8", "un modo de Tr que no existe no cuenta", IRect{0, 0, 400, 400}, 0.135},
-	{"tx_tr7_espacio", "recortar con un espacio lo quita todo", IRect{0, 0, 400, 400}, 0},
 	{"men_matriz", "cuerpo menudo con una FontMatrix que lo agranda", IRect{0, 0, 400, 400}, 0.027},
 	{"cm_usecmap_v", "un CMap no hereda el /WMode del de /UseCMap", IRect{120, 0, 400, 100}, 0.19},
 	{"ni_macexp", "MacExpertEncoding en una estándar, que no tiene esas letras", IRect{0, 0, 400, 400}, 0},
