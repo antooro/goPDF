@@ -26,8 +26,12 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 		w := lim.W()
 		var base []float32
 		if conFondo && d.baseKO != nil {
-			base = make([]float32, 4*w*lim.H())
-			for y := lim.Y0; y < lim.Y1; y++ {
+			if lim == d.R {
+				base = d.baseKO // nadie la cambia
+			} else {
+				base = make([]float32, 4*w*lim.H())
+			}
+			for y := lim.Y0; y < lim.Y1 && lim != d.R; y++ {
 				copy(base[4*(y-lim.Y0)*w:][:4*w], d.baseKO[4*((y-d.R.Y0)*d.R.W()+lim.X0-d.R.X0):])
 			}
 		}
@@ -38,10 +42,11 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 			h.vaciarPend()
 			g.vaciarCola()
 		}
-		g, f := NuevoLienzo(lim), NuevoLienzo(lim)
+		g := NuevoLienzo(lim)
 		copy(g.P, base)
 		g.ko, g.baseKO = excluye, base
 		dibujar(h, g)
+		f := NuevoLienzo(lim) // después: con muchos anidados, no están todos a la vez
 		dibujar(hf, f)
 		paralelo(lim.Y0, lim.Y1, 2*w*lim.H(), func(ya, yb int) {
 			for y := ya; y < yb; y++ {
@@ -88,11 +93,26 @@ func (it *Interprete) grupoEnExclusion(ctm Matriz, lim IRect, recursos pdf.Dict,
 // usaOpacidad dice si un contenido con esos recursos puede pintar algo que no sea opaco, además de por su cobertura.
 func usaOpacidad(d *pdf.Doc, recursos pdf.Dict) bool {
 	return usaEstado(d, recursos, map[*pdf.Stream]bool{}, func(e pdf.Dict) bool {
-		for _, k := range []pdf.Name{"ca", "CA"} {
-			if v, ok := d.Num(e[k]); ok && v < 1 {
-				return true
-			}
-		}
-		return d.Dic(e["SMask"]) != nil
+		return !estadoOpaco(d, e)
 	})
+}
+
+// estadoOpaco dice si un /ExtGState no pone ninguna opacidad ni máscara.
+func estadoOpaco(d *pdf.Doc, e pdf.Dict) bool {
+	for _, k := range []pdf.Name{"ca", "CA"} {
+		if v, ok := d.Num(e[k]); ok && v < 1 {
+			return false
+		}
+	}
+	return d.Dic(e["SMask"]) == nil
+}
+
+// estadoNormal dice si un /ExtGState no pone ningún modo de fusión.
+func estadoNormal(d *pdf.Doc, e pdf.Dict) bool {
+	bm := d.Resolver(e["BM"])
+	if a, ok := bm.(pdf.Array); ok && len(a) > 0 {
+		bm = d.Resolver(a[0])
+	}
+	n, ok := bm.(pdf.Name)
+	return !ok || nombresFusion[string(n)] == FNormal
 }

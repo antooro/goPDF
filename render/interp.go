@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/bits"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -144,6 +145,7 @@ type Interprete struct {
 	trabajo   *atomic.Int64 // ver gastar
 	vistos    *sync.Map     // contenidos anidados que ya se han ejecutado
 	pisados   *atomic.Int64 // ver trazosolape.go
+	enTiras   bool          // ver bytesNivel
 	enGlifo   bool          // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
 	c         *Caches
 	txt       textoActivo
@@ -365,9 +367,7 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 		}
 		switch {
 		case c == '%':
-			for i < len(b) && b[i] != '\n' && b[i] != '\r' {
-				i++
-			}
+			i = finComentario(b, i)
 			continue
 		case c == '/':
 			nm, j := pdf.LeerNombre(b, i)
@@ -461,6 +461,9 @@ func (it *Interprete) ejecutarDesde(b []byte, i int, opsP *[64]operando, n int) 
 				n++
 			}
 			continue
+		}
+		if len(op) == 2 && op[0] == 'B' && op[1] == 'T' {
+			it.txt.todas = it.opacasConOtras(b, i)
 		}
 		if it.apunte != nil {
 			it.operadorApuntado(op, ops[:n], i)
@@ -948,6 +951,20 @@ func (it *Interprete) lineasRelleno() *Lineas {
 // 11.7.4.4: como en un grupo de exclusión): bajo el trazo se ve el fondo y no el relleno, así que este se pinta sin lo
 // que el trazo va a cubrir.
 func (it *Interprete) rellenarYTrazar(parImpar bool) {
+	if !it.soloEstado && it.porExclusion() {
+		it.materializar()
+		if it.tr.Vacio() {
+			return
+		}
+		e := &it.gs.Estilo
+		ext := max(e.Ancho*it.gs.CTM.EscalaMax(), 1)*(max(e.Inglete, 1)+1) + 2
+		c := it.tr.Caja(it.gs.CTM)
+		it.comoExclusion(Rect{c.X0 - ext, c.Y0 - ext, c.X1 + ext, c.Y1 + ext}.Pixeles(), func(h *Interprete) {
+			h.rellenar(parImpar)
+			h.trazar()
+		})
+		return
+	}
 	if !it.soloEstado && it.trazoTransparente() {
 		it.hueco = it.coberturaTrazo()
 	}
@@ -961,8 +978,59 @@ func (it *Interprete) rellenarYTrazar(parImpar bool) {
 
 // trazoTransparente dice si por debajo de un trazo se ve algo.
 func (it *Interprete) trazoTransparente() bool {
-	gs := &it.gs
-	return gs.AlfaT < 1 || gs.Modo != FNormal || gs.Mascara != nil
+	return it.gs.AlfaT < 1 && !it.dest.ko
+}
+
+// porExclusion dice si un relleno con su trazo hay que pintarlo de verdad como un grupo de exclusión: con un modo de fusión o
+// una máscara, donde el trazo cubre parte del píxel no basta con quitarle algo al relleno. (Si el lienzo ya es de uno, sale solo.)
+func (it *Interprete) porExclusion() bool {
+	return (it.gs.Modo != FNormal || it.gs.Mascara != nil) && !it.dest.ko
+}
+
+// comoExclusion pinta, en la zona r, varias cosas que se funden cada una con lo que hay ahora y no con las de antes.
+func (it *Interprete) comoExclusion(r IRect, pintar func(h *Interprete)) {
+	if r = r.Interseca(it.limite()); r.Vacio() {
+		return
+	}
+	h := it.subinterprete(nil, it.gs, it.recursos)
+	h.prof, h.borde, h.soloAlfa = it.prof, it.borde, it.soloAlfa
+	h.tr = Trazado{Ops: slices.Clone(it.tr.Ops), P: slices.Clone(it.tr.P), hay: it.tr.hay}
+	it.gs.Mascara.retener()
+	it.dest.directo(func(d *Lienzo) {
+		w := 4 * r.W()
+		g := &Lienzo{R: r, P: tomarPix(w*r.H(), false), ko: true, baseKO: tomarPix(w*r.H(), false)}
+		for y := r.Y0; y < r.Y1; y++ {
+			copy(g.P[(y-r.Y0)*w:][:w], d.P[4*((y-d.R.Y0)*d.R.W()+r.X0-d.R.X0):])
+		}
+		copy(g.baseKO, g.P)
+		h.dest = g
+		pintar(h)
+		h.vaciarPend()
+		g.vaciarCola()
+		for y := r.Y0; y < r.Y1; y++ {
+			copy(d.P[4*((y-d.R.Y0)*d.R.W()+r.X0-d.R.X0):][:w], g.P[(y-r.Y0)*w:])
+		}
+		poolPix.guardar(g.baseKO)
+		g.baseKO = nil
+		g.Liberar()
+	})
+}
+
+// finComentario da dónde acaba el comentario que empieza en b[i].
+func finComentario(b []byte, i int) int {
+	for n := 64; i < len(b); n *= 2 {
+		v := b[i:min(i+n, len(b))]
+		if k := bytes.IndexByte(v, '\n'); k >= 0 {
+			v = v[:k+1]
+		}
+		if k := bytes.IndexByte(v, '\r'); k >= 0 {
+			return i + k
+		}
+		if i += len(v); v[len(v)-1] == '\n' {
+			return i - 1
+		}
+	}
+	return i
 }
 
 // coberturaTrazo es lo que cubriría el trazo del trazado actual, sin recortar; nil si nada.
@@ -999,9 +1067,6 @@ func quitar(a, b *Cobertura) {
 // parte del píxel, al pintarlo encima se lleva también b·alfa de lo que ya hay, que es relleno de la otra parte: se compensa.
 func (it *Interprete) quitarTrazo(a, b *Cobertura) {
 	alfa := it.gs.AlfaT
-	if it.gs.Mascara != nil {
-		alfa = 0 // depende del punto
-	}
 	r := a.R.Interseca(b.R)
 	for y := r.Y0; y < r.Y1; y++ {
 		fa := a.A[(y-a.R.Y0)*a.R.W()+(r.X0-a.R.X0):][:r.W()]

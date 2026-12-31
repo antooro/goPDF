@@ -1,0 +1,153 @@
+package render
+
+import (
+	"bytes"
+	"reflect"
+
+	"gopdf/pdf"
+)
+
+// Lo que se pregunta de unos recursos antes de dibujar un grupo mira también los de todos sus formularios, y con miles de
+// grupos anidados, o de formularios que comparten recursos, se preguntaría lo mismo miles de veces: se apunta.
+
+type claveUso struct {
+	recursos uintptr
+	que      uint8
+}
+
+type valorUso struct {
+	recursos pdf.Dict // para que su dirección no la use otro
+	n        int
+}
+
+const (
+	usoFusion = iota
+	usoOpacidad
+	usoFundidos
+	usoNiveles
+	usoMascaras
+)
+
+func (c *Caches) uso(recursos pdf.Dict, que uint8, mirar func() int) int {
+	if recursos == nil {
+		return mirar()
+	}
+	k := claveUso{reflect.ValueOf(recursos).Pointer(), que}
+	c.mu.Lock()
+	v, ok := c.usos[k]
+	c.mu.Unlock()
+	if ok {
+		return v.n
+	}
+	n := mirar()
+	c.mu.Lock()
+	if c.usos == nil {
+		c.usos = map[claveUso]valorUso{}
+	}
+	c.usos[k] = valorUso{recursos, n}
+	c.mu.Unlock()
+	return n
+}
+
+func siEs(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func (it *Interprete) usaFusion(recursos pdf.Dict) bool {
+	return it.c.uso(recursos, usoFusion, func() int { return siEs(usaFusion(it.doc, recursos, map[*pdf.Stream]bool{})) }) != 0
+}
+
+func (it *Interprete) usaOpacidad(recursos pdf.Dict) bool {
+	return it.c.uso(recursos, usoOpacidad, func() int { return siEs(usaOpacidad(it.doc, recursos)) }) != 0
+}
+
+// usaMascaras dice si alguna imagen de esos recursos, o de los de sus formularios, puede tener transparencia propia.
+func (it *Interprete) usaMascaras(recursos pdf.Dict) bool {
+	return it.c.uso(recursos, usoMascaras, func() int { return siEs(imagenesConMascara(it.doc, recursos, map[*pdf.Stream]bool{})) }) != 0
+}
+
+func imagenesConMascara(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) bool {
+	for _, k := range []pdf.Name{"XObject", "Pattern"} {
+		for _, v := range d.Dic(recursos[k]) {
+			s := d.Str(v)
+			if s == nil || vistos[s] {
+				continue
+			}
+			if len(vistos) >= 1000 {
+				return true // no se sabe
+			}
+			vistos[s] = true
+			if s.Dict["SMask"] != nil || s.Dict["SMaskInData"] != nil {
+				return true
+			}
+			if r := d.Dic(s.Dict["Resources"]); r != nil && imagenesConMascara(d, r, vistos) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// nivelesGrupos cuenta cuántos grupos de transparencia puede haber unos dentro de otros con esos recursos.
+func (it *Interprete) nivelesGrupos(recursos pdf.Dict, prof int) int {
+	return it.c.uso(recursos, usoNiveles, func() int {
+		if prof >= profMax {
+			return 0
+		}
+		it.c.uso(recursos, usoNiveles, func() int { return 0 }) // mientras se mira: puede contenerse a sí mismo
+		d, n := it.doc, 0
+		for _, v := range d.Dic(recursos["XObject"]) {
+			s := d.Str(v)
+			if s == nil || d.Nombre(s.Dict["Subtype"]) != "Form" {
+				continue
+			}
+			g := siEs(d.Nombre(d.Dic(s.Dict["Group"])["S"]) == "Transparency")
+			if r := d.Dic(s.Dict["Resources"]); r != nil {
+				g += it.nivelesGrupos(r, prof+1)
+			}
+			n = max(n, g)
+		}
+		return n
+	})
+}
+
+// hojaMinima: un contenido corto que solo rellena o traza, sin dibujar nada de los recursos.
+func hojaMinima(b []byte) bool {
+	if len(b) > 256 {
+		return false
+	}
+	for _, op := range []string{"Do", "sh", "scn", "SCN", "BT", "BI"} {
+		if bytes.Contains(b, []byte(op)) {
+			return false
+		}
+	}
+	return true
+}
+
+// conPelo dice si un contenido pone la línea de ancho 0, que mide un píxel del dispositivo a cualquier escala.
+func conPelo(b []byte) bool {
+	for i := 1; i < len(b); i++ {
+		k := bytes.IndexByte(b[i:], 'w')
+		if k < 0 {
+			return false
+		}
+		if i += k; i+1 < len(b) && pdf.EsRegular(b[i+1]) || !pdf.EsBlanco(b[i-1]) {
+			continue
+		}
+		j := i - 1
+		for j >= 0 && pdf.EsBlanco(b[j]) {
+			j--
+		}
+		cero := false
+		for ; j >= 0 && (b[j] == '0' || b[j] == '.' || b[j] == '-' || b[j] == '+'); j-- {
+			cero = cero || b[j] == '0'
+		}
+		if cero && (j < 0 || !pdf.EsRegular(b[j])) {
+			return true
+		}
+	}
+	return false
+}

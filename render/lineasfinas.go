@@ -35,6 +35,63 @@ type corteLinea uint32
 // corregirSolapes cambia dens, la cobertura de ps calculada como densidad (ver modoDensidad), por la que tienen de
 // verdad. Las piezas de ps tienen que estar todas orientadas igual.
 func corregirSolapes(ps []Polilinea, dens *Cobertura) {
+	// Las líneas de medida son horizontales: a piezas casi horizontales las cortan muy al sesgo, o no las cortan. Si casi todo
+	// va así, se mide con los ejes cambiados.
+	if tumbadas(ps) {
+		q, c := traspuestas(ps), traspuesta(dens)
+		corregirSolapesAsi(q, c)
+		copy(dens.A, traspuesta(c).A)
+		return
+	}
+	corregirSolapesAsi(ps, dens)
+}
+
+func tumbadas(ps []Polilinea) bool {
+	dx, dy := 0.0, 0.0
+	for _, p := range ps {
+		n := len(p.P)
+		for k := 0; k+1 < n; k += 2 {
+			if j := k + 2; !p.Sueltas || k&2 == 0 {
+				if j >= n {
+					j = 0
+				}
+				dx += math.Abs(p.P[j] - p.P[k])
+				dy += math.Abs(p.P[j+1] - p.P[k+1])
+			}
+		}
+	}
+	return dx > 2*dy
+}
+
+// traspuestas cambia x por y, y el sentido de cada pieza para que siga dando las vueltas hacia el mismo lado.
+func traspuestas(ps []Polilinea) []Polilinea {
+	r := make([]Polilinea, len(ps))
+	for i, p := range ps {
+		r[i] = p
+		n := len(p.P) &^ 1
+		q := make([]float64, n)
+		for k := 0; k < n; k += 2 {
+			q[n-2-k], q[n-1-k] = p.P[k+1], p.P[k]
+		}
+		r[i].P = q
+	}
+	return r
+}
+
+func traspuesta(c *Cobertura) *Cobertura {
+	w, h := c.R.W(), c.R.H()
+	r := &Cobertura{R: IRect{c.R.Y0, c.R.X0, c.R.Y1, c.R.X1}, A: make([]float32, w*h)}
+	paralelo(0, h, w*h, func(ya, yb int) {
+		for y := ya; y < yb; y++ {
+			for x := range w {
+				r.A[x*h+y] = c.A[y*w+x]
+			}
+		}
+	})
+	return r
+}
+
+func corregirSolapesAsi(ps []Polilinea, dens *Cobertura) {
 	r := dens.R
 	w, h := r.W(), r.H()
 	if muchosCortes(ps, r) && corregirDensos(ps, dens) {
@@ -100,7 +157,12 @@ func corregirSolapes(ps []Polilinea, dens *Cobertura) {
 			for x := range w {
 				i := y*w + x
 				a := area[i]
-				if a <= 0 || dens.A[i] >= 1 {
+				if dens.A[i] >= 1 {
+					// Llena si las piezas cayesen al azar; muchas casi iguales, una encima de otra, pueden dejar hueco.
+					afinar[i] = desvio[i] < -maxError
+					continue
+				}
+				if a <= 0 {
 					continue
 				}
 				k := 1 / (parecido * (a + 0.1))
@@ -430,7 +492,15 @@ func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
 			for x := range w {
 				i := y*w + x
 				a := area[i]
-				if a <= 0 || dens.A[i] >= 1 {
+				if dens.A[i] >= 1 { // como en corregirSolapes
+					if desvio[min(y/cadaFilas, nl-1)*w+x] < -maxError {
+						pint++
+						dud++
+						dudoso[i] = true
+					}
+					continue
+				}
+				if a <= 0 {
 					continue
 				}
 				k := 1 / (parecido * (a + 0.1))

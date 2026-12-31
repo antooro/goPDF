@@ -232,14 +232,12 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 			i = saltarIguales(b, i+1, len(b))
 			continue
 		}
-		if c == '%' {
-			for i < len(b) && b[i] != '\n' && b[i] != '\r' {
-				i++
-			}
-			continue
-		}
-		if i >= para {
+		if i >= para { // también delante de un comentario: si no, una racha de ellos se leería entera en cada trozo
 			break
+		}
+		if c == '%' {
+			i = finComentario(b, i)
+			continue
 		}
 		switch {
 		case c == '/':

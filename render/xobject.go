@@ -40,7 +40,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 		h.borde = it.borde
 	}
 	h.txt.tm, h.txt.tlm = Identidad, Identidad
-	h.enGlifo = it.enGlifo
+	h.enGlifo, h.enTiras = it.enGlifo, it.enTiras
 	h.activos, h.trabajo, h.vistos, h.pisados = it.activos, it.trabajo, it.vistos, it.pisados
 	return h
 }
@@ -154,6 +154,15 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 			gs = it.estadoGrupo(ctm, it.gs.Rec)
 		}
 	}
+	// Ni en uno opaco que se compone en modo normal si dentro no hay modos de fusión: da lo mismo poner sus elementos en el
+	// grupo y este encima que ponerlos encima uno a uno. En uno de exclusión, además, si todo lo de dentro es opaco. Los
+	// pequeños se repiten a menudo: esos se guardan.
+	if esGrupo && !it.dest.ko && extra == nil && it.puntos == 0 && it.gs.AlfaR >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil &&
+		(excluye || lim.W() > maxRemuestreado || lim.H() > maxRemuestreado) && !it.usaFusion(recursos) &&
+		!(excluye && (it.usaOpacidad(recursos) || it.usaMascaras(recursos))) {
+		esGrupo = false
+		gs = it.estadoGrupo(ctm, it.gs.Rec)
+	}
 	if !esGrupo {
 		h := it.subinterprete(it.dest, gs, recursos)
 		h.baseFija, h.soloForma, h.soloAlfa = &ctm, it.soloForma, it.soloAlfa
@@ -172,19 +181,42 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 		return
 	}
 	aislado = aislado || it.soloAlfa // el fondo no cambia la opacidad del grupo
-	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || usaOpacidad(d, recursos) || !aislado && usaFusion(d, recursos, map[*pdf.Stream]bool{})) {
+	// Cada nivel de grupos necesita su lienzo mientras se dibujan los de dentro: si no caben, se hace por tiras.
+	if n := lim.W() * lim.H(); !it.enTiras && n > 1<<16 {
+		if tiras := min((n*bytesNivel*(1+it.nivelesGrupos(recursos, 0))+maxNiveles-1)/maxNiveles, lim.H()/16); tiras > 1 {
+			it.enTiras = true
+			for k := range tiras {
+				l := IRect{lim.X0, lim.Y0 + k*lim.H()/tiras, lim.X1, lim.Y0 + (k+1)*lim.H()/tiras}
+				it.grupoTransparente(s, ctm, l, recursos, contenido, caja, excluye, aislado, extra)
+			}
+			it.enTiras = false
+			return
+		}
+	}
+	it.grupoTransparente(s, ctm, lim, recursos, contenido, caja, excluye, aislado, extra)
+}
+
+// maxNiveles: octetos que pueden ocupar a la vez los lienzos de grupos anidados; bytesNivel: los de un píxel de uno.
+const (
+	maxNiveles = 1 << 30
+	bytesNivel = 16
+)
+
+// grupoTransparente dibuja el grupo s aparte, en la zona lim, y lo compone.
+func (it *Interprete) grupoTransparente(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64, excluye, aislado bool, extra func(h *Interprete)) {
+	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || it.usaOpacidad(recursos) || !aislado && it.usaFusion(recursos)) {
 		it.grupoEnExclusion(ctm, lim, recursos, contenido, caja, excluye, aislado)
 		return
 	}
-	if !aislado && extra == nil && !it.dest.ko && it.gs.Modo == FNormal && (excluye || usaFusion(d, recursos, map[*pdf.Stream]bool{})) {
+	if !aislado && extra == nil && !it.dest.ko && it.gs.Modo == FNormal && (excluye || it.usaFusion(recursos)) {
 		it.grupoSobreFondo(ctm, lim, recursos, contenido, caja, excluye)
 		return
 	}
-	if !aislado && extra == nil && !it.dest.ko && usaFusion(d, recursos, map[*pdf.Stream]bool{}) {
+	if !aislado && extra == nil && !it.dest.ko && it.usaFusion(recursos) {
 		it.grupoFundido(ctm, lim, recursos, contenido, caja, excluye)
 		return
 	}
-	repetible := !excluye && !it.soloAlfa
+	repetible := !excluye && !it.soloAlfa && !(lim.W()*lim.H() <= 64 && hojaMinima(contenido)) && it.gs.Estilo.Ancho > 0 && !conPelo(contenido)
 	if it.puntos > 0 {
 		if extra == nil && repetible && it.grupoPorPuntos(s, ctm, lim, recursos, contenido, caja) {
 			return
@@ -205,8 +237,7 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	}
 	g := NuevoLienzo(lim)
 	g.ko = excluye
-	gs = it.estadoGrupo(ctm, it.gs.Rec)
-	h := it.subinterprete(g, gs, recursos)
+	h := it.subinterprete(g, it.estadoGrupo(ctm, it.gs.Rec), recursos)
 	h.borde, h.soloAlfa = it.borde, it.soloAlfa
 	h.baseFija = &ctm
 	h.recortarCaja(caja)
@@ -408,7 +439,8 @@ func (it *Interprete) estadoGrupo(ctm Matriz, rec *Recorte) Estado {
 
 // huellaHeredada resume la parte del estado que un grupo hereda y puede usar sin fijarla.
 func (it *Interprete) huellaHeredada() string {
-	g := &it.gs
+	g := it.gs
+	g.Estilo.fino = 0 // casi nunca importa, y separaría copias iguales
 	return fmt.Sprintf("%T%v%v%p|%T%v%v%p|%v|%p%v", g.Relleno.Esp, g.Relleno.C, [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b}, g.Relleno.Patron,
 		g.Trazo.Esp, g.Trazo.C, [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, g.Trazo.Patron, g.Estilo, g.Texto.Fuente, g.Texto.Tam)
 }
@@ -467,6 +499,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 		h := it.subinterprete(g, gs, recursos)
 		h.baseFija = &can
 		h.sobre = sb / real
+		h.gs.Estilo.fino = h.sobre
 		h.enCopia = true
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)

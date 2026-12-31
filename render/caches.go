@@ -14,6 +14,7 @@ type Caches struct {
 	contenidos map[*pdf.Stream]*contenidoDec
 	funciones  map[any]Funcion
 	espacios   map[any]EspacioColor
+	usos       map[claveUso]valorUso // ver usos.go
 	// SeDevuelve dice que quien llama a DibujarPagina le devuelve cada imagen con DevolverSalida cuando acaba con ella:
 	// la memoria sirve para la página siguiente, y no tiene que ser del montón de Go.
 	SeDevuelve bool
@@ -244,6 +245,33 @@ func (c *Caches) sustituto(d *pdf.Doc, nombre pdf.Name, e EspacioColor, recursos
 	return e
 }
 
+// espacioCon: un espacio leído con unos recursos que sustituyen los de dispositivo.
+type espacioCon struct {
+	r   pdf.Ref
+	por [3]any
+}
+
+// soloSustitutos da unos recursos que solo tienen los espacios que ocupan el lugar de los de dispositivo; nil si no hay.
+func soloSustitutos(d *pdf.Doc, recursos pdf.Dict) pdf.Dict {
+	if recursos == nil {
+		return nil
+	}
+	cs := d.Dic(recursos["ColorSpace"])
+	var s pdf.Dict
+	for _, n := range []pdf.Name{"DefaultGray", "DefaultRGB", "DefaultCMYK"} {
+		if x, ok := cs[n]; ok {
+			if s == nil {
+				s = pdf.Dict{}
+			}
+			s[n] = x
+		}
+	}
+	if s == nil {
+		return nil
+	}
+	return pdf.Dict{"ColorSpace": s}
+}
+
 func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 	// Los nombres dependen de los recursos: solo se cachean los de dispositivo y las referencias.
 	switch v := o.(type) {
@@ -267,21 +295,35 @@ func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 		if recursos != nil {
 			if cs := d.Dic(recursos["ColorSpace"]); cs != nil {
 				if x, ok := cs[v]; ok {
-					return c.espacio(d, x, nil)
+					return c.espacio(d, x, soloSustitutos(d, recursos))
 				}
 			}
 		}
 		return LeerEspacio(d, o, recursos)
 	case pdf.Ref:
+		var k any = v
+		if s := soloSustitutos(d, recursos); s != nil {
+			e := espacioCon{r: v}
+			for i, n := range []pdf.Name{"DefaultGray", "DefaultRGB", "DefaultCMYK"} {
+				switch x := s["ColorSpace"].(pdf.Dict)[n].(type) {
+				case nil:
+				case pdf.Ref, pdf.Name:
+					e.por[i] = x
+				default:
+					return LeerEspacio(d, o, recursos) // escrito ahí mismo: no hay con qué distinguirlo
+				}
+			}
+			k = e
+		}
 		c.mu.Lock()
-		e, hay := c.espacios[v]
+		e, hay := c.espacios[k]
 		c.mu.Unlock()
 		if hay {
 			return e
 		}
 		e = LeerEspacio(d, o, recursos)
 		c.mu.Lock()
-		c.espacios[v] = e
+		c.espacios[k] = e
 		c.mu.Unlock()
 		return e
 	}

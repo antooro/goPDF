@@ -71,6 +71,12 @@ func (it *Interprete) sombreado(nombre pdf.Name) {
 	if len(sh.Caja) >= 4 {
 		r := Rect{min(sh.Caja[0], sh.Caja[2]), min(sh.Caja[1], sh.Caja[3]), max(sh.Caja[0], sh.Caja[2]), max(sh.Caja[1], sh.Caja[3])}
 		lim = lim.Interseca(r.Transformar(it.gs.CTM).Pixeles())
+		if m := it.gs.CTM; !lim.Vacio() && (m[1] != 0 || m[2] != 0) && (m[0] != 0 || m[3] != 0) {
+			// Girada, la caja no es un rectángulo de píxeles: recorta como un trazado.
+			it = it.subinterprete(it.dest, it.gs, it.recursos)
+			it.recortarCaja(sh.Caja)
+			lim = lim.Interseca(it.limite())
+		}
 	}
 	if lim.Vacio() {
 		return
@@ -530,6 +536,17 @@ func (l *lectorBits) alinear() { l.pos = (l.pos + 7) &^ 7 }
 type vertice struct {
 	x, y float64
 	c    [8]float64
+	mas  []float64 // los componentes que no caben en c
+}
+
+// maxTintas: los componentes que puede tener un espacio (DeviceN, anexo C).
+const maxTintas = 32
+
+func (v *vertice) comp(k int) *float64 {
+	if k < len(v.c) {
+		return &v.c[k]
+	}
+	return &v.mas[k-len(v.c)]
 }
 
 // mallaEnLienzo dibuja los triángulos de una malla en un lienzo del tamaño de lim (premultiplicado).
@@ -583,7 +600,7 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 	if sh.F != nil {
 		ncomp = 1
 	}
-	if len(dec) < 4+2*ncomp || bpc <= 0 || bpcomp <= 0 || ncomp > 8 {
+	if len(dec) < 4+2*ncomp || bpc <= 0 || bpcomp <= 0 || ncomp > maxTintas || sh.Esp.N() > maxTintas || sh.F != nil && sh.F.NumSalidas() > maxTintas {
 		return nil
 	}
 	maxC := math.Pow(2, float64(bpc)) - 1
@@ -598,12 +615,15 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 		x := dec[0] + float64(xr)*(dec[1]-dec[0])/maxC
 		y := dec[2] + float64(yr)*(dec[3]-dec[2])/maxC
 		v.x, v.y = ctm.Aplicar(x, y)
+		if v.mas = nil; ncomp > len(v.c) {
+			v.mas = make([]float64, ncomp-len(v.c))
+		}
 		for k := 0; k < ncomp; k++ {
 			cr, ok := lb.leer(bpcomp)
 			if !ok {
 				return false
 			}
-			v.c[k] = dec[4+2*k] + float64(cr)*(dec[5+2*k]-dec[4+2*k])/maxK
+			*v.comp(k) = dec[4+2*k] + float64(cr)*(dec[5+2*k]-dec[4+2*k])/maxK
 		}
 		return true
 	}
@@ -625,6 +645,7 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 			if !ok {
 				break
 			}
+			f &= 3 // solo cuentan los dos bits bajos (8.7.4.5.5)
 			if !leerV(&nuevo) {
 				break
 			}
@@ -659,7 +680,7 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 		if vpr < 2 || vpr > len(datos)*8/(2*max(1, 2*bpc+ncomp*bpcomp)) {
 			return nil
 		}
-		if vpr >= 64 && len(datos) > 1<<20 {
+		if ncomp <= 8 && vpr >= 64 && len(datos) > 1<<20 {
 			mallaReticulaParalela(l, sh, datos, vpr, bpc, bpcomp, ncomp, dec, ctm)
 			return l
 		}
@@ -698,7 +719,7 @@ type rasTri struct {
 	l        *Lienzo
 	sh       *Sombreado
 	ncomp    int
-	col, out [8]float64
+	col, out [maxTintas]float64
 	y0, y1   int // franja de filas que se puede escribir (si y1 > 0)
 }
 
@@ -761,8 +782,11 @@ func (r *rasTri) tri(a, b, c *vertice) {
 			if w0 < eps || w1 < eps || w2 < eps {
 				continue
 			}
-			for k := 0; k < r.ncomp; k++ {
+			for k := 0; k < min(r.ncomp, 8); k++ {
 				col[k] = w0*a.c[k] + w1*b.c[k] + w2*c.c[k]
+			}
+			for k := 8; k < r.ncomp; k++ {
+				col[k] = w0*a.mas[k-8] + w1*b.mas[k-8] + w2*c.mas[k-8]
 			}
 			rr, gg, bb := r.color(col[:])
 			p := r.l.P[4*((y-R.Y0)*R.W()+(x-R.X0)):]
@@ -774,7 +798,7 @@ func (r *rasTri) tri(a, b, c *vertice) {
 // parche: los puntos de control, ya en píxeles, y los colores de las esquinas.
 type parche struct {
 	p      [16]vertice2
-	col    [4][8]float64
+	col    [4][maxTintas]float64
 	n      int     // trozos por lado
 	y0, y1 float64 // entre qué filas cae
 }
@@ -823,6 +847,7 @@ func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz
 		if !ok {
 			return
 		}
+		f &= 3
 		var q parche
 		ini, ncol := 0, 0
 		if f != 0 && hay {
@@ -909,9 +934,12 @@ func (q *parche) triangulos(ras *rasTri, g []vertice) []vertice {
 			r := &g[i*(N+1)+j]
 			r.x = bv[0]*a[0].x + bv[1]*a[1].x + bv[2]*a[2].x + bv[3]*a[3].x
 			r.y = bv[0]*a[0].y + bv[1]*a[1].y + bv[2]*a[2].y + bv[3]*a[3].y
+			if r.mas = nil; ras.ncomp > len(r.c) {
+				r.mas = make([]float64, ras.ncomp-len(r.c))
+			}
 			for k := 0; k < ras.ncomp; k++ {
 				// Esquinas: 0 (0,0), 1 (0,1), 2 (1,1), 3 (1,0) según el orden del parche.
-				r.c[k] = (1-u)*(1-v)*c00[k] + (1-u)*v*c01[k] + u*v*c11[k] + u*(1-v)*c10[k]
+				*r.comp(k) = (1-u)*(1-v)*c00[k] + (1-u)*v*c01[k] + u*v*c11[k] + u*(1-v)*c10[k]
 			}
 		}
 	}

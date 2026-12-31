@@ -9,8 +9,12 @@ import "gopdf/pdf"
 // que hubiera en la medida de su forma (la cobertura). La opacidad (alfa, máscara) no es forma: un elemento a
 // medio transparente también borra los de debajo.
 func (c *Lienzo) componerExcluyente(cov *Cobertura, r IRect, p Pintura) {
+	paralelo(r.Y0, r.Y1, 4*r.W()*r.H(), func(ya, yb int) { c.excluirFilas(cov, r, p, ya, yb) })
+}
+
+func (c *Lienzo) excluirFilas(cov *Cobertura, r IRect, p Pintura, ya, yb int) {
 	src := make([]float32, 4*r.W())
-	for y := r.Y0; y < r.Y1; y++ {
+	for y := ya; y < yb; y++ {
 		p.Fuente.Fila(y, r.X0, r.X1, src)
 		for x := r.X0; x < r.X1; x++ {
 			f := float32(1)
@@ -222,6 +226,9 @@ func usaEstado(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, vale 
 	}
 	for _, k := range []pdf.Name{"XObject", "Pattern"} {
 		for _, v := range d.Dic(recursos[k]) {
+			if len(vistos) >= 1000 {
+				return false
+			}
 			s := d.Str(v)
 			if s == nil || vistos[s] {
 				continue

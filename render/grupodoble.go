@@ -40,8 +40,11 @@ func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.St
 	}
 	dentro := 0
 	for _, v := range d.Dic(recursos["XObject"]) {
+		if len(vistos) >= maxMirarNiveles {
+			break
+		}
 		s := d.Str(v)
-		if s == nil || vistos[s] >= tope || len(vistos) >= maxMirarNiveles {
+		if s == nil || vistos[s] >= tope {
 			continue
 		}
 		vistos[s] = tope
@@ -60,7 +63,7 @@ func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.St
 func (it *Interprete) grupoDoble(ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64) bool {
 	lim = lim.Interseca(it.dest.R)
 	if sinDoble || it.alDoble || lim.Vacio() || 4*lim.W()*lim.H() > maxPixDoble ||
-		nivelesFundidos(it.doc, recursos, nivelesDoble, map[*pdf.Stream]int{}) < nivelesDoble {
+		it.c.uso(recursos, usoFundidos, func() int { return nivelesFundidos(it.doc, recursos, nivelesDoble, map[*pdf.Stream]int{}) }) < nivelesDoble {
 		return false
 	}
 	m := ctm.Mul(Matriz{2, 0, 0, 2, 0, 0})

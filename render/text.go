@@ -36,7 +36,8 @@ type textoActivo struct {
 	tm, tlm Matriz
 	recorte *Trazado // trazados acumulados para los modos de recorte
 	dentro  bool
-	bloque  int // cuántos BT van
+	bloque  int  // cuántos BT van
+	todas   bool // guardar también las letras opacas (ver opacasConOtras)
 }
 
 // glifo es el contorno de un glifo en unidades de texto (1 = tamaño de la fuente) y su tinta media.
@@ -1361,7 +1362,7 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 		return
 	}
 	caja := tr.Caja(m)
-	if modo == 1 || modo == 2 { // el trazo sale de la letra: medio grosor, y más en las esquinas a inglete
+	if modo%4 == 1 || modo%4 == 2 { // el trazo sale de la letra: medio grosor, y más en las esquinas a inglete
 		e := it.gs.Estilo.Ancho/2*it.gs.CTM.EscalaMax()*max(1, it.gs.Estilo.Inglete) + 1
 		caja = Rect{caja.X0 - e, caja.Y0 - e, caja.X1 + e, caja.Y1 + e}
 	}
@@ -1374,10 +1375,9 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	if caja.Pixeles().Interseca(lim).Vacio() && modo < 4 {
 		return
 	}
-	if !it.soloEstado && it.guardarLetra(tr, m, modo, caja.Pixeles()) {
-		return
+	if it.soloEstado || !it.guardarLetra(tr, m, modo, caja.Pixeles()) {
+		it.pintarLetra(tr, m, modo, caja.Pixeles(), lim)
 	}
-	it.pintarLetra(tr, m, modo, caja.Pixeles(), lim)
 	if modo >= 4 {
 		if ta.recorte == nil {
 			ta.recorte = &Trazado{}
@@ -1391,6 +1391,13 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 
 // pintarLetra pinta el relleno y el trazo de una letra, que ocupa caja.
 func (it *Interprete) pintarLetra(tr *Trazado, m Matriz, modo int, caja, lim IRect) {
+	if modo%4 == 2 && !it.soloEstado && it.porExclusion() {
+		it.comoExclusion(caja.Interseca(lim), func(h *Interprete) {
+			h.pintarLetra(tr, m, modo-2, caja, lim) // el relleno, y encima el trazo
+			h.pintarLetra(tr, m, modo-1, caja, lim)
+		})
+		return
+	}
 	relleno := (modo == 0 || modo == 2 || modo == 4 || modo == 6) && !it.soloEstado
 	trazo := (modo == 1 || modo == 2 || modo == 5 || modo == 6) && !it.soloEstado
 	// El trazo, primero: con transparencia, el relleno no se ve debajo (ver rellenarYTrazar).

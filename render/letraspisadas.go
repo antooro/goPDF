@@ -1,6 +1,11 @@
 package render
 
-import "slices"
+import (
+	"bytes"
+	"slices"
+
+	"gopdf/pdf"
+)
 
 // Letras transparentes que se pisan (ISO 32000-1, 9.3.8). Salvo que el parámetro TK del estado gráfico sea falso, las
 // letras de un objeto de texto (BT ... ET) son un solo objeto para la transparencia: donde dos se pisan se ve la última
@@ -33,10 +38,38 @@ func (gs *Estado) transparente(modo int) bool {
 	return gs.Modo != FNormal || gs.Mascara != nil || modo != 1 && modo != 5 && gs.AlfaR < 1 || modo%4 != 0 && gs.AlfaT < 1
 }
 
+// opacasConOtras dice si en el objeto de texto que empieza en b[i:] puede cambiar la transparencia: entonces hay que guardar
+// todas sus letras, porque una translúcida deja ver el fondo y no las opacas de antes que pise.
+func (it *Interprete) opacasConOtras(b []byte, i int) bool {
+	fin := i
+	for {
+		k := bytes.Index(b[fin:], []byte("ET"))
+		if k < 0 {
+			fin = len(b)
+			break
+		}
+		if fin += k + 2; pdf.EsBlanco(b[fin-3]) && (fin == len(b) || !pdf.EsRegular(b[fin])) {
+			break
+		}
+	}
+	if !bytes.Contains(b[i:fin], []byte("gs")) {
+		return false
+	}
+	d := it.doc
+	for _, v := range d.Dic(it.recursos["ExtGState"]) {
+		e := d.Dic(v)
+		if estadoOpaco(d, e) && estadoNormal(d, e) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // guardarLetra deja para luego una letra que ocupa caja. false: hay que pintarla ya.
 func (it *Interprete) guardarLetra(tr *Trazado, m Matriz, modo int, caja IRect) bool {
 	gs, g := &it.gs, &it.guardadas
-	if len(g.l) == 0 && (gs.SinTK || it.enTrozos || !it.txt.dentro || it.dest.ko || !gs.transparente(modo)) {
+	if len(g.l) == 0 && (gs.SinTK || it.enTrozos || !it.txt.dentro || it.dest.ko || !gs.transparente(modo) && !it.txt.todas) {
 		return false
 	}
 	n := len(g.gs)
@@ -74,6 +107,14 @@ func (it *Interprete) pintarGuardadas() {
 	it.vaciarPend()
 	previo := it.gs
 	defer func() { it.gs = previo }()
+	if !slices.ContainsFunc(g.l, func(x letraGuardada) bool { return g.gs[x.gs].transparente(x.modo) }) {
+		for i := range g.l {
+			x := &g.l[i]
+			it.gs = g.gs[x.gs]
+			it.pintarLetra(x.tr, x.m, x.modo, x.caja, it.limite())
+		}
+		return
+	}
 	for _, grupo := range juntarPisadas(g.l) {
 		if len(grupo) > 1 {
 			it.pintarPisadas(g.gs, grupo)

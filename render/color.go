@@ -229,8 +229,12 @@ func (e *esIndexado) RGB(c []float64) (float32, float32, float32) {
 		i = e.hival
 	}
 	n := e.base.N()
-	var comp [8]float64
-	for k := 0; k < n && k < 8; k++ {
+	var buf [8]float64
+	comp := buf[:]
+	if n > len(comp) {
+		comp = make([]float64, n)
+	}
+	for k := range n {
 		p := i*n + k
 		v := 0.0
 		if p < len(e.tabla) {
@@ -393,7 +397,7 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 			if len(v) < 4 {
 				return esGray{}
 			}
-			base := leerEspacio(d, v[1], recursos, prof+1)
+			base := espacioBase(d, v[1], recursos, prof+1)
 			hi, _ := pdf.Int(d.Resolver(v[2]))
 			var tabla []byte
 			switch t := d.Resolver(v[3]).(type) {
@@ -407,7 +411,7 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 			if len(v) < 4 {
 				return esGray{}
 			}
-			e := &esSeparacion{n: 1, alt: leerEspacio(d, v[2], recursos, prof+1), f: LeerFuncion(d, v[3])}
+			e := &esSeparacion{n: 1, alt: espacioBase(d, v[2], recursos, prof+1), f: LeerFuncion(d, v[3])}
 			if d.Nombre(v[1]) == "None" {
 				e.ninguno = true
 			}
@@ -424,7 +428,7 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 			if n == 0 {
 				n = 1
 			}
-			e := &esSeparacion{n: n, alt: leerEspacio(d, v[2], recursos, prof+1), f: LeerFuncion(d, v[3]), ninguno: true}
+			e := &esSeparacion{n: n, alt: espacioBase(d, v[2], recursos, prof+1), f: LeerFuncion(d, v[3]), ninguno: true}
 			for _, t := range d.Arr(v[1]) {
 				e.ninguno = e.ninguno && d.Nombre(t) == "None"
 			}
@@ -432,12 +436,34 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 			return e
 		case "Pattern":
 			if len(v) > 1 {
-				return esPatron{base: leerEspacio(d, v[1], recursos, prof+1)}
+				return esPatron{base: espacioBase(d, v[1], recursos, prof+1)}
 			}
 			return esPatron{}
 		}
 	}
 	return esGray{}
+}
+
+// espacioBase lee el espacio en el que se apoya otro. Si es de dispositivo y los recursos ponen uno en su lugar, es ese (8.6.5.6).
+func espacioBase(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
+	e := leerEspacio(d, o, recursos, prof)
+	if recursos == nil {
+		return e
+	}
+	o = d.Resolver(o)
+	if a, ok := o.(pdf.Array); ok && len(a) == 1 {
+		o = d.Resolver(a[0])
+	}
+	n, _ := o.(pdf.Name)
+	nombre := map[pdf.Name]pdf.Name{"DeviceGray": "DefaultGray", "DeviceRGB": "DefaultRGB", "DeviceCMYK": "DefaultCMYK"}[n]
+	x, ok := d.Dic(recursos["ColorSpace"])[nombre]
+	if nombre == "" || !ok {
+		return e
+	}
+	if s := leerEspacio(d, x, nil, prof+1); s.N() == e.N() {
+		return s
+	}
+	return e
 }
 
 // funcInversa: 1 - x (para la separación /All).
