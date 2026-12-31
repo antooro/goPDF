@@ -17,7 +17,7 @@ type jpegRaro struct {
 	lectorJPEG // las tablas y las marcas
 	prec       int
 	arit       bool
-	hDC, hAC   [4]*codigosJPEG
+	hDC, hAC   [4]*codigosRapidos
 	// Condiciones de las tablas aritméticas (F.1.4.4.1.4 y F.1.4.4.2).
 	bajo, alto [4]uint
 	corte      [4]int
@@ -129,7 +129,7 @@ func (l *jpegRaro) huffman(d []byte) {
 		if n > 256 || len(d) < 17+n {
 			return
 		}
-		t := &codigosJPEG{}
+		t := &codigosRapidos{}
 		if t.leer(d[1:17], d[17:17+n]) == nil {
 			if d[0]>>4 == 0 {
 				l.hDC[d[0]&3] = t
@@ -164,7 +164,7 @@ func (l *jpegRaro) tablasDeSiempre() {
 		{"\x00\x03\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00", "\x00\x02\x01\x02\x04\x04\x03\x04\x07\x05\x04\x04\x00\x01\x02\x77",
 			"\x00\x01\x02\x03\x11\x04\x05\x21\x31\x06\x12\x41\x51\x07\x61\x71\x13\x22\x32\x81\x08\x14\x42\x91\xa1\xb1\xc1\x09\x23\x33\x52\xf0\x15\x62\x72\xd1\x0a\x16\x24\x34\xe1\x25\xf1"},
 	} {
-		l.hDC[i], l.hAC[i] = &codigosJPEG{}, &codigosJPEG{}
+		l.hDC[i], l.hAC[i] = &codigosRapidos{}, &codigosRapidos{}
 		l.hDC[i].leer([]byte(t.dc), dc)
 		l.hAC[i].leer([]byte(t.ac), ac(t.vals))
 	}
@@ -393,8 +393,45 @@ func (l *jpegRaro) octeto() (byte, bool) {
 
 // ---------------------------------------------------------------- Huffman
 
+// codigosRapidos: con una tabla para los códigos cortos, valor<<8 | bits. Cero: es más largo, o no existe.
+type codigosRapidos struct {
+	codigosJPEG
+	t [1 << bitsTablaJPEG]uint16
+}
+
+func (c *codigosRapidos) leer(cuenta, vals []byte) error {
+	if err := c.codigosJPEG.leer(cuenta, vals); err != nil {
+		return err
+	}
+	for i := range c.t {
+		if v, n := c.largo(uint64(i) << (64 - bitsTablaJPEG)); n > 0 && n <= bitsTablaJPEG {
+			c.t[i] = uint16(v)<<8 | uint16(n)
+		}
+	}
+	return nil
+}
+
+// cargar llena a de una vez si en lo que viene no hay ninguna marca ni ningún 0xFF; si lo hay, no hace nada.
+func (l *jpegRaro) cargar() {
+	if l.marca != 0 || l.p+8 > len(l.b) || l.n > 56 {
+		return
+	}
+	v := binary.BigEndian.Uint64(l.b[l.p:])
+	if c := ^v; (c-0x0101010101010101)&^c&0x8080808080808080 != 0 {
+		return
+	}
+	k := (64 - l.n) >> 3
+	v &= ^uint64(0) << (64 - 8*k)
+	l.a |= v >> l.n
+	l.p += k
+	l.n += 8 * k
+}
+
 // tener deja en a al menos k bits (k <= 32). Los que falten son ceros.
 func (l *jpegRaro) tener(k int) {
+	if l.n < k {
+		l.cargar()
+	}
 	for l.n < k {
 		c, ok := l.octeto()
 		if !ok {
@@ -431,7 +468,15 @@ func (l *jpegRaro) numero(k int) int32 {
 }
 
 // codigo lee uno de t. Uno que no existe vale cero y gasta un bit más que el más largo, como en los demás lectores.
-func (l *jpegRaro) codigo(t *codigosJPEG) int {
+func (l *jpegRaro) codigo(t *codigosRapidos) int {
+	if l.n < 17 {
+		l.cargar()
+	}
+	if e := t.t[l.a>>(64-bitsTablaJPEG)]; e != 0 && int(e&31) <= l.n {
+		l.a <<= e & 31
+		l.n -= int(e & 31)
+		return int(e >> 8)
+	}
 	for l.n < 17 { // sin dar los datos por acabados: al código puede no hacerle falta tanto
 		c, ok := l.octeto()
 		if !ok {
@@ -454,7 +499,7 @@ func (l *jpegRaro) codigo(t *codigosJPEG) int {
 	return int(v)
 }
 
-func (l *jpegRaro) bloqueHuff(b *[64]int16, s *pasadaJPEG, i int, dc, ac *codigosJPEG) {
+func (l *jpegRaro) bloqueHuff(b *[64]int16, s *pasadaJPEG, i int, dc, ac *codigosRapidos) {
 	uno := int16(1) << s.al
 	if s.z0 == 0 {
 		if s.ah != 0 {

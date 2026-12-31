@@ -106,7 +106,7 @@ func mirarPisados(qs []*colaFranjas) {
 		if len(q.porVer) == 0 {
 			continue
 		}
-		paralelo(0, len(q.porVer), len(q.segs)/4, func(a, b int) {
+		paralelo(0, len(q.porVer), 2*len(q.segs), func(a, b int) {
 			for _, k := range q.porVer[a:b] {
 				e := &q.elems[k]
 				if q.pisados.rellenoPisado(q.segs[e.s0:e.s1], IRect{int(e.r.x0), int(e.r.y0), int(e.r.x1), int(e.r.y1)}) {
