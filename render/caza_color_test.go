@@ -257,3 +257,28 @@ func TestCazaColorPorPartes(t *testing.T) {
 		}
 	}
 }
+
+// Un radial en unidades diminutas, ampliado por la matriz: el tamaño de las cuentas no dice que sus círculos sean iguales.
+func TestCazaColorRadialDiminuto(t *testing.T) {
+	sombra := func(k float64) pdf.Dict {
+		return pdf.Dict{"Shading": pdf.Dict{"S": pdf.Dict{"ShadingType": 3, "ColorSpace": pdf.Name("DeviceRGB"),
+			"Coords": pdf.Array{20 * k, 20 * k, 0.0, 26 * k, 20 * k, 18 * k}, "Function": pdf.Dict{"FunctionType": 2, "Domain": pdf.Array{0, 1},
+				"C0": pdf.Array{1, 0, 0}, "C1": pdf.Array{0, 0, 1}, "N": 1}}}}
+	}
+	a := lienzoCon(40, 40, "/S sh", sombra(1))
+	b := lienzoCon(40, 40, "100000000 0 0 100000000 0 0 cm /S sh", sombra(1e-8))
+	for _, p := range [][2]int{{20, 20}, {30, 20}, {15, 12}, {38, 20}, {25, 30}} {
+		v := a.P[4*(p[1]*40+p[0]):]
+		cerca(t, "radial diminuto", b, p[0], p[1], [3]float64{float64(v[0]), float64(v[1]), float64(v[2])})
+	}
+}
+
+// Tablas de muestras que no caben en ningún sitio, también cuando el producto de sus lados se desborda.
+func TestCazaColorTablaDesbordada(t *testing.T) {
+	for _, lados := range []pdf.Array{{1 << 32, 1 << 32}, {1 << 25, 1}, {math.MaxInt64, 2}} {
+		f := &pdf.Stream{Dict: pdf.Dict{"FunctionType": 0, "Domain": pdf.Array{0, 1, 0, 1}, "Range": pdf.Array{0, 1}, "Size": lados, "BitsPerSample": 8}, Raw: []byte("abcd")}
+		if LeerFuncion(&pdf.Doc{}, f) != nil {
+			t.Errorf("%v: no puede valer", lados)
+		}
+	}
+}
