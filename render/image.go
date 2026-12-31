@@ -639,6 +639,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		l.n = (w*n*bpc + 7) / 8
 		r, enMemoria, bitsJB = l, nil, nil
 	}
+	if w <= 0 || h <= 0 { // un JPEG o JPEG 2000 que dice medir cero
+		return nil
+	}
 	_, indexado := esp.(*esIndexado)
 	maxv := float64(int(1)<<uint(bpc) - 1)
 	if bpc >= 16 {

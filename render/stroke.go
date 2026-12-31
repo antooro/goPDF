@@ -84,15 +84,16 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	if conGuiones {
 		var ver *Rect
 		if inv, ok := ctm.Inversa(); ok && len(lim) > 0 {
-			// Lo visible, en el espacio del trazado y con lo que puedan sobresalir remates e ingletes.
+			// Lo visible, en el espacio del trazado y con lo que puedan sobresalir los remates. Los ingletes no cuentan:
+			// solo los hay en las puntas del segmento, y esos guiones se hacen siempre.
 			r := lim[0]
 			v := Rect{float64(r.X0) - 2, float64(r.Y0) - 2, float64(r.X1) + 2, float64(r.Y1) + 2}.Transformar(inv)
-			m := hw * max(2, e.Inglete)
+			m := 2 * hw
 			ver = &Rect{v.X0 - m, v.Y0 - m, v.X1 + m, v.Y1 + m}
 		}
 		if !huecosTapados(ps, e, totalG, esc) {
 			limite := maxGuiones
-			if hw*esc > plumaEnorme {
+			if hw*esc > plumaEnorme || ver == nil { // sin inversa todo se aplasta en una línea sin área
 				limite /= 100
 			}
 			ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, limite, ver)

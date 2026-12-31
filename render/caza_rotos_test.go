@@ -1,7 +1,10 @@
 package render
 
 import (
+	"bytes"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"runtime"
 	"strings"
 	"testing"
@@ -245,6 +248,20 @@ func TestRotosGuiones(t *testing.T) {
 			t.Errorf("%s: %v y %d MB", c, s, m)
 		}
 	}
+	// Con un /M enorme solo se hacen los guiones que se ven y los de las puntas.
+	var tr Trazado
+	tr.Mover(-1e7, 50)
+	tr.Linea(1e7, 50)
+	var l Lineas
+	l.Reiniciar()
+	Trazar(&tr, Identidad, Estilo{Ancho: 4, Inglete: 1e9, Guiones: []float64{5, 5}}, &l, IRect{0, 0, 100, 100})
+	n := len(l.S)
+	for _, x := range l.Trozos {
+		n += len(x)
+	}
+	if n > 1<<16 {
+		t.Errorf("%d números para diez guiones a la vista", n)
+	}
 	// Con remates redondos muy anchos y huecos cortos, sale lo mismo que sin guiones.
 	recta := func(d string) []byte {
 		return dibujarRotos(t, d, pdfRotos("", "", "60 w 1 J "+d+" 0 d -100000 50 m 100000 60 l S"))
@@ -255,4 +272,33 @@ func TestRotosGuiones(t *testing.T) {
 			t.Fatalf("octeto %d: %d y %d", i, a[i], b[i])
 		}
 	}
+}
+
+// Teselas con una matriz tan sesgada que entre dos muestras pasan millones: ni cuelgues ni memoria.
+func TestRotosTeselas(t *testing.T) {
+	for _, m := range []string{"1 0 3000000 1 0 0", "1 3000000 0 1 0 0", "2 163 0.0001 2 5 2", "1 0 700 1 0 0"} {
+		b := pdfRotos("/Resources<</Pattern<</P 5 0 R>>>>", "", "/Pattern cs /P scn 0 0 100 100 re f",
+			"<</PatternType 1/PaintType 1/TilingType 1/BBox[0 0 6 6]/XStep 6/YStep 6/Matrix["+m+"]/Resources<<>>/Length 25>>\nstream\n1 0 0 rg 0 0 60 60 re f  \nendstream")
+		var x, y runtime.MemStats
+		runtime.ReadMemStats(&x)
+		t0 := time.Now()
+		mirarRotos(t, m, b, []puntoRotos{{50, 50, rojoR}, {10, 80, rojoR}})
+		runtime.ReadMemStats(&y)
+		if s, m := time.Since(t0), (y.TotalAlloc-x.TotalAlloc)>>20; s > 3*time.Second || m > 500 {
+			t.Errorf("%v y %d MB", s, m)
+		}
+	}
+}
+
+// Un JPEG que dice medir cero de alto no se pinta, y lo demás sí.
+func TestRotosJPEGSinAlto(t *testing.T) {
+	var j bytes.Buffer
+	if err := jpeg.Encode(&j, image.NewRGBA(image.Rect(0, 0, 16, 16)), nil); err != nil {
+		t.Fatal(err)
+	}
+	b := j.Bytes()
+	i := bytes.Index(b, []byte{0xff, 0xc0})
+	b[i+5], b[i+6] = 0, 0
+	mirarRotos(t, "alto cero", pdfRotos("/Resources<</XObject<</I 5 0 R>>>>", "", "q 40 0 0 40 0 0 cm /I Do Q 0 0 1 rg 60 60 30 30 re f",
+		fmt.Sprintf("<</Subtype/Image/Width 16/Height 16/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode/Length %d>>\nstream\n%s\nendstream", len(b), b)), []puntoRotos{{75, 25, azulR}})
 }
