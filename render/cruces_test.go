@@ -2,7 +2,9 @@ package render
 
 import (
 	"math"
+	"slices"
 	"testing"
+	"time"
 )
 
 // Contados por celdas, los intervalos de un trazado son los de siempre redondeados a un octavo de píxel.
@@ -41,6 +43,35 @@ func TestTramosPorCeldas(t *testing.T) {
 					t.Fatalf("fila %d, x %g: %v y %v", y, x, a.fila(y), b.fila(y))
 				}
 			}
+		}
+	}
+}
+
+// Un trazado que pasa cien mil veces por el mismo sitio cubre lo que una vez, y cuesta poco más.
+func TestTramosPorCeldasRepetidos(t *testing.T) {
+	const lado, veces = 400, 60001
+	lim := IRect{0, 0, lado, lado}
+	var una, muchas []float64
+	for i := range 40 {
+		una = append(una, float64(i*37%101)*5-9, float64(i*53%97)*5-8)
+	}
+	for range veces {
+		muchas = append(muchas, una...)
+	}
+	for _, parImpar := range []bool{false, true} {
+		a := tramosDeTrazado([]Polilinea{{P: una}}, lim, parImpar, 0, lado*SUB, nil)
+		hacer := func(p []float64) *tramos {
+			b := &tramos{sy0: a.sy0, sy1: a.sy1, ini: make([]int32, len(a.ini))}
+			b.tramosPorCeldas([]Polilinea{{P: p}}, lim, parImpar)
+			return b
+		}
+		t0 := time.Now()
+		b := hacer(muchas)
+		if x := time.Since(t0); x > time.Second {
+			t.Errorf("tarda %v", x)
+		}
+		if c := hacer(una); !slices.Equal(b.iv, c.iv) || !slices.Equal(b.ini, c.ini) {
+			t.Error("no sale lo mismo")
 		}
 	}
 }

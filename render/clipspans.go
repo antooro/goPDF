@@ -250,39 +250,37 @@ const (
 func (t *tramos) tramosPorCeldas(ps []Polilinea, lim IRect, parImpar bool) {
 	sy0, n, ancho := t.sy0, t.sy1-t.sy0, lim.W()*celdasCruce
 	filas := make([][]float64, n)
+	juntas := juntarAristas(ps, parImpar)
 	paralelo(0, (n+filasPorVez-1)/filasPorVez, math.MaxInt/2, func(ga, gb int) {
 		celdas := make([]int32, filasPorVez*(ancho+1))
 		for g := ga; g < gb; g++ {
 			ya, yb := sy0+g*filasPorVez, min(sy0+(g+1)*filasPorVez, t.sy1)
 			clear(celdas)
-			for _, p := range ps {
-				m := len(p.P) / 2
-				for k := 0; k < m && m > 1; k++ {
-					j := k + 1
-					if j == m {
-						j = 0
-					}
-					x0, y0, x1, y1 := p.P[2*k], p.P[2*k+1], p.P[2*j], p.P[2*j+1]
-					dir := int32(1)
-					if y0 > y1 {
-						x0, y0, x1, y1 = x1, y1, x0, y0
-						if !parImpar {
-							dir = -1
-						}
-					}
-					a, b := max(int(math.Ceil(y0*SUB-0.5)), ya), min(int(math.Ceil(y1*SUB-0.5)), yb)
-					if a >= b {
-						continue
-					}
-					dx := (x1 - x0) / (y1 - y0)
-					x := (x0+((float64(a)+0.5)/SUB-y0)*dx-float64(lim.X0))*celdasCruce + 0.5
-					dx *= celdasCruce / float64(SUB)
-					for i := (a - ya) * (ancho + 1); a < b; a++ {
-						celdas[i+int(min(max(x, 0), float64(ancho)))] += dir
-						x += dx
-						i += ancho + 1
-					}
+			// arista suma en celdas los cruces de una, dir veces.
+			arista := func(x0, y0, x1, y1 float64, dir int32) {
+				a, b := max(int(math.Ceil(y0*SUB-0.5)), ya), min(int(math.Ceil(y1*SUB-0.5)), yb)
+				if a >= b {
+					return
 				}
+				dx := (x1 - x0) / (y1 - y0)
+				x := (x0+((float64(a)+0.5)/SUB-y0)*dx-float64(lim.X0))*celdasCruce + 0.5
+				dx *= celdasCruce / float64(SUB)
+				for i := (a - ya) * (ancho + 1); a < b; a++ {
+					celdas[i+int(min(max(x, 0), float64(ancho)))] += dir
+					x += dx
+					i += ancho + 1
+				}
+			}
+			if juntas != nil {
+				for i := range juntas {
+					e := &juntas[i]
+					arista(e.x0, e.y0, e.x1, e.y1, e.veces)
+				}
+			} else {
+				cadaArista(ps, parImpar, func(x0, y0, x1, y1 float64, dir int32) bool {
+					arista(x0, y0, x1, y1, dir)
+					return true
+				})
 			}
 			for y := ya; y < yb; y++ {
 				w, dentro := int32(0), false
@@ -959,4 +957,79 @@ func divAbajo(a, b int) int {
 		q--
 	}
 	return q
+}
+
+// cadaArista llama a f con las aristas de ps, de arriba abajo y con su sentido (con la regla par-impar da igual: siempre 1),
+// hasta que diga que no.
+func cadaArista(ps []Polilinea, parImpar bool, f func(x0, y0, x1, y1 float64, dir int32) bool) {
+	for _, p := range ps {
+		m := len(p.P) / 2
+		for k := 0; k < m && m > 1; k++ {
+			j := k + 1
+			if j == m {
+				j = 0
+			}
+			x0, y0, x1, y1 := p.P[2*k], p.P[2*k+1], p.P[2*j], p.P[2*j+1]
+			dir := int32(1)
+			if y0 > y1 {
+				x0, y0, x1, y1 = x1, y1, x0, y0
+				if !parImpar {
+					dir = -1
+				}
+			}
+			if !f(x0, y0, x1, y1, dir) {
+				return
+			}
+		}
+	}
+}
+
+type aristaJunta struct {
+	x0, y0, x1, y1 float64
+	veces          int32
+}
+
+const (
+	bitsJuntas   = 14
+	pruebaJuntas = 1 << 17 // aristas que se miran antes de decidir si compensa
+)
+
+// juntarAristas suma las aristas repetidas: un trazado de millones pasa muchas veces por el mismo sitio, y las de ida y las de
+// vuelta se anulan. Con una tabla pequeña, así que alguna puede quedar partida en dos. Nil si apenas se repiten.
+func juntarAristas(ps []Polilinea, parImpar bool) []aristaJunta {
+	tabla := make([]aristaJunta, 1<<bitsJuntas)
+	var l []aristaJunta
+	vistas := 0
+	cadaArista(ps, parImpar, func(x0, y0, x1, y1 float64, dir int32) bool {
+		if y0 == y1 {
+			return true
+		}
+		h := math.Float64bits(x0)
+		for _, v := range [3]float64{y0, x1, y1} {
+			h = (h^h>>29)*0x9E3779B97F4A7C15 ^ math.Float64bits(v)
+		}
+		h = (h ^ h>>32) * 0x9E3779B97F4A7C15
+		if e := &tabla[h>>(64-bitsJuntas)]; e.x0 == x0 && e.y0 == y0 && e.x1 == x1 && e.y1 == y1 {
+			e.veces += dir
+		} else {
+			if e.veces != 0 {
+				l = append(l, *e)
+			}
+			*e = aristaJunta{x0, y0, x1, y1, dir}
+		}
+		vistas++
+		return vistas&(pruebaJuntas-1) != 0 || len(l) <= vistas/4
+	})
+	if len(l) > vistas/4 {
+		return nil
+	}
+	for _, e := range tabla {
+		if e.veces != 0 {
+			l = append(l, e)
+		}
+	}
+	if l == nil {
+		l = []aristaJunta{} // se anulan todas
+	}
+	return l
 }
