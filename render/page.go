@@ -164,7 +164,7 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 				b = flujo.Todo()
 			}
 			return b
-		}, recursos, m, r)
+		}, recursos, m, r, nil)
 	}
 	it := nuevoInterprete(d, l, m, nil, recursos, c, r)
 	it.tomarMemoria()
@@ -415,7 +415,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	if err != nil || len(contenido) > 4*maxContenidoBandas {
 		return nil
 	}
-	c.adelantarImagenes(d, func() []byte { return contenido }, recursos, m, IRect{0, 0, wpx, hpx})
+	c.adelantarImagenes(d, func() []byte { return contenido }, recursos, m, IRect{0, 0, wpx, hpx}, t)
 	tam := bytesBanda
 	if rec.copias {
 		tam /= 2

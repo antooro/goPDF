@@ -30,11 +30,12 @@ type imagenAdelantada struct {
 	s        *pdf.Stream
 	g        rejilla
 	recursos pdf.Dict
+	parte    *parteTinta
 }
 
 // adelantarImagenes empieza a decodificar en otros hilos las imágenes que pinta el contenido de una página. ctm lo lleva
-// a píxeles, y pagina son los del lienzo.
-func (c *Caches) adelantarImagenes(d *pdf.Doc, contenido func() []byte, recursos pdf.Dict, ctm Matriz, pagina IRect) {
+// a píxeles, pagina son los del lienzo y t, las tintas en las que se mezcla (nil, en RGB).
+func (c *Caches) adelantarImagenes(d *pdf.Doc, contenido func() []byte, recursos pdf.Dict, ctm Matriz, pagina IRect, t *tinta) {
 	n := runtime.NumCPU()
 	if sinAdelanto || n < 2 {
 		return
@@ -44,7 +45,7 @@ func (c *Caches) adelantarImagenes(d *pdf.Doc, contenido func() []byte, recursos
 		return
 	}
 	d.EnSegundoPlano(func() {
-		a := &adelanto{d: d, c: c, pagina: pagina, vistas: map[imgClave]bool{}, fuentes: map[any]bool{}}
+		a := &adelanto{d: d, c: c, pagina: pagina, tinta: t, vistas: map[imgClave]bool{}, fuentes: map[any]bool{}}
 		a.mirar(contenido(), recursos, ctm, 0)
 		if len(a.l) == 0 {
 			return
@@ -57,7 +58,7 @@ func (c *Caches) adelantarImagenes(d *pdf.Doc, contenido func() []byte, recursos
 		for range min(n, len(a.l)) {
 			d.EnSegundoPlano(func() {
 				for x := range cola {
-					it := &Interprete{doc: d, c: c, recursos: x.recursos}
+					it := &Interprete{doc: d, c: c, recursos: x.recursos, parte: x.parte}
 					it.decodificarImagen(x.s, x.g)
 				}
 			})
@@ -94,6 +95,7 @@ type adelanto struct {
 	d        *pdf.Doc
 	c        *Caches
 	pagina   IRect
+	tinta    *tinta // en las que se mezcla lo que se está mirando
 	vistas   map[imgClave]bool
 	fuentes  map[any]bool // las que ya se han visto
 	l        []imagenAdelantada
@@ -256,7 +258,13 @@ func (a *adelanto) objeto(s *pdf.Stream, recursos pdf.Dict, ctm Matriz, prof int
 			return
 		}
 		a.muestras += w * h
-		a.l = append(a.l, imagenAdelantada{s, g, recursos})
+		if a.tinta != nil && (&Interprete{doc: d, c: a.c, parte: a.tinta.partes[0]}).imagenEnTinta(s.Dict, recursos) {
+			for _, p := range a.tinta.partes {
+				a.l = append(a.l, imagenAdelantada{s, g, recursos, p})
+			}
+			return
+		}
+		a.l = append(a.l, imagenAdelantada{s, g, recursos, nil})
 	case "Form":
 		if a.forms++; prof >= profAdelanto || a.forms > maxFormsAdelanto {
 			return
@@ -272,6 +280,15 @@ func (a *adelanto) objeto(s *pdf.Stream, recursos pdf.Dict, ctm Matriz, prof int
 		}
 		if r := d.Dic(s.Dict["Resources"]); r != nil {
 			recursos = r
+		}
+		if gr := d.Dic(s.Dict["Group"]); gr["CS"] != nil && d.Resolver(gr["I"]) == true && d.Nombre(gr["S"]) == "Transparency" {
+			fuera := a.tinta
+			it := &Interprete{doc: d, c: a.c, recursos: recursos}
+			if fuera != nil {
+				it.parte = fuera.partes[0]
+			}
+			a.tinta = it.espacioMezcla(gr, recursos)
+			defer func() { a.tinta = fuera }()
 		}
 		if hayImagenes(d, recursos, profAdelanto-prof, map[*pdf.Stream]bool{}) || a.c.faltanFuentes(d, recursos, 0, nil) {
 			a.mirar(a.c.contenido(d, s), recursos, ctm, prof+1)

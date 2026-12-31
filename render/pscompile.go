@@ -1025,6 +1025,7 @@ func (t *tramoPS) analizarCiclo() {
 // ---------------------------------------------------------------- ejecución por lotes
 
 type lotePS struct {
+	jit    memoriaJIT
 	libres [][]float64
 	R      [][]float64
 	S, S2  [][]float64

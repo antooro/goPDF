@@ -404,6 +404,35 @@ func (p *parteTinta) pasar(px []float32) {
 
 // juntarPixeles pasa a RGB los píxeles de las dos partes, y los deja en a.
 func (t *tinta) juntarPixeles(a, b []float32) {
+	if _, ok := t.esp.(esCMYK); ok && hayJuntarN && len(a) >= 4 {
+		_ = b[len(a)/4*4-1]
+		juntarTintasN(&a[0], &b[0], len(a)/4, tablaDeJuntar(), &tablaSRGB[0])
+		return
+	}
+	t.juntarUnoAUno(a, b)
+}
+
+// tablaJuntar: por tinta, los dos números de gananciaPunto de cada canal; y mezclaTintas como en tablasTintas.
+type tablaJuntar struct {
+	ganancia    [4][2][4]float32
+	base, negro [8][4]float32
+	pasos       [4]float32
+}
+
+var tablaDeJuntar = sync.OnceValue(func() *tablaJuntar {
+	t := &tablaJuntar{pasos: [4]float32{pasosSRGB, pasosSRGB, pasosSRGB, pasosSRGB}}
+	for q := range 3 {
+		for j := range 4 {
+			t.ganancia[j][0][q], t.ganancia[j][1][q] = gananciaPunto[q][j][0], gananciaPunto[q][j][1]
+		}
+		for i := range 8 {
+			t.base[i][q], t.negro[i][q] = mezclaTintas[q][2*i], mezclaTintas[q][2*i+1]-mezclaTintas[q][2*i]
+		}
+	}
+	return t
+})
+
+func (t *tinta) juntarUnoAUno(a, b []float32) {
 	var antA, antB, da [4]float32
 	c := make([]float64, 4)
 	for i := 0; i+3 < len(a); i += 4 {
@@ -499,7 +528,7 @@ func (c *Caches) tintaPagina(d *pdf.Doc, p *pdf.Pagina, recursos pdf.Dict) *tint
 func dibujarEnTinta(t *tinta, d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [2]float64, recursos pdf.Dict, c *Caches) []byte {
 	r := IRect{0, 0, wpx, hpx}
 	contenido, _ := d.Contenido(p)
-	c.adelantarImagenes(d, func() []byte { return contenido }, recursos, m, r)
+	c.adelantarImagenes(d, func() []byte { return contenido }, recursos, m, r, t)
 	base := m
 	l := make([]*Lienzo, len(t.partes))
 	comunes := nuevasMascarasComunes(t)

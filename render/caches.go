@@ -26,6 +26,7 @@ type Caches struct {
 
 	fuentes        map[any]*Tipo
 	imagenes       map[imgClave]*imagenDec
+	fotosTinta     map[fotoClave]*fotoComun // ver fotoDe
 	teselas        map[teselaClave]*tesela
 	pesoTes        int // octetos de teselas, más o menos (ver guardada)
 	grupos         map[grupoClave]*Lienzo
@@ -135,6 +136,7 @@ func (c *Caches) nuevaPagina() {
 			total -= peso[pag]
 		}
 	}
+	clear(c.fotosTinta) // las que solo quiso una parte
 	c.pag++
 }
 
@@ -145,6 +147,7 @@ func NuevasCaches() *Caches {
 		espacios:   map[any]EspacioColor{},
 		fuentes:    map[any]*Tipo{},
 		imagenes:   map[imgClave]*imagenDec{},
+		fotosTinta: map[fotoClave]*fotoComun{},
 		teselas:    map[teselaClave]*tesela{},
 		grupos:     map[grupoClave]*Lienzo{},
 		gruposRem:  map[grupoRemClave]*Lienzo{},

@@ -78,12 +78,25 @@ func convertirTintas(esp EspacioColor, dmin, dmax []float64) func(rgb, cmyk []by
 		if len(e.p.t.partes) < 2 || e.EspacioColor != e.p.t.esp {
 			return nil
 		}
-		uno = func(p [4]byte, _ []float64) (r, g, b float32) {
-			var v [4]float32
-			for j := range v {
-				v[j] = float32(recortar(valor[j][p[j]], 0, 1))
+		// Lo que falta de cada una (ver deTintas).
+		var falta [4][256]byte
+		for j := range falta {
+			for v := range falta[j] {
+				falta[j][v] = aByte(1 - float32(recortar(valor[j][v], 0, 1)))
 			}
-			return e.p.deTintas(v)
+		}
+		if e.p.k == 1 {
+			return func(rgb, cmyk []byte) {
+				for ; len(cmyk) >= 4 && len(rgb) >= 3; cmyk, rgb = cmyk[4:], rgb[3:] {
+					v := falta[3][cmyk[3]]
+					rgb[0], rgb[1], rgb[2] = v, v, v
+				}
+			}
+		}
+		return func(rgb, cmyk []byte) {
+			for ; len(cmyk) >= 4 && len(rgb) >= 3; cmyk, rgb = cmyk[4:], rgb[3:] {
+				rgb[0], rgb[1], rgb[2] = falta[0][cmyk[0]], falta[1][cmyk[1]], falta[2][cmyk[2]]
+			}
 		}
 	case *esICC:
 		uno = func(p [4]byte, comp []float64) (r, g, b float32) {

@@ -420,9 +420,47 @@ func evalSeguidos(f Funcion, t0, t1 float64, pasos int) []float64 {
 	return res
 }
 
+// filaRadial es Fila para lo más corriente de un radial: un círculo dentro del otro (a < 0), que da un s y solo uno con r >= 0
+// en cada punto. Las cuentas son las de parametro.
+func (g *fuenteGradiente) filaRadial(py float64, x0, x1, n int, out []float32) bool {
+	r0 := g.c[2]
+	cdx, cdy, dr := g.c[3]-g.c[0], g.c[4]-g.c[1], g.c[5]-r0
+	a := cdx*cdx + cdy*cdy - dr*dr
+	if math.Abs(a) < 1e-12*(cdx*cdx+cdy*cdy+dr*dr) || !(a < 0) {
+		return false
+	}
+	m, m4, m5 := g.inv, py*g.inv[2], py*g.inv[3]
+	fn := float64(n)
+	for x := x0; x < x1; x++ {
+		px := float64(x) + 0.5
+		o := out[4*(x-x0):][:4]
+		pdx, pdy := px*m[0]+m4+m[4]-g.c[0], px*m[1]+m5+m[5]-g.c[1]
+		b := pdx*cdx + pdy*cdy + r0*dr
+		disc := b*b - a*(pdx*pdx+pdy*pdy-r0*r0)
+		if !(disc >= 0) {
+			o[3] = 0
+			continue
+		}
+		sq := math.Sqrt(disc)
+		s, s2 := (b-sq)/a, (b+sq)/a // a < 0: el primero es el mayor
+		if r0+s*dr < 0 || s > 1 && !g.ext[1] || s < 0 && !g.ext[0] {
+			if s = s2; r0+s*dr < 0 || s > 1 && !g.ext[1] || s < 0 && !g.ext[0] {
+				o[3] = 0
+				continue
+			}
+		}
+		c := g.lut[3*int(min(max(s, 0), 1)*fn+0.5):][:3]
+		o[0], o[1], o[2], o[3] = c[0], c[1], c[2], 1
+	}
+	return true
+}
+
 func (g *fuenteGradiente) Fila(y, x0, x1 int, out []float32) {
 	py := float64(y) + 0.5
 	n := len(g.lut)/3 - 1
+	if g.tipo == 3 && g.filaRadial(py, x0, x1, n, out) {
+		return
+	}
 	for x := x0; x < x1; x++ {
 		u, v := g.inv.Aplicar(float64(x)+0.5, py)
 		o := out[4*(x-x0) : 4*(x-x0)+4]
@@ -761,6 +799,7 @@ type rasTri struct {
 	col, out [maxTintas]float64
 	y0, y1   int // franja de filas que se puede escribir (si no está vacía)
 	libres   *pixelesLibres
+	lote     *loteMalla // si los colores salen de una fórmula
 }
 
 // pixelesLibres: los que quedan por pintar de una franja. Con ellos los triángulos se pintan del último al primero y cada
@@ -845,6 +884,7 @@ func (l *loteTri) pintar() {
 	paralelo(0, (R.H()+alto-1)/alto, l.area, func(fa, fb int) {
 		ya, yb := R.Y0+fa*alto, min(R.Y0+fb*alto, R.Y1)
 		r := &rasTri{l: l.ras.l, sh: l.ras.sh, ncomp: l.ras.ncomp, y0: ya, y1: yb, libres: nuevosLibres(R.W(), ya, yb)}
+		defer r.colorearPorLotes()()
 		for i := len(l.t) - 1; i >= 0 && r.libres.quedan > 0; i-- {
 			r.tri(&l.t[i][0], &l.t[i][1], &l.t[i][2])
 		}
@@ -853,6 +893,68 @@ func (l *loteTri) pintar() {
 		l.tope = tandaTapada * maxLoteTri
 	}
 	l.t, l.area = l.t[:0], 0
+}
+
+// loteMalla junta los píxeles de una malla cuyo color sale de una fórmula (una tinta plana, o /Function): por lotes, el código
+// nativo cuesta muchas veces menos que píxel a píxel.
+type loteMalla struct {
+	f         *funcionPS
+	alt       EspacioColor
+	ins, outs [][]float64
+	donde     []int32
+	c         []float64
+}
+
+const pixLoteMalla = 512
+
+// colorearPorLotes hace que r ponga los colores por lotes, si se puede. Al acabar hay que llamar a lo que devuelve.
+func (r *rasTri) colorearPorLotes() func() {
+	var f Funcion
+	n, alt := r.ncomp, r.sh.Esp
+	if r.sh.F != nil {
+		f, n = r.sh.F, 1
+	} else if e, ok := alt.(*esSeparacion); ok && !e.ninguno && e.alt != nil {
+		f, alt = e.f, e.alt
+	}
+	ps, ok := f.(*funcionPS)
+	if !ok || len(r.l.P) > math.MaxInt32 || ps.nOut < alt.N() {
+		return func() {}
+	}
+	l := &loteMalla{f: ps, alt: alt, c: make([]float64, alt.N()), donde: make([]int32, 0, pixLoteMalla)}
+	m := make([]float64, pixLoteMalla*(n+ps.nOut))
+	for k := range n + ps.nOut {
+		v := m[k*pixLoteMalla:][:pixLoteMalla:pixLoteMalla]
+		if k < n {
+			l.ins = append(l.ins, v)
+		} else {
+			l.outs = append(l.outs, v)
+		}
+	}
+	r.lote = l
+	return func() { l.pintar(r.l.P) }
+}
+
+func (l *loteMalla) poner(r *rasTri, col *[maxTintas]float64, donde int) {
+	i := len(l.donde)
+	for k := range l.ins {
+		l.ins[k][i] = col[k]
+	}
+	if l.donde = append(l.donde, int32(donde)); len(l.donde) == pixLoteMalla {
+		l.pintar(r.l.P)
+	}
+}
+
+func (l *loteMalla) pintar(P []float32) {
+	l.f.EvalLote(l.ins, l.outs, len(l.donde))
+	for i, d := range l.donde {
+		for k := range l.c {
+			l.c[k] = l.outs[k][i]
+		}
+		p := P[d:][:4]
+		p[0], p[1], p[2] = l.alt.RGB(l.c)
+		p[3] = 1
+	}
+	l.donde = l.donde[:0]
 }
 
 func (r *rasTri) color(c []float64) (float32, float32, float32) {
@@ -945,8 +1047,13 @@ func (r *rasTri) tri(a, b, c *vertice) {
 			for k := 8; k < r.ncomp; k++ {
 				col[k] = w0*a.mas[k-8] + w1*b.mas[k-8] + w2*c.mas[k-8]
 			}
+			donde := 4 * ((y-R.Y0)*R.W() + (x - R.X0))
+			if r.lote != nil {
+				r.lote.poner(r, col, donde)
+				continue
+			}
 			rr, gg, bb := r.color(col[:])
-			p := r.l.P[4*((y-R.Y0)*R.W()+(x-R.X0)):]
+			p := r.l.P[donde:]
 			p[0], p[1], p[2], p[3] = rr, gg, bb, 1
 		}
 	}
@@ -989,6 +1096,7 @@ func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz
 		paralelo(0, (R.H()+alto-1)/alto, 64*puntos, func(fa, fb int) {
 			ya, yb := R.Y0+fa*alto, min(R.Y0+fb*alto, R.Y1)
 			r := &rasTri{l: ras.l, sh: sh, ncomp: ras.ncomp, y0: ya, y1: yb, libres: nuevosLibres(R.W(), ya, yb)}
+			defer r.colorearPorLotes()()
 			var g []vertice
 			for i := len(lote) - 1; i >= 0 && r.libres.quedan > 0; i-- {
 				if q := &lote[i]; q.y1 >= float64(ya) && q.y0 <= float64(yb) && r.libres.alguno(q.pix.X0-R.X0, q.pix.Y0, q.pix.X1-R.X0, q.pix.Y1) {

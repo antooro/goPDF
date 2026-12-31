@@ -747,7 +747,8 @@ func (j *tramoJIT) ejecutar(l *lotePS, n int) bool {
 	if nPad > l.L {
 		return false
 	}
-	ent := make([]unsafe.Pointer, j.nEnt)
+	m := &l.jit
+	ent := trozoDe(&m.ent, max(j.nEnt, 1))
 	for k, b := range l.S {
 		b = b[:nPad]
 		for i := n; i < nPad; i++ {
@@ -755,14 +756,16 @@ func (j *tramoJIT) ejecutar(l *lotePS, n int) bool {
 		}
 		ent[k] = unsafe.Pointer(&b[0])
 	}
-	outs := make([][]float64, j.nSal)
-	sal := make([]unsafe.Pointer, j.nSal)
+	outs := trozoDe(&m.outs, j.nSal)
+	sal := trozoDe(&m.sal, max(j.nSal, 1))
 	for k := range outs {
 		outs[k] = l.pedir()[:nPad]
 		sal[k] = unsafe.Pointer(&outs[k][0])
 	}
-	scr := make([]float64, j.scratch+2)
-	ctx := contextoJIT{ent: unsafe.Pointer(&ent[0]), sal: unsafe.Pointer(&sal[0]), scratch: unsafe.Pointer(&scr[0])}
+	scr := trozoDe(&m.scr, j.scratch+2)
+	clear(scr)
+	ctx := &m.ctx
+	*ctx = contextoJIT{ent: unsafe.Pointer(&ent[0]), sal: unsafe.Pointer(&sal[0]), scratch: unsafe.Pointer(&scr[0])}
 	if len(j.params) > 0 {
 		ctx.params = unsafe.Pointer(&j.params[0])
 	}
@@ -771,7 +774,7 @@ func (j *tramoJIT) ejecutar(l *lotePS, n int) bool {
 	for ini := 0; ini < nPad && ok; ini += j.porLlamada {
 		ctx.ini = uint64(ini) * 8
 		ctx.fin = uint64(min(ini+j.porLlamada, nPad)) * 8
-		ok = llamar(j.codigo, unsafe.Pointer(&ctx)) == 0
+		ok = llamar(j.codigo, unsafe.Pointer(ctx)) == 0
 	}
 	runtime.KeepAlive(ent)
 	runtime.KeepAlive(sal)
@@ -799,4 +802,19 @@ func (j *tramoJIT) ejecutar(l *lotePS, n int) bool {
 		l.S = append(l.S, b[:n])
 	}
 	return true
+}
+
+// memoriaJIT: la de ejecutar, que va con el lote para no pedirla en cada llamada: una malla de color hace una por píxel.
+type memoriaJIT struct {
+	ent, sal []unsafe.Pointer
+	outs     [][]float64
+	scr      []float64
+	ctx      contextoJIT
+}
+
+func trozoDe[T any](s *[]T, n int) []T {
+	if cap(*s) < n {
+		*s = make([]T, n)
+	}
+	return (*s)[:n]
 }

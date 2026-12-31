@@ -661,7 +661,17 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 				componerPremul(dst, src[:4*r.W()])
 				continue
 			}
-			for x := 0; x < r.W(); x++ {
+			x := 0
+			if modo == FNormal && !c.ko && hayJuntarN && r.W() >= 16 {
+				x = r.W() &^ 3
+				_, _ = dst[4*x-1], src[4*x-1]
+				var m *float32
+				if mk != nil {
+					_, m = mk[x-1], &mk[0]
+				}
+				componerOpacoN(&dst[0], &src[0], m, x/4, alfa)
+			}
+			for ; x < r.W(); x++ {
 				s := src[4*x : 4*x+4 : 4*x+4]
 				ag := s[3]
 				if ag <= 0 {

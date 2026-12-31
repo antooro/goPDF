@@ -558,18 +558,26 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	var enMemoria []byte      // los píxeles, si están ya enteros
 	var porFilas *filasImagen // o quien da cualquier fila
 	var foto *imagenJPEG
+	var soltarFoto func()
 	if filtro == "DCTDecode" || filtro == "DCT" {
-		r, err = d.Lector(s)
-		if err != nil {
-			return nil
-		}
-		raw, _ := io.ReadAll(r)
 		_, prm := d.UltimoFiltro(s)
-		m, err := leerFoto(raw, h, d.Resolver(prm["ColorTransform"]))
-		if err != nil {
+		var m *imagenJPEG
+		m, soltarFoto = it.fotoDe(s, dic, g, recursos, func() *imagenJPEG {
+			r, err := d.Lector(s)
+			if err != nil {
+				return nil
+			}
+			raw, _ := io.ReadAll(r)
+			m, err := leerFoto(raw, h, d.Resolver(prm["ColorTransform"]))
+			if err != nil {
+				return nil
+			}
+			m.fundir = m.nc >= 3 && g.nx == 0 && g.rx <= 1 && g.ry <= 1
+			return m
+		})
+		if m == nil {
 			return nil
 		}
-		m.fundir = m.nc >= 3 && g.nx == 0 && g.rx <= 1 && g.ry <= 1
 		// El espacio que dice el diccionario vale si cuadra con los componentes que trae.
 		if cso == nil || esp.N() != m.nc {
 			switch m.nc {
@@ -916,7 +924,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		pesos.dividir(img, w, h)
 	}
 	if foto != nil && img.bits == nil {
-		foto.soltar()
+		soltarFoto()
 	}
 	if icc != nil && rapido && img.bits == nil {
 		icc.convertir(img.px)

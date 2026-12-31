@@ -9,3 +9,5 @@ type tramoJIT struct{}
 func prepararJIT(f *funcionPS) {}
 
 func (j *tramoJIT) ejecutar(l *lotePS, n int) bool { return false }
+
+type memoriaJIT struct{}
