@@ -666,41 +666,35 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 			lb.alinear()
 			return ok
 		}
-		var a, b, c vertice
-		var nuevo vertice
-		hay := 0
+		lote := &loteTri{ras: ras}
+		defer lote.pintar()
+		var a, b, c, nuevo vertice
+		hay := false
 		for {
 			f, ok := lb.leer(bpf)
-			if !ok {
+			if !ok || !leerV(&nuevo) {
 				break
 			}
-			f &= 3 // solo cuentan los dos bits bajos (8.7.4.5.5)
-			if !leerV(&nuevo) {
-				break
-			}
-			switch {
-			case f == 0 || hay < 2:
-				if f == 0 {
-					a = nuevo
-					// Los dos siguientes son del mismo triángulo.
-					var v2, v3 vertice
-					if _, ok := lb.leer(bpf); !ok || !leerV(&v2) {
-						break
-					}
-					if _, ok := lb.leer(bpf); !ok || !leerV(&v3) {
-						break
-					}
-					b, c = v2, v3
-					hay = 3
-					ras.tri(&a, &b, &c)
+			switch f &= 3; { // solo cuentan los dos bits bajos (8.7.4.5.5)
+			case f == 0:
+				a = nuevo
+				// Los dos siguientes son del mismo triángulo.
+				var v2, v3 vertice
+				if _, ok := lb.leer(bpf); !ok || !leerV(&v2) {
+					continue
 				}
+				if _, ok := lb.leer(bpf); !ok || !leerV(&v3) {
+					continue
+				}
+				b, c, hay = v2, v3, true
+			case !hay || f == 3:
+				continue
 			case f == 1:
 				a, b, c = b, c, nuevo
-				ras.tri(&a, &b, &c)
-			case f == 2:
+			default:
 				b, c = c, nuevo
-				ras.tri(&a, &b, &c)
 			}
+			lote.tri(&a, &b, &c)
 		}
 	case 5:
 		bitsV := (2*bpc + ncomp*bpcomp + 7) &^ 7 // también aquí cada vértice ocupa octetos enteros
@@ -711,9 +705,12 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 			return nil
 		}
 		if ncomp <= 8 && vpr >= 64 && len(datos) > 1<<20 {
-			mallaReticulaParalela(l, sh, datos, vpr, bpc, bpcomp, ncomp, dec, ctm)
-			return l
+			if mallaReticulaParalela(l, sh, datos, vpr, bpc, bpcomp, ncomp, dec, ctm) {
+				return l
+			}
 		}
+		lote := &loteTri{ras: ras}
+		defer lote.pintar()
 		prev := make([]vertice, vpr)
 		cur := make([]vertice, vpr)
 		fila := 0
@@ -731,8 +728,8 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 			}
 			if fila > 0 {
 				for k := 0; k+1 < vpr; k++ {
-					ras.tri(&prev[k], &prev[k+1], &cur[k])
-					ras.tri(&prev[k+1], &cur[k+1], &cur[k])
+					lote.tri(&prev[k], &prev[k+1], &cur[k])
+					lote.tri(&prev[k+1], &cur[k+1], &cur[k])
 				}
 			}
 			prev, cur = cur, prev
@@ -751,7 +748,74 @@ type rasTri struct {
 	sh       *Sombreado
 	ncomp    int
 	col, out [maxTintas]float64
-	y0, y1   int // franja de filas que se puede escribir (si y1 > 0)
+	y0, y1   int // franja de filas que se puede escribir (si no está vacía)
+	libres   *pixelesLibres
+}
+
+// pixelesLibres: los que quedan por pintar de una franja. Con ellos los triángulos se pintan del último al primero y cada
+// píxel solo una vez: en una malla que se pisa mucho, casi todo lo que hay debajo no cuesta nada.
+type pixelesLibres struct {
+	w, y0  int
+	filas  [][]int32 // por fila, el siguiente libre desde cada x; w es ninguno. Nula: están todos
+	quedan int
+}
+
+func nuevosLibres(w, y0, y1 int) *pixelesLibres {
+	return &pixelesLibres{w: w, y0: y0, filas: make([][]int32, y1-y0), quedan: w * (y1 - y0)}
+}
+
+func (l *pixelesLibres) fila(y int) []int32 {
+	f := l.filas[y-l.y0]
+	if f == nil {
+		f = make([]int32, l.w+1)
+		for x := range f {
+			f[x] = int32(x)
+		}
+		l.filas[y-l.y0] = f
+	}
+	return f
+}
+
+// siguienteLibre es el primero que queda desde x.
+func siguienteLibre(f []int32, x int32) int32 {
+	for f[x] != x {
+		f[x] = f[f[x]]
+		x = f[x]
+	}
+	return x
+}
+
+// loteTri junta triángulos y los pinta de una vez, repartiendo las filas entre los hilos.
+type loteTri struct {
+	ras  *rasTri
+	t    [][3]vertice
+	area int // píxeles de sus cajas
+}
+
+const maxLoteTri = 1 << 14
+
+func (l *loteTri) tri(a, b, c *vertice) {
+	x0, y0, x1, y1 := l.ras.caja(a, b, c)
+	if x0 > x1 || y0 > y1 {
+		return
+	}
+	l.area += (x1 - x0 + 1) * (y1 - y0 + 1)
+	if l.t = append(l.t, [3]vertice{*a, *b, *c}); len(l.t) == maxLoteTri {
+		l.pintar()
+	}
+}
+
+func (l *loteTri) pintar() {
+	R := l.ras.l.R
+	alto := max(16, (R.H()+4*runtime.NumCPU()-1)/(4*runtime.NumCPU()))
+	paralelo(0, (R.H()+alto-1)/alto, l.area, func(fa, fb int) {
+		ya, yb := R.Y0+fa*alto, min(R.Y0+fb*alto, R.Y1)
+		r := &rasTri{l: l.ras.l, sh: l.ras.sh, ncomp: l.ras.ncomp, y0: ya, y1: yb, libres: nuevosLibres(R.W(), ya, yb)}
+		for i := len(l.t) - 1; i >= 0 && r.libres.quedan > 0; i-- {
+			r.tri(&l.t[i][0], &l.t[i][1], &l.t[i][2])
+		}
+	})
+	l.t, l.area = l.t[:0], 0
 }
 
 func (r *rasTri) color(c []float64) (float32, float32, float32) {
@@ -763,20 +827,21 @@ func (r *rasTri) color(c []float64) (float32, float32, float32) {
 	return r.sh.Esp.RGB(c[:r.ncomp])
 }
 
-func (r *rasTri) tri(a, b, c *vertice) {
+// caja: los píxeles cuyo centro puede caer en el triángulo, con los dos extremos dentro. Vacía si x0 > x1 o y0 > y1.
+func (r *rasTri) caja(a, b, c *vertice) (x0, y0, x1, y1 int) {
 	R := r.l.R
 	miny := min(a.y, b.y, c.y)
 	maxy := max(a.y, b.y, c.y)
-	if r.y1 > 0 && (maxy < float64(r.y0) || miny > float64(r.y1)) {
-		return
+	if r.y1 > r.y0 && (maxy < float64(r.y0) || miny > float64(r.y1)) {
+		return 0, 0, -1, -1
 	}
 	minx := min(a.x, b.x, c.x)
 	maxx := max(a.x, b.x, c.x)
 	// Centros de píxel dentro de la caja: x + 0.5 en [minx, maxx].
-	x0 := int(math.Ceil(minx - 0.5))
-	x1 := int(math.Floor(maxx - 0.5))
-	y0 := int(math.Ceil(miny - 0.5))
-	y1 := int(math.Floor(maxy - 0.5))
+	x0 = int(math.Ceil(minx - 0.5))
+	x1 = int(math.Floor(maxx - 0.5))
+	y0 = int(math.Ceil(miny - 0.5))
+	y1 = int(math.Floor(maxy - 0.5))
 	if x0 < R.X0 {
 		x0 = R.X0
 	}
@@ -789,10 +854,16 @@ func (r *rasTri) tri(a, b, c *vertice) {
 	if y1 >= R.Y1 {
 		y1 = R.Y1 - 1
 	}
-	if r.y1 > 0 {
+	if r.y1 > r.y0 {
 		y0 = max(y0, r.y0)
 		y1 = min(y1, r.y1-1)
 	}
+	return x0, y0, x1, y1
+}
+
+func (r *rasTri) tri(a, b, c *vertice) {
+	R := r.l.R
+	x0, y0, x1, y1 := r.caja(a, b, c)
 	if x0 > x1 || y0 > y1 {
 		return
 	}
@@ -804,14 +875,32 @@ func (r *rasTri) tri(a, b, c *vertice) {
 	col := &r.col
 	for y := y0; y <= y1; y++ {
 		py := float64(y) + 0.5
+		var libres []int32
+		if r.libres != nil {
+			libres = r.libres.fila(y)
+		}
+		dentro := false
 		for x := x0; x <= x1; x++ {
+			if libres != nil {
+				if x = int(siguienteLibre(libres, int32(x-R.X0))) + R.X0; x > x1 {
+					break
+				}
+			}
 			px := float64(x) + 0.5
 			w0 := ((b.y-c.y)*(px-c.x) + (c.x-b.x)*(py-c.y)) * inv
 			w1 := ((c.y-a.y)*(px-c.x) + (a.x-c.x)*(py-c.y)) * inv
 			w2 := 1 - w0 - w1
 			const eps = -1e-9
 			if w0 < eps || w1 < eps || w2 < eps {
+				if dentro {
+					break // es convexo: a la derecha ya no hay más
+				}
 				continue
+			}
+			dentro = true
+			if libres != nil {
+				libres[x-R.X0]++
+				r.libres.quedan--
 			}
 			for k := 0; k < min(r.ncomp, 8); k++ {
 				col[k] = w0*a.c[k] + w1*b.c[k] + w2*c.c[k]
@@ -860,9 +949,9 @@ func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz
 		alto := max(32, (R.H()+4*runtime.NumCPU()-1)/(4*runtime.NumCPU())) // cada parche se subdivide en todas las que toca
 		paralelo(0, (R.H()+alto-1)/alto, 64*puntos, func(fa, fb int) {
 			ya, yb := R.Y0+fa*alto, min(R.Y0+fb*alto, R.Y1)
-			r := &rasTri{l: ras.l, sh: sh, ncomp: ras.ncomp, y0: ya, y1: yb}
+			r := &rasTri{l: ras.l, sh: sh, ncomp: ras.ncomp, y0: ya, y1: yb, libres: nuevosLibres(R.W(), ya, yb)}
 			var g []vertice
-			for i := range lote {
+			for i := len(lote) - 1; i >= 0 && r.libres.quedan > 0; i-- {
 				if q := &lote[i]; q.y1 >= float64(ya) && q.y0 <= float64(yb) {
 					g = q.triangulos(r, g)
 				}
@@ -975,11 +1064,12 @@ func (q *parche) triangulos(ras *rasTri, g []vertice) []vertice {
 		}
 	}
 	// Donde el parche se pliega queda encima lo de mayor v y, a igual v, lo de mayor u (8.7.4.5.7).
-	for j := 0; j < N; j++ {
-		for i := 0; i < N; i++ {
+	// Se pinta de lo de encima a lo de debajo (ver pixelesLibres).
+	for j := N - 1; j >= 0; j-- {
+		for i := N - 1; i >= 0; i-- {
 			a, b := g[i*(N+1)+j:], g[(i+1)*(N+1)+j:]
-			ras.tri(&a[0], &b[0], &a[1])
 			ras.tri(&b[0], &b[1], &a[1])
+			ras.tri(&a[0], &b[0], &a[1])
 		}
 	}
 	return g
@@ -1209,13 +1299,13 @@ func (s *fuenteFuncion) filaLote(fl FuncionLote, y, x0, x1 int, out []float32) {
 // mallaReticulaParalela pinta una malla en retícula (tipo 5) grande. Los vértices se decodifican una vez, en
 // paralelo y por filas (cada fila ocupa un número fijo de bits); luego cada hilo pinta una franja horizontal
 // del lienzo recorriendo todos los triángulos en orden (así se respeta que los posteriores tapen a los
-// anteriores), saltándose las filas de la malla que no tocan su franja.
-func mallaReticulaParalela(l *Lienzo, sh *Sombreado, datos []byte, vpr, bpc, bpcomp, ncomp int, dec []float64, ctm Matriz) {
+// anteriores), saltándose las filas de la malla que no tocan su franja. Falso, sin pintar nada, si conviene más loteTri.
+func mallaReticulaParalela(l *Lienzo, sh *Sombreado, datos []byte, vpr, bpc, bpcomp, ncomp int, dec []float64, ctm Matriz) bool {
 	bitsV := (2*bpc + ncomp*bpcomp + 7) &^ 7
 	bitsFila := bitsV * vpr
 	filas := len(datos) * 8 / bitsFila
 	if filas < 2 {
-		return
+		return true
 	}
 	t0 := time.Now()
 	maxC := math.Pow(2, float64(bpc)) - 1
@@ -1274,6 +1364,17 @@ func mallaReticulaParalela(l *Lienzo, sh *Sombreado, datos []byte, vpr, bpc, bpc
 	}
 	R := l.R
 	W, H := R.W(), R.H()
+	// Si los triángulos son grandes para tantos como hay, se pisan mucho y conviene ir del último al primero.
+	const cadaTri = 61
+	area, vistos := 0., 0
+	for k := 0; k+vpr+1 < filas*vpr; k += cadaTri {
+		a, b, c := xy[2*k:], xy[2*k+2:], xy[2*(k+vpr):]
+		area += math.Abs((b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1])) / 2
+		vistos++
+	}
+	if area*cadaTri > 64*float64(W*H) && area > 32*float64(vistos) {
+		return false
+	}
 	// Paso 1: para cada centro de píxel, el último triángulo que lo cubre (índice + 1; 0 es ninguno). Los
 	// triángulos se reparten por filas de la malla; el orden se respeta con un máximo atómico.
 	gan := make([]uint32, W*H)
@@ -1341,6 +1442,7 @@ func mallaReticulaParalela(l *Lienzo, sh *Sombreado, datos []byte, vpr, bpc, bpc
 			}
 		}
 	})
+	return true
 }
 
 // marcarTri apunta el triángulo t en los centros de píxel que cubre, si es posterior al que ya había. La
