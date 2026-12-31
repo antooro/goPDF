@@ -3,6 +3,7 @@ package render
 import (
 	"fmt"
 	"math"
+	"sort"
 	"testing"
 
 	"gopdf/pdf"
@@ -113,4 +114,72 @@ func TestRecortesFondoAplazado(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Lo que cubre un relleno que se pisa o se cruza consigo mismo es el área de la unión (o de la regla par-impar), también
+// dentro de un píxel. Se mide con 64 líneas por píxel y la x exacta.
+func TestRecortesRellenoPisado(t *testing.T) {
+	const w = 20
+	casos := map[string][]Polilinea{
+		"dos veces":         {{P: []float64{3.3, 4.7, 15.6, 4.7, 15.6, 14.4, 3.3, 14.4}}, {P: []float64{3.3, 4.7, 15.6, 4.7, 15.6, 14.4, 3.3, 14.4}}},
+		"pajarita":          {{P: []float64{2, 3, 17, 16, 17, 3, 2, 16}}},
+		"estrella":          {{P: []float64{10, 1, 15.3, 17.3, 1.4, 7.2, 18.6, 7.2, 4.7, 17.3}}},
+		"cruzados":          {{P: []float64{2.4, 2.4, 12.6, 2.4, 12.6, 12.6, 2.4, 12.6}}, {P: []float64{7.5, 17.2, 17.5, 17.2, 17.5, 7.7, 7.5, 7.7}}},
+		"mitades de un par": {{P: []float64{3, 2, 17, 2, 17, 8.5, 3, 8.5}}, {P: []float64{3, 8.5, 3, 15, 17, 15, 17, 8.5}}, {P: []float64{1, 1, 1, 18, 5, 18}}},
+	}
+	for nombre, ps := range casos {
+		dibujo := ""
+		for _, p := range ps {
+			for i := 0; i < len(p.P); i += 2 {
+				dibujo += fmt.Sprintf("%g %g %c ", p.P[i], w-p.P[i+1], "ml"[min(i, 1)])
+			}
+			dibujo += "h "
+		}
+		for _, op := range []string{"f", "f*"} {
+			const n = 64
+			var quiero [w * w]float64
+			for k := range w * n {
+				y := (float64(k) + 0.5) / n
+				var c []cruceRecortes
+				for _, p := range ps {
+					for i := 0; i < len(p.P); i += 2 {
+						j := (i + 2) % len(p.P)
+						if a, b := p.P[i+1], p.P[j+1]; (a <= y) != (b <= y) {
+							v := 1
+							if a > b {
+								v = -1
+							}
+							c = append(c, cruceRecortes{p.P[i] + (y-a)/(b-a)*(p.P[j]-p.P[i]), v})
+						}
+					}
+				}
+				sort.Slice(c, func(i, j int) bool { return c[i].x < c[j].x })
+				v := 0
+				for i, e := range c {
+					if i > 0 && v != 0 && (op == "f" || v&1 != 0) {
+						for x := int(c[i-1].x); x < w; x++ {
+							quiero[k/n*w+x] += max(0, min(e.x, float64(x+1))-max(c[i-1].x, float64(x))) / n
+						}
+					}
+					v += e.v
+				}
+			}
+			for _, sin := range []bool{false, true} {
+				sinCola = sin
+				l := lienzoCon(w, w, "0 g "+dibujo+op, nil)
+				sinCola = false
+				for i, q := range quiero {
+					if s := 1 - float64(l.P[4*i]); math.Abs(s-q) > 0.05 {
+						t.Errorf("%s con %s, sin cola %v: el píxel %d, %d cubre %.3f, debería cubrir %.3f", nombre, op, sin, i%w, i/w, s, q)
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
+type cruceRecortes struct {
+	x float64
+	v int
 }

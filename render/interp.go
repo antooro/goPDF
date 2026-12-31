@@ -168,6 +168,7 @@ type Interprete struct {
 	dest        *Lienzo
 	gs          Estado
 	pila        []Estado
+	cortes      [][]corteLinea // ver rellenoPisado
 	recursos    pdf.Dict
 	padre       *Interprete // el del contenido que usa este (un formulario, un patrón...); nil en la página
 	// Contenido marcado abierto (true si es una sección /OC oculta) y cuántas ocultas hay abiertas.
@@ -179,9 +180,9 @@ type Interprete struct {
 	activos   *activo       // ver entrar
 	trabajo   *atomic.Int64 // ver gastar
 	vistos    *sync.Map     // contenidos anidados que ya se han ejecutado
-	pisados   *atomic.Int64 // ver trazosolape.go
-	enTiras   bool          // ver bytesNivel
-	enGlifo   bool          // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
+	pisados   *cuentaPisados
+	enTiras   bool // ver bytesNivel
+	enGlifo   bool // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
 	c         *Caches
 	txt       textoActivo
 	guardadas letrasGuardadas // ver letraspisadas.go
@@ -254,7 +255,7 @@ const profMax = 1024
 const profHonda = 5
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), vistos: new(sync.Map), pisados: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), vistos: new(sync.Map), pisados: new(cuentaPisados), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	it.txt.tm, it.txt.tlm = Identidad, Identidad // hay quien escribe sin BT
 	// Como un q antes del contenido: una Q de más vuelve al estado inicial (y las siguientes no hacen nada).
@@ -1227,12 +1228,16 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if tiempos {
 		t2 = time.Now()
 	}
+	pisado, enCola := solape == nil && !seSolapa && !simple(ps) && it.rellenoPisado(l, lim), modo
+	if pisado {
+		enCola |= modoPisado
+	}
 	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && !seSolapa && it.hueco == nil {
 		if it.liso.vale = conLiso; conLiso {
 			it.antesDeLiso(ps, lim, rec)
 			it.liso.vale = false
 		}
-		if it.dest.encolarLineas(l, lim, modo, col, it.gs.AlfaR, rec) {
+		if it.dest.encolarLineas(l, lim, enCola, col, it.gs.AlfaR, rec) {
 			it.trasLiso(ps, col)
 			return
 		}
@@ -1240,6 +1245,9 @@ func (it *Interprete) rellenar(parImpar bool) {
 		it.dest.vaciarCola()
 	}
 	cov := RasterizarModo(l, lim, modo)
+	if pisado && cov != nil {
+		corregirRegla(l.S, cov, parImpar)
+	}
 	if seSolapa && cov != nil {
 		corregirSolapes(ps, cov)
 	}
