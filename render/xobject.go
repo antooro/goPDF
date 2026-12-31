@@ -41,7 +41,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	}
 	h.txt.tm, h.txt.tlm = Identidad, Identidad
 	h.enGlifo = it.enGlifo
-	h.activos, h.trabajo, h.pisados = it.activos, it.trabajo, it.pisados
+	h.activos, h.trabajo, h.vistos, h.pisados = it.activos, it.trabajo, it.vistos, it.pisados
 	return h
 }
 
@@ -62,6 +62,7 @@ func (h *Interprete) recortarCaja(caja []float64) {
 type activo struct {
 	s     *pdf.Stream
 	padre *activo
+	repe  bool // no es la primera vez que se ejecuta, o no lo es la del que lo ha llamado
 }
 
 // entrar anota que se va a ejecutar s. Devuelve false, y no hay que ejecutarlo, si ya se está ejecutando (se contiene
@@ -78,7 +79,12 @@ func (it *Interprete) entrar(s *pdf.Stream) bool {
 	if it.prof > 0 && !it.gastar(int64(len(s.Raw))+64) {
 		return false
 	}
-	it.activos = &activo{s, it.activos}
+	repe := it.activos != nil && it.activos.repe
+	if it.vistos != nil {
+		_, ya := it.vistos.LoadOrStore(s, true)
+		repe = repe || ya
+	}
+	it.activos = &activo{s, it.activos, repe}
 	return true
 }
 

@@ -142,6 +142,7 @@ type Interprete struct {
 	prof      int
 	activos   *activo       // ver entrar
 	trabajo   *atomic.Int64 // ver gastar
+	vistos    *sync.Map     // contenidos anidados que ya se han ejecutado
 	pisados   *atomic.Int64 // ver trazosolape.go
 	enGlifo   bool          // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
 	c         *Caches
@@ -210,11 +211,12 @@ func (it *Interprete) base() Matriz {
 const profMax = 1024
 
 // profHonda: a partir de aquí, lo que se rellena cuenta como trabajo (ver gastar). Con unos pocos niveles que se llaman diez veces
-// cada uno, el contenido no llega al tope y los rellenos tardan minutos.
+// cada uno, el contenido no llega al tope y los rellenos tardan minutos. La primera vez que se ejecuta cada contenido no cuenta:
+// eso no crece más que el fichero.
 const profHonda = 5
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), pisados: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), vistos: new(sync.Map), pisados: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	it.txt.tm, it.txt.tlm = Identidad, Identidad // hay quien escribe sin BT
 	// Como un q antes del contenido: una Q de más vuelve al estado inicial (y las siguientes no hacen nada).
@@ -1052,7 +1054,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if toca.Vacio() {
 		return
 	}
-	if it.prof >= profHonda && !it.gastar(int64(toca.W()*toca.H()/32)) {
+	if it.prof >= profHonda && (it.activos == nil || it.activos.repe) && !it.gastar(int64(toca.W()*toca.H()/32)) {
 		return
 	}
 	var t0, t1, t2, t3 time.Time

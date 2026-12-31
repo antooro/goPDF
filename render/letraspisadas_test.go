@@ -2,6 +2,8 @@ package render
 
 import (
 	"math"
+	"math/rand"
+	"slices"
 	"testing"
 
 	"gopdf/pdf"
@@ -83,5 +85,51 @@ func TestAcentoMontado(t *testing.T) {
 	p.dibujar(2, 0, 0, tr, 0)
 	if len(tr.P) < 4 || tr.P[0] != 65 || tr.P[1] != 7 || tr.P[2] != 75 || tr.P[3] != 7 {
 		t.Errorf("el acento queda en %v; tenía que ir de (65,7) a (75,7)", tr.P)
+	}
+}
+
+// Por bloques sale lo mismo que de una vez.
+func TestPisadasPorBloques(t *testing.T) {
+	azar := rand.New(rand.NewSource(5))
+	l := NuevoLienzo(IRect{0, 0, 60, 50})
+	it := nuevoInterprete(&pdf.Doc{}, l, Identidad, nil, nil, NuevasCaches(), IRect{0, 0, 60, 50})
+	var gs []Estado
+	var letras []letraGuardada
+	for i := range 40 {
+		if i%3 != 1 {
+			g := it.gs
+			g.Relleno.r, g.AlfaR, g.AlfaT = azar.Float32(), 0.3+azar.Float32()/2, 0.6
+			gs = append(gs, g)
+		}
+		tr := &Trazado{}
+		tr.Rect(azar.Float64()*40, azar.Float64()*30, 3+azar.Float64()*20, 3+azar.Float64()*20)
+		letras = append(letras, letraGuardada{tr, Identidad, i % 3, IRect{0, 0, 60, 50}, len(gs) - 1})
+	}
+	var tandas []tanda
+	for i := range letras {
+		if i == 0 || letras[i].gs != letras[i-1].gs {
+			tandas = append(tandas, tanda{i, i, IRect{0, 0, 60, 50}})
+		}
+		tandas[len(tandas)-1].fin = i + 1
+	}
+	pintar := func(cortes []int) []float32 {
+		it.dest = NuevoLienzo(IRect{0, 0, 60, 50})
+		libre := &Cobertura{R: IRect{0, 0, 60, 50}, A: make([]float32, 60*50)}
+		for i := range libre.A {
+			libre.A[i] = 1
+		}
+		it.pintarBloques(gs, letras, tandas, cortes, libre)
+		return it.dest.P
+	}
+	de1 := pintar([]int{0, len(tandas)})
+	for _, cortes := range [][]int{{0, 9, len(tandas)}, {0, 1, 2, 7, 15, 20, len(tandas)}} {
+		for i, v := range pintar(cortes) {
+			if math.Abs(float64(v-de1[i])) > 1e-5 {
+				t.Fatalf("cortes %v: en %d sale %v, y de una vez %v", cortes, i, v, de1[i])
+			}
+		}
+	}
+	if slices.Max(de1) == slices.Min(de1) {
+		t.Fatal("no se ha pintado nada")
 	}
 }

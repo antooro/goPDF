@@ -125,57 +125,142 @@ func juntarPisadas(l []letraGuardada) [][]letraGuardada {
 	return r
 }
 
-// pintarPisadas pinta letras que se pisan.
+// maxCapas: píxeles de capas que se tienen a la vez en pintarPisadas.
+const maxCapas = 16 << 20
+
+// tanda: letras seguidas con la misma pintura, y lo que ocupan.
+type tanda struct {
+	ini, fin int
+	caja     IRect
+}
+
+// pintarPisadas pinta letras que se pisan. De cada una se ve lo que no tapan las siguientes, así que se recorren de la última
+// a la primera llevando en libre lo que queda sin tapar de cada píxel. Pero se pintan en su orden: las capas de cada
+// tanda se guardan hasta tenerlas todas. Si no caben, se hacen por bloques (ver pintarBloques).
 func (it *Interprete) pintarPisadas(gs []Estado, l []letraGuardada) {
-	type capa struct {
-		gs    int
-		trazo bool
-		cov   *Cobertura
-	}
-	var capas []capa
+	var tandas []tanda
+	var todo IRect
 	for i := range l {
-		x := &l[i]
-		it.gs = gs[x.gs]
-		lim := it.limite()
-		if x.caja.Interseca(lim).Vacio() {
+		it.gs = gs[l[i].gs]
+		c := l[i].caja.Interseca(it.limite())
+		if c.Vacio() {
 			continue
+		}
+		todo = unirCajas(todo, c)
+		if n := len(tandas); n > 0 && l[tandas[n-1].ini].gs == l[i].gs {
+			tandas[n-1].fin, tandas[n-1].caja = i+1, unirCajas(tandas[n-1].caja, c)
+		} else {
+			tandas = append(tandas, tanda{i, i + 1, c})
+		}
+	}
+	if len(tandas) == 0 {
+		return
+	}
+	// Bloques: donde empieza cada uno, en tandas.
+	bloques, lleno := []int{0}, 0
+	for i, t := range tandas {
+		n := 2 * t.caja.W() * t.caja.H()
+		if lleno > 0 && lleno+n > max(maxCapas, 8*todo.W()*todo.H()) {
+			bloques, lleno = append(bloques, i), 0
+		}
+		lleno += n
+	}
+	bloques = append(bloques, len(tandas))
+
+	libre := &Cobertura{R: todo, A: make([]float32, todo.W()*todo.H())}
+	for i := range libre.A {
+		libre.A[i] = 1
+	}
+	it.pintarBloques(gs, l, tandas, bloques, libre)
+}
+
+// pintarBloques pinta, en orden, las tandas de los bloques que hay entre los cortes. libre es lo que dejan sin tapar las que van
+// detrás de todos ellos, y lo cambia. Con varios parte los cortes en dos mitades: apunta lo que tapa la segunda, pinta la
+// primera y después la segunda. Se guarda una copia por nivel y cada letra se rasteriza una vez por nivel.
+func (it *Interprete) pintarBloques(gs []Estado, l []letraGuardada, tandas []tanda, cortes []int, libre *Cobertura) {
+	if len(cortes) > 2 {
+		m := len(cortes) / 2
+		copia := &Cobertura{R: libre.R, A: slices.Clone(libre.A)}
+		for i := cortes[len(cortes)-1] - 1; i >= cortes[m]; i-- {
+			it.destaparTanda(gs, l, tandas[i], copia, nil, nil)
+		}
+		it.pintarBloques(gs, l, tandas, cortes[:m+1], copia)
+		it.pintarBloques(gs, l, tandas, cortes[m:], libre)
+		return
+	}
+	type capa struct{ relleno, trazo *Cobertura }
+	ini, fin := cortes[0], cortes[1]
+	capas := make([]capa, fin-ini)
+	for i := fin - 1; i >= ini; i-- {
+		t := tandas[i]
+		c := &capas[i-ini]
+		if libre.nada(t.caja) {
+			continue
+		}
+		modoR, modoT := false, false
+		for j := t.ini; j < t.fin; j++ {
+			modoR = modoR || l[j].modo != 1 && l[j].modo != 5
+			modoT = modoT || l[j].modo%4 != 0
+		}
+		if modoR {
+			c.relleno = &Cobertura{R: t.caja, A: make([]float32, t.caja.W()*t.caja.H())}
+		}
+		if modoT {
+			c.trazo = &Cobertura{R: t.caja, A: make([]float32, t.caja.W()*t.caja.H())}
+		}
+		it.destaparTanda(gs, l, t, libre, c.relleno, c.trazo)
+	}
+	for i, c := range capas {
+		it.gs = gs[l[tandas[ini+i].ini].gs]
+		if c.relleno != nil {
+			it.pintar(it.conRecorte(c.relleno), &it.gs.Relleno, it.gs.AlfaR)
+		}
+		if c.trazo != nil {
+			it.pintar(it.conRecorte(c.trazo), &it.gs.Trazo, it.gs.AlfaT)
+		}
+		capas[i] = capa{}
+	}
+}
+
+// destaparTanda recorre las letras de una tanda de la última a la primera: suma lo que se ve de cada una a las capas, si las
+// hay, y lo quita de libre.
+func (it *Interprete) destaparTanda(gs []Estado, l []letraGuardada, t tanda, libre, relleno, trazo *Cobertura) {
+	it.gs = gs[l[t.ini].gs]
+	lim := it.limite()
+	for i := t.fin - 1; i >= t.ini; i-- {
+		x := &l[i]
+		if libre.nada(x.caja.Interseca(lim)) {
+			continue // fuera, o tapada del todo
 		}
 		covR, covT := it.coberturasLetra(x.tr, x.m, x.modo, lim)
 		if covR != nil && covT != nil {
 			quitar(covR, covT)
 		}
-		if n := len(capas); n == 0 || capas[n-1].gs != x.gs {
-			// Una capa ocupa lo que todas las letras que quedan con su pintura.
-			var caja IRect
-			for j := i; j < len(l) && l[j].gs == x.gs; j++ {
-				if j == i {
-					caja = l[j].caja
-				} else {
-					c := l[j].caja
-					caja = IRect{min(caja.X0, c.X0), min(caja.Y0, c.Y0), max(caja.X1, c.X1), max(caja.Y1, c.Y1)}
-				}
-			}
-			caja = caja.Interseca(lim)
-			for _, trazo := range []bool{false, true} {
-				capas = append(capas, capa{x.gs, trazo, &Cobertura{R: caja, A: make([]float32, caja.W()*caja.H())}})
-			}
-		}
-		for k := range capas {
-			// La forma de la letra es la suma de las dos, que ya no se pisan.
-			taparCon(capas[k].cov, covR, covT)
-		}
-		n := len(capas)
-		sumarCobertura(capas[n-2].cov, covR)
-		sumarCobertura(capas[n-1].cov, covT)
+		sumarLibre(relleno, covR, libre)
+		sumarLibre(trazo, covT, libre)
+		// La forma de la letra es la suma de las dos, que ya no se pisan.
+		taparCon(libre, covR, covT)
 	}
-	for _, c := range capas {
-		it.gs = gs[c.gs]
-		if c.trazo {
-			it.pintar(it.conRecorte(c.cov), &it.gs.Trazo, it.gs.AlfaT)
-		} else {
-			it.pintar(it.conRecorte(c.cov), &it.gs.Relleno, it.gs.AlfaR)
+}
+
+// nada dice si c está a cero en todo r.
+func (c *Cobertura) nada(r IRect) bool {
+	r = r.Interseca(c.R)
+	for y := r.Y0; y < r.Y1; y++ {
+		for _, v := range c.A[(y-c.R.Y0)*c.R.W()+(r.X0-c.R.X0):][:max(r.W(), 0)] {
+			if v != 0 {
+				return false
+			}
 		}
 	}
+	return true
+}
+
+func unirCajas(a, b IRect) IRect {
+	if a.Vacio() {
+		return b
+	}
+	return IRect{min(a.X0, b.X0), min(a.Y0, b.Y0), max(a.X1, b.X1), max(a.Y1, b.Y1)}
 }
 
 // taparCon quita de a lo que cubre una letra de relleno b y trazo c, que no se pisan: a·(1-b-c).
@@ -205,16 +290,18 @@ func (c *Cobertura) en(x, y int) float32 {
 	return min(c.A[(y-c.R.Y0)*c.R.W()+x-c.R.X0], 1)
 }
 
-func sumarCobertura(a, b *Cobertura) {
-	if b == nil {
+// sumarLibre suma a la capa a lo que se ve de b: b·libre.
+func sumarLibre(a, b, libre *Cobertura) {
+	if a == nil || b == nil {
 		return
 	}
-	r := a.R.Interseca(b.R)
+	r := a.R.Interseca(b.R).Interseca(libre.R)
 	for y := r.Y0; y < r.Y1; y++ {
 		fa := a.A[(y-a.R.Y0)*a.R.W()+(r.X0-a.R.X0):][:r.W()]
-		fb := b.A[(y-b.R.Y0)*b.R.W()+(r.X0-b.R.X0):]
+		fb := b.A[(y-b.R.Y0)*b.R.W()+(r.X0-b.R.X0):][:r.W()]
+		fl := libre.A[(y-libre.R.Y0)*libre.R.W()+(r.X0-libre.R.X0):][:r.W()]
 		for x := range fa {
-			fa[x] = min(fa[x]+min(fb[x], 1), 1)
+			fa[x] = min(fa[x]+min(fb[x], 1)*fl[x], 1)
 		}
 	}
 }
