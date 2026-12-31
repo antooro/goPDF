@@ -144,12 +144,13 @@ func (p *plumaTrazo) esquina(der, izq *bordeTrazo, x, y, d0x, d0y, l0, d1x, d1y,
 		p.hasta(fuera, fueraIzq, x+n1x, y+n1y)
 	}
 	fuera.come = 0
-	// Por dentro, si los dos tramos llegan al cruce. Si no, por el vértice: lo que se pisen cuenta dos veces.
+	// Por dentro, si los dos tramos llegan al cruce y la punta de cada uno no asoma más allá del otro. Si no, por el vértice: lo
+	// que se pisen cuenta dos veces.
 	t := math.Inf(1)
 	if cruce {
 		t = hw * math.Sqrt(max(0, (1-punto)/2)) / cos
 	}
-	if t+dentro.come <= l0 && t <= l1 {
+	if t+dentro.come <= l0 && t <= l1 && (punto > cosCurva || hw*math.Abs(cruz) <= min(l0, l1)*(1+1e-6)) {
 		p.hasta(dentro, !fueraIzq, x-bx, y-by)
 		dentro.come = t
 	} else {
