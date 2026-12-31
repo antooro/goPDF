@@ -1089,6 +1089,20 @@ func (m *imagenDec) entre(c int, u, v float64) float32 {
 	return a + (b-a)*ty
 }
 
+// mediaEntre es la media de entre en el trozo [u0, u1) x [v0, v1), que en un eje puede abarcar varias muestras y en el otro no
+// llegar a una.
+func (m *imagenDec) mediaEntre(c int, u0, u1, v0, v1 float64) float32 {
+	nu, nv := max(int(math.Ceil(u1-u0-0.001)), 1), max(int(math.Ceil(v1-v0-0.001)), 1)
+	du, dv := (u1-u0)/float64(nu), (v1-v0)/float64(nv)
+	var suma float32
+	for j := range nv {
+		for i := range nu {
+			suma += m.entre(c, u0+(float64(i)+0.5)*du, v0+(float64(j)+0.5)*dv)
+		}
+	}
+	return suma / float32(nu*nv)
+}
+
 // seFunde dice si la /SMask de una imagen de w x h pide /Interpolate y tiene menos muestras: asoma color junto a las que valen cero.
 func seFunde(d *pdf.Doc, dic pdf.Dict, w, h int) bool {
 	m := d.Str(dic["SMask"])
@@ -1157,8 +1171,8 @@ func aplicarMascaraImagen(img, m *imagenDec, esStencil bool, notaX, notaY int) {
 			for x := 0; x < img.w; x++ {
 				if o := &img.px[4*(y*img.w+x)+3]; *o > 0 {
 					u0, u1 := trozo(img.cx, x, img.w, m.w)
-					if funde && u1-u0 < 1 && v1-v0 < 1 {
-						*o *= m.entre(canal, (u0+u1)/2, (v0+v1)/2)
+					if funde && (u1-u0 < 0.999 || v1-v0 < 0.999) {
+						*o *= m.mediaEntre(canal, u0, u1, v0, v1)
 						continue
 					}
 					*o *= m.media(canal, u0, u1, v0, v1)

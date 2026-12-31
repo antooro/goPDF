@@ -490,3 +490,20 @@ func TestImagenesFundidaAlDoble(t *testing.T) {
 		t.Errorf("sale teñido: %v", c)
 	}
 }
+
+// Una máscara con /Interpolate se funde en el eje en que se ve ampliada aunque en el otro tenga tantas filas como la imagen, o más
+// que píxeles.
+func TestImagenesMascaraFundidaEnUnEje(t *testing.T) {
+	for _, alto := range []int{8, 400} {
+		mascara := make([]byte, 0, 2*alto)
+		for range alto {
+			mascara = append(mascara, 0, 255)
+		}
+		p := pintaImagenes(t, "80 0 0 60 10 10 cm /I7 Do",
+			objImagen("/Width 500 /Height 8 /BitsPerComponent 8 /ColorSpace /DeviceGray /SMask 8 0 R", make([]byte, 500*8)),
+			objImagen(fmt.Sprintf("/Width 2 /Height %d /BitsPerComponent 8 /ColorSpace /DeviceGray /Interpolate true", alto), mascara))
+		if a, b, c := p(40, 60)[0], p(50, 60)[0], p(60, 60)[0]; a < b+30 || b < c+30 || b < 100 || b > 155 {
+			t.Errorf("máscara de %d filas: salen %d, %d y %d, y debe ir poco a poco", alto, a, b, c)
+		}
+	}
+}
