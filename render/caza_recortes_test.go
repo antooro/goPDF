@@ -199,3 +199,28 @@ func TestRecortesCurvasGigantes(t *testing.T) {
 		t.Errorf("%d puntos", n)
 	}
 }
+
+// Muchos trozos pintan a la vez con el mismo recorte (los fallos que busca solo se ven con go test -race), y sale lo
+// mismo que seguido, menos en los bordes: cada trozo guarda lo que hay bajo ellos por su cuenta.
+func TestRecortesCompartidoEntreTrozos(t *testing.T) {
+	vu, vm, vM := umbralLexPar, trozoMin, trozoMax
+	defer func() { umbralLexPar, trozoMin, trozoMax = vu, vm, vM }()
+	for _, recorte := range []string{"30 3 m 57 30 l 30 57 l 3 30 l h W n\n", "5.5 5.5 40 40 re W n 10.5 10.5 45 45 re W n\n"} {
+		c := recorte
+		for i := range 60 {
+			c += fmt.Sprintf("0.%d 0.5 0.3 rg %d 8 m 50 %d l 9 50 l b\n", i%10, i%50, i%40)
+		}
+		umbralLexPar, trozoMin, trozoMax = vu, vm, vM
+		ref, borde := paginaRecortes(t, 60, c), paginaRecortes(t, 60, recorte+"0 0 60 60 re f")
+		umbralLexPar, trozoMin, trozoMax = 1, 100, 100
+		for range 20 {
+			sale := paginaRecortes(t, 60, c)
+			for i, v := range borde {
+				if v != 0 && v != 255 {
+					sale[i] = ref[i]
+				}
+			}
+			comparaRecortes(t, recorte, sale, ref, 60, 3)
+		}
+	}
+}
