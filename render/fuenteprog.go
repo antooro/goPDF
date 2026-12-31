@@ -326,27 +326,8 @@ func (t *trazador) ejecutar2(code []byte, prof int) {
 			}
 			t.n = 0
 			t.mover()
-		case 5: // rlineto
-			for k := 0; k+1 < t.n; k += 2 {
-				t.linea(a(k), a(k+1))
-			}
-			t.n = 0
-		case 6, 7: // hlineto vlineto
-			h := b == 6
-			for k := 0; k < t.n; k++ {
-				if h {
-					t.linea(a(k), 0)
-				} else {
-					t.linea(0, a(k))
-				}
-				h = !h
-			}
-			t.n = 0
-		case 8: // rrcurveto
-			for k := 0; k+5 < t.n; k += 6 {
-				t.curva(a(k), a(k+1), a(k+2), a(k+3), a(k+4), a(k+5))
-			}
-			t.n = 0
+		case 5, 6, 7, 8, 30, 31:
+			t.trazo(b)
 		case 24: // rcurveline
 			k := 0
 			for ; k+5 < t.n-2; k += 6 {
@@ -389,21 +370,6 @@ func (t *trazador) ejecutar2(code []byte, prof int) {
 				dy1 = 0
 			}
 			t.n = 0
-		case 30, 31: // vhcurveto hvcurveto
-			h := b == 31
-			for k := 0; k+3 < t.n; k += 4 {
-				ult := 0.0
-				if k+5 == t.n {
-					ult = a(k + 4)
-				}
-				if h {
-					t.curva(a(k), 0, a(k+1), a(k+2), ult, a(k+3))
-				} else {
-					t.curva(0, a(k), a(k+1), a(k+2), a(k+3), ult)
-				}
-				h = !h
-			}
-			t.n = 0
 		case 10, 29: // callsubr callgsubr
 			subrs := t.p.gsubrs
 			if b == 10 {
@@ -441,6 +407,47 @@ func (t *trazador) ejecutar2(code []byte, prof int) {
 			t.n = 0
 		}
 	}
+}
+
+// trazo: las rectas y curvas que hay en los dos tipos. En Type 1 cada operador lleva una sola; si trae varias, se dibujan
+// todas, como en Type 2.
+func (t *trazador) trazo(b byte) {
+	a := func(k int) float64 { return t.pila[k] }
+	switch b {
+	case 5: // rlineto
+		for k := 0; k+1 < t.n; k += 2 {
+			t.linea(a(k), a(k+1))
+		}
+	case 6, 7: // hlineto vlineto
+		h := b == 6
+		for k := 0; k < t.n; k++ {
+			if h {
+				t.linea(a(k), 0)
+			} else {
+				t.linea(0, a(k))
+			}
+			h = !h
+		}
+	case 8: // rrcurveto
+		for k := 0; k+5 < t.n; k += 6 {
+			t.curva(a(k), a(k+1), a(k+2), a(k+3), a(k+4), a(k+5))
+		}
+	case 30, 31: // vhcurveto hvcurveto
+		h := b == 31
+		for k := 0; k+3 < t.n; k += 4 {
+			ult := 0.0
+			if k+5 == t.n {
+				ult = a(k + 4)
+			}
+			if h {
+				t.curva(a(k), 0, a(k+1), a(k+2), ult, a(k+3))
+			} else {
+				t.curva(0, a(k), a(k+1), a(k+2), a(k+3), ult)
+			}
+			h = !h
+		}
+	}
+	t.n = 0
 }
 
 func (t *trazador) escape2(e byte) {
@@ -601,8 +608,8 @@ func (t *trazador) ejecutar1(code []byte, prof int) {
 		switch b {
 		case 13: // hsbw
 			if t.n >= 2 {
-				t.x += a(0)
-				t.margen, t.ancho = a(0), a(1)
+				t.margen, t.ancho = a(t.n-2), a(t.n-1)
+				t.x += t.margen
 			}
 			t.n = 0
 		case 21, 22, 4: // rmoveto hmoveto vmoveto
@@ -625,36 +632,8 @@ func (t *trazador) ejecutar1(code []byte, prof int) {
 				continue
 			}
 			t.mover()
-		case 5: // rlineto
-			if t.n >= 2 {
-				t.linea(a(0), a(1))
-			}
-			t.n = 0
-		case 6: // hlineto
-			if t.n >= 1 {
-				t.linea(a(0), 0)
-			}
-			t.n = 0
-		case 7: // vlineto
-			if t.n >= 1 {
-				t.linea(0, a(0))
-			}
-			t.n = 0
-		case 8: // rrcurveto
-			if t.n >= 6 {
-				t.curva(a(0), a(1), a(2), a(3), a(4), a(5))
-			}
-			t.n = 0
-		case 30: // vhcurveto
-			if t.n >= 4 {
-				t.curva(0, a(0), a(1), a(2), a(3), 0)
-			}
-			t.n = 0
-		case 31: // hvcurveto
-			if t.n >= 4 {
-				t.curva(a(0), 0, a(1), a(2), 0, a(3))
-			}
-			t.n = 0
+		case 5, 6, 7, 8, 30, 31:
+			t.trazo(b)
 		case 9: // closepath
 			t.cerrar()
 			t.n = 0

@@ -173,6 +173,9 @@ var casosCazaLetras = []struct{ nombre, letras, que string }{
 	{"cz_subgrupo", "ABCDE", "CFF con el charset ExpertSubset"},
 	{"cz_estricta", "?ABC", "lo que /Encoding deja sin nombre no sale de la fuente"},
 	{"cm_sinespacio1", "ABC", "CMap sin codespacerange: los largos, de sus rangos"},
+	{"t1c_sin_eexec", "ABCDEFG", "Type 1 con la parte privada a la vista"},
+	{"muchas", "ABC", "Type 1 con varias rectas en un rlineto"},
+	{"sobra_hsbw", "ABC", "hsbw con números de más"},
 	{"comp_puntos_esc", "#BC", "pieza escalada que se coloca casando puntos"},
 	{"upem16384", "ABCDEFG", "16384 unidades por em"},
 }
@@ -188,6 +191,7 @@ var casosCazaTinta = []struct {
 	{"men_matriz", "cuerpo menudo con una FontMatrix que lo agranda", IRect{0, 0, 400, 400}, 0.027},
 	{"cm_usecmap_v", "un CMap no hereda el /WMode del de /UseCMap", IRect{120, 0, 400, 100}, 0.19},
 	{"ni_macexp", "MacExpertEncoding en una estándar, que no tiene esas letras", IRect{0, 0, 400, 400}, 0},
+	{"cz_modo7", "recortar con letras transparentes no las pinta", IRect{60, 120, 150, 260}, 0.058},
 	{"cz_sin_nombre", "códigos sin nombre en StandardEncoding", IRect{0, 0, 400, 400}, 0},
 }
 

@@ -124,20 +124,11 @@ func enteroPS(s string) (int, error) {
 	return strconv.Atoi(s)
 }
 
-func leerType1(b []byte) (*programaFuente, error) {
-	if len(b) > 0 && b[0] == 0x80 {
-		b = segmentosPFB(b)
+// descifrarEexec descifra lo que va tras eexec, en binario o en hexadecimal.
+func descifrarEexec(cif []byte) []byte {
+	for len(cif) > 0 && blancoT1(cif[0]) {
+		cif = cif[1:]
 	}
-	k := bytes.Index(b, []byte("eexec"))
-	if k < 0 {
-		return nil, errT1
-	}
-	claro := b[:k]
-	j := k + 5
-	for j < len(b) && blancoT1(b[j]) {
-		j++
-	}
-	cif := b[j:]
 	if len(cif) >= 4 && esHex(cif[0]) && esHex(cif[1]) && esHex(cif[2]) && esHex(cif[3]) {
 		h := make([]byte, 0, len(cif)/2)
 		alto, hay := byte(0), false
@@ -158,9 +149,19 @@ func leerType1(b []byte) (*programaFuente, error) {
 		cif = h
 	}
 	if len(cif) < 4 {
-		return nil, errT1
+		return nil
 	}
-	dec := descifrarT1(cif, 55665)[4:]
+	return descifrarT1(cif, 55665)[4:]
+}
+
+func leerType1(b []byte) (*programaFuente, error) {
+	if len(b) > 0 && b[0] == 0x80 {
+		b = segmentosPFB(b)
+	}
+	claro, dec := b, b // sin eexec: todo a la vista
+	if k := bytes.Index(b, []byte("eexec")); k >= 0 {
+		claro, dec = b[:k], descifrarEexec(b[k+5:])
+	}
 	p := &programaFuente{tipo1: true, lenIV: 4, nombres: map[string]int{}, matriz: Matriz{0.001, 0, 0, 0.001, 0, 0}}
 
 	// Parte en claro: FontMatrix y Encoding.

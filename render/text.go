@@ -1473,7 +1473,7 @@ func (it *Interprete) pintarGlifo(tr *Trazado, m Matriz, modo int, ta *textoActi
 	if caja.Pixeles().Interseca(lim).Vacio() && modo < 4 {
 		return
 	}
-	if it.soloEstado || !it.guardarLetra(tr, m, modo, caja.Pixeles()) {
+	if modo != 7 && (it.soloEstado || !it.guardarLetra(tr, m, modo, caja.Pixeles())) { // en el 7 no se pinta nada
 		it.pintarLetra(tr, m, modo, caja.Pixeles(), lim)
 	}
 	if modo >= 4 {
