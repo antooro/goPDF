@@ -303,10 +303,15 @@ func aplanarParaPluma(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol, giro f
 		}
 		return dx, dy
 	}
-	s := math.Sin(min(giro, 1))
+	// En las puntas, menos: el tramo acaba a escuadra con su cuerda y no con la curva, y sobresaldría del remate.
+	s, sp := math.Sin(min(giro, 1)), math.Sin(min(giro, 1)/8)
 	var partir func(ta, tb, ux, uy, vx, vy float64, prof int)
 	partir = func(ta, tb, ux, uy, vx, vy float64, prof int) {
 		if prof < 16 {
+			s := s
+			if ta == 0 || tb == 1 {
+				s = sp
+			}
 			if c, p := ux*vy-uy*vx, ux*vx+uy*vy; p < 0 || c*c > s*s*(c*c+p*p) {
 				tm := (ta + tb) / 2
 				mx, my := dir(tm)

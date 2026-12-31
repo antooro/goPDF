@@ -99,9 +99,6 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	ps := t.Aplanar(plano, tol)
 	corto := len(ps) < maxSegsCorto && len(t.P) < 2*maxSegsCorto
 	pisa := corto && puedePisarse(ps, hw)
-	if corto && conGuiones && !pisa {
-		pisa = guionesPegados(e, 2*hw)
-	}
 	if conGuiones {
 		var ver *Rect
 		if inv, ok := ctm.Inversa(); ok && len(lim) > 0 {
@@ -111,7 +108,9 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 			m := hw * max(2, e.Inglete)
 			ver = &Rect{v.X0 - m, v.Y0 - m, v.X1 + m, v.Y1 + m}
 		}
+		enteras := ps
 		ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, ver)
+		pisa = pisa || corto && (guionesPegados(e, 2*hw) || guionesEnEsquina(enteras, ps, 2*hw))
 	}
 	if pelo {
 		if conGuiones {

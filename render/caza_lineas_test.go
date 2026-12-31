@@ -109,6 +109,10 @@ func TestLineasPisadas(t *testing.T) {
 	compararLineas(t, "guiones pegados", cobLineas(t, caminoLineas(10, 20.5, 47, 20.5), Identidad, g), banda(7, 50, 17.5, 23.5))
 	g = Estilo{Ancho: 0.5, Inglete: 10, Guiones: []float64{5, 0}}
 	compararLineas(t, "sin huecos", cobLineas(t, caminoLineas(10, 20.5, 50, 20.5), Identidad, g), banda(10, 50, 20.25, 20.75))
+	g = Estilo{Ancho: 0.4, Inglete: 10, Guiones: []float64{5, 3}}
+	compararLineas(t, "m l h con guiones", cobLineas(t, cerrada, Identidad, g), exactaLineas(func(x, y float64) bool {
+		return y > 20.3 && y < 20.7 && x > 10 && x < 50 && (math.Mod(x-10, 8) < 5 || math.Mod(90-x, 8) < 5)
+	}))
 	cruz := caminoLineas(10, 30.5, 50, 30.5)
 	cruz.Mover(30.5, 10)
 	cruz.Linea(30.5, 50)

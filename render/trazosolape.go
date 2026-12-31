@@ -222,6 +222,51 @@ func convexa(p []float64) bool {
 	return izq != der && cambios <= 2
 }
 
+// guionesEnEsquina dice si dos guiones seguidos, a un lado y otro de una esquina o del cierre, pueden tocarse. enteras son las
+// líneas sin cortar.
+func guionesEnEsquina(enteras, guiones []Polilinea, ancho float64) bool {
+	dobla := func(a, b []float64) bool { // de a, que acaba, a b, que empieza cerca
+		n := len(a)
+		if n < 4 || len(b) < 4 {
+			return n >= 2 && len(b) >= 2 && math.Hypot(b[0]-a[n-2], b[1]-a[n-1]) < ancho
+		}
+		if math.Hypot(b[0]-a[n-2], b[1]-a[n-1]) >= ancho {
+			return false
+		}
+		ax, ay, bx, by := a[n-2]-a[n-4], a[n-1]-a[n-3], b[2]-b[0], b[3]-b[1]
+		c, d := ax*by-ay*bx, ax*bx+ay*by
+		return d < 0 || c*c > 0.1*d*d
+	}
+	for i := 1; i < len(guiones); i++ {
+		if dobla(guiones[i-1].P, guiones[i].P) {
+			return true
+		}
+	}
+	for _, p := range enteras {
+		if !p.Cerrada || len(p.P) < 4 {
+			continue
+		}
+		if len(p.P) == 4 {
+			return true // ida y vuelta
+		}
+		// El que sale del principio y el que llega a él, si los hay.
+		var sale, llega []float64
+		for _, g := range guiones {
+			q := g.P
+			if q[0] == p.P[0] && q[1] == p.P[1] {
+				sale = q
+			}
+			if sale != nil && math.Hypot(q[len(q)-2]-p.P[0], q[len(q)-1]-p.P[1]) < ancho {
+				llega = q
+			}
+		}
+		if sale != nil && llega != nil && dobla(llega, sale) {
+			return true
+		}
+	}
+	return false
+}
+
 // guionesPegados dice si los guiones de un trazo pueden tocarse unos a otros.
 func guionesPegados(e Estilo, ancho float64) bool {
 	n := len(e.Guiones)
