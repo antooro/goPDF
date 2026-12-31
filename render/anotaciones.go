@@ -8,22 +8,31 @@ import "gopdf/pdf"
 
 // Bits de /F que las quitan de la pantalla (tabla 165).
 const (
-	anotOculta   = 1 << 1 // Hidden
-	anotSinVista = 1 << 5 // NoView: solo se imprime
+	anotInvisible = 1 << 0 // Invisible: si no es de un tipo conocido
+	anotOculta    = 1 << 1 // Hidden
+	anotSinGiro   = 1 << 4 // NoRotate
+	anotSinVista  = 1 << 5 // NoView: solo se imprime
 )
+
+// anotConocida: los tipos de la norma (tabla 169).
+var anotConocida = map[pdf.Name]bool{"Text": true, "Link": true, "FreeText": true, "Line": true, "Square": true, "Circle": true, "Polygon": true,
+	"PolyLine": true, "Highlight": true, "Underline": true, "Squiggly": true, "StrikeOut": true, "Stamp": true, "Caret": true, "Ink": true,
+	"Popup": true, "FileAttachment": true, "Sound": true, "Movie": true, "Widget": true, "Screen": true, "PrinterMark": true, "TrapNet": true,
+	"Watermark": true, "3D": true, "Redact": true, "RichMedia": true, "Projection": true}
 
 // anotaciones dibuja las de la página. it, recién creado sobre el lienzo de la página, con su CTM.
 func (it *Interprete) anotaciones(p *pdf.Pagina) {
 	for _, o := range it.doc.Arr(p.Dict["Annots"]) {
 		if a := it.doc.Dic(o); a != nil {
-			it.anotacion(a)
+			it.anotacion(a, p.Rotate)
 		}
 	}
 }
 
-func (it *Interprete) anotacion(a pdf.Dict) {
+func (it *Interprete) anotacion(a pdf.Dict, giro int) {
 	d := it.doc
-	if f, _ := pdf.Int(d.Resolver(a["F"])); f&(anotOculta|anotSinVista) != 0 {
+	f, _ := pdf.Int(d.Resolver(a["F"]))
+	if f&(anotOculta|anotSinVista) != 0 || f&anotInvisible != 0 && !anotConocida[d.Nombre(a["Subtype"])] {
 		return
 	}
 	if d.Nombre(a["Subtype"]) == "Popup" { // la ventana de una nota: solo existe abierta, en un lector interactivo
@@ -36,9 +45,20 @@ func (it *Interprete) anotacion(a pdf.Dict) {
 	if s == nil {
 		// Con /AP que no dice nada para su estado, no hay nada que dibujar.
 		if a["AP"] == nil {
-			if s = aparienciaPropia(d, a); s != nil {
+			if d.Nombre(a["Subtype"]) == "Widget" {
+				s = it.aparienciaCampo(a)
+			} else {
+				s = aparienciaPropia(d, a)
+			}
+			if s != nil {
 				it.formulario(s, nil)
 			}
+		}
+		return
+	}
+	if rehacerCampo(d, a, s) {
+		if s = it.aparienciaCampo(a); s != nil {
+			it.formulario(s, nil)
 		}
 		return
 	}
@@ -50,6 +70,20 @@ func (it *Interprete) anotacion(a pdf.Dict) {
 		return
 	}
 	previo := it.gs.CTM
+	if f&anotSinGiro != 0 && giro != 0 {
+		// No gira con la página: queda derecha, con su esquina de arriba a la izquierda donde estaba.
+		r := norm([4]float64(d.Nums(a["Rect"])[:4]))
+		var g Matriz
+		switch giro {
+		case 90:
+			g = Matriz{0, 1, -1, 0, 0, 0}
+		case 180:
+			g = Matriz{-1, 0, 0, -1, 0, 0}
+		default:
+			g = Matriz{0, -1, 1, 0, 0, 0}
+		}
+		m = m.Mul(Matriz{1, 0, 0, 1, -r[0], -r[3]}).Mul(g).Mul(Matriz{1, 0, 0, 1, r[0], r[3]})
+	}
 	it.gs.CTM = m.Mul(previo)
 	it.formulario(s, nil)
 	it.gs.CTM = previo
