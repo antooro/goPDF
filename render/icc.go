@@ -1,8 +1,10 @@
 package render
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
+	"slices"
 	"sync"
 
 	"gopdf/pdf"
@@ -17,6 +19,93 @@ type esICC struct {
 	matriz [9]float32   // RGB: a sRGB lineal
 	tabla  []float32    // tabla de colores ya en sRGB, si va por tabla; el último componente es el que más corre
 	lados  [4]int
+
+	otros *otrosICC // para los demás propósitos; nil si dan lo mismo
+}
+
+// Propósitos del color (8.6.5.8). Sin decir ninguno, el colorimétrico relativo.
+const (
+	intentoRelativo = iota
+	intentoPerceptual
+	intentoSaturacion
+	intentoAbsoluto
+)
+
+func leerIntento(n pdf.Name) uint8 {
+	switch n {
+	case "Perceptual":
+		return intentoPerceptual
+	case "Saturation":
+		return intentoSaturacion
+	case "AbsoluteColorimetric":
+		return intentoAbsoluto
+	}
+	return intentoRelativo
+}
+
+// tablasICC: la tabla de cada propósito y, si no está, las que valen en su lugar.
+var tablasICC = [4][]string{{"A2B1", "A2B0"}, {"A2B0", "A2B1"}, {"A2B2", "A2B0", "A2B1"}, {"A2B1", "A2B0"}}
+
+// otrosICC: un perfil con tablas distintas para los demás propósitos, que se leen si hacen falta.
+type otrosICC struct {
+	b   []byte
+	una [4]sync.Once
+	e   [4]EspacioColor
+}
+
+func cambiaConIntento(e EspacioColor) bool {
+	switch v := e.(type) {
+	case *esICC:
+		return v.otros != nil
+	case *esIndexado:
+		return cambiaConIntento(v.base)
+	case *esSeparacion:
+		return cambiaConIntento(v.alt)
+	}
+	return false
+}
+
+// conIntento da el espacio e como se ve con el propósito i: solo cambian los perfiles con una tabla para cada uno.
+func conIntento(e EspacioColor, i uint8) EspacioColor {
+	if i == 0 {
+		return e
+	}
+	switch v := e.(type) {
+	case *esICC:
+		if o := v.otros; o != nil {
+			o.una[i].Do(func() {
+				o.e[i] = e
+				t := func(i uint8) []byte {
+					for _, n := range tablasICC[i] {
+						if t := etiquetaICC(o.b, n); t != nil {
+							return t
+						}
+					}
+					return nil
+				}
+				if i != intentoAbsoluto && bytes.Equal(t(i), t(intentoRelativo)) {
+					return
+				}
+				if p := leerICCCon(o.b, v.n, i); p != nil {
+					o.e[i] = p
+				}
+			})
+			return o.e[i]
+		}
+	case *esIndexado:
+		if b := conIntento(v.base, i); b != v.base {
+			c := *v
+			c.base = b
+			return &c
+		}
+	case *esSeparacion:
+		if a := conIntento(v.alt, i); a != v.alt {
+			c := *v
+			c.alt = a
+			return &c
+		}
+	}
+	return e
 }
 
 // curvaICC: una curva muestreada en [0, 1].
@@ -51,13 +140,8 @@ func codificarSRGB(t *[1<<14 + 1]float32, v float32) float32 {
 	return t[i] + (t[i+1]-t[i])*(v-float32(i))
 }
 
-func (e *esICC) N() int { return e.n }
-func (e *esICC) Inicial() []float64 {
-	if e.n == 4 {
-		return []float64{0, 0, 0, 1}
-	}
-	return make([]float64, e.n)
-}
+func (e *esICC) N() int             { return e.n }
+func (e *esICC) Inicial() []float64 { return make([]float64, e.n) } // también con tintas (8.6.8)
 
 func (e *esICC) RGB(c []float64) (float32, float32, float32) {
 	var v [4]float32
@@ -142,7 +226,9 @@ func espacioICC(d *pdf.Doc, s *pdf.Stream, n int) EspacioColor {
 	}
 	var e EspacioColor
 	if b, _ := pdf.DecodificarAcotado(s, d); len(b) > 132 {
-		if p := leerICC(b, n); p != nil {
+		if n == 3 && string(b[16:20]) == "Lab " && string(b[36:40]) == "acsp" {
+			e = labICC(d, s)
+		} else if p := leerICC(b, n); p != nil {
 			e = p.simple()
 		}
 	}
@@ -152,6 +238,15 @@ func espacioICC(d *pdf.Doc, s *pdf.Stream, n int) EspacioColor {
 	}
 	d.Aparte.Store(s, e)
 	return e
+}
+
+// labICC: un perfil cuyos valores son ya L*a*b*. Sin /Range, de 0 a 1 como en todos.
+func labICC(d *pdf.Doc, s *pdf.Stream) EspacioColor {
+	e := esLab{rango: [6]float64{0, 1, 0, 1, 0, 1}}
+	if r := d.Nums(s.Dict["Range"]); len(r) >= 6 {
+		copy(e.rango[:], r)
+	}
+	return e.conBlanco([3]float64{0.9642, 1, 0.8249})
 }
 
 // simple devuelve esRGB o esGray si el perfil da lo mismo que ellos, o el propio perfil.
@@ -187,25 +282,30 @@ func absF(v float32) float32 { return max(v, -v) }
 // d50ASRGB: de XYZ con el blanco D50 (el de los perfiles) a sRGB lineal.
 var d50ASRGB = [9]float64{3.1338561, -1.6168667, -0.4906146, -0.9787684, 1.9161415, 0.0334540, 0.0719453, -0.2289914, 1.4052427}
 
-func leerICC(b []byte, n int) *esICC {
+func etiquetaICC(b []byte, nombre string) []byte {
+	be := binary.BigEndian
+	nt := int(min(be.Uint32(b[128:]), 200))
+	for i := 0; i < nt && 144+12*i <= len(b); i++ {
+		t := b[132+12*i:]
+		if string(t[:4]) == nombre {
+			o, l := uint64(be.Uint32(t[4:])), uint64(be.Uint32(t[8:]))
+			if o+l > uint64(len(b)) || l < 12 {
+				return nil
+			}
+			return b[o : o+l]
+		}
+	}
+	return nil
+}
+
+func leerICC(b []byte, n int) *esICC { return leerICCCon(b, n, intentoRelativo) }
+
+func leerICCCon(b []byte, n int, intento uint8) *esICC {
 	if string(b[36:40]) != "acsp" {
 		return nil
 	}
 	be := binary.BigEndian
-	etiqueta := func(nombre string) []byte {
-		nt := int(min(be.Uint32(b[128:]), 200))
-		for i := 0; i < nt && 144+12*i <= len(b); i++ {
-			t := b[132+12*i:]
-			if string(t[:4]) == nombre {
-				o, l := uint64(be.Uint32(t[4:])), uint64(be.Uint32(t[8:]))
-				if o+l > uint64(len(b)) || l < 12 {
-					return nil
-				}
-				return b[o : o+l]
-			}
-		}
-		return nil
-	}
+	etiqueta := func(nombre string) []byte { return etiquetaICC(b, nombre) }
 	e := &esICC{n: n}
 	datos, pcs := string(b[16:20]), string(b[20:24])
 	if pcs != "XYZ " && pcs != "Lab " {
@@ -214,10 +314,8 @@ func leerICC(b []byte, n int) *esICC {
 	if datos != map[int]string{1: "GRAY", 3: "RGB ", 4: "CMYK"}[n] {
 		return nil
 	}
-	if n == 1 {
-		if e.curvas[0], _ = leerCurvaICC(etiqueta("kTRC")); e.curvas[0] == nil {
-			return nil
-		}
+	if e.curvas[0], _ = leerCurvaICC(etiqueta("kTRC")); n == 1 && e.curvas[0] != nil {
+		e.curvas[0].sinNegro()
 		if pcs == "Lab " { // la curva da L*
 			for i, v := range e.curvas[0] {
 				_, y, _ := labAXYZ(100*float64(v), 0, 0)
@@ -226,16 +324,30 @@ func leerICC(b []byte, n int) *esICC {
 		}
 		return e
 	}
-	// La colorimétrica relativa, que es la de un PDF que no dice otra cosa; si no, la perceptual.
-	for _, nombre := range []string{"A2B1", "A2B0"} {
+	// El absoluto enseña el papel: su blanco no se lleva al de la pantalla, ni su negro. El de una pantalla de la versión 2 no
+	// cuenta: lo suyo ya está adaptado a él.
+	papel := [3]float64{1, 1, 1}
+	if w := etiqueta("wtpt"); len(w) >= 20 && (b[8] >= 4 || string(b[12:16]) != "mntr") {
+		for i, v := range [3]float64{0.9642, 1, 0.8249} {
+			papel[i] = recortar(float64(int32(be.Uint32(w[8+4*i:])))/65536/v, 0, 2)
+		}
+	}
+	var absoluto *[3]float64
+	if intento == intentoAbsoluto {
+		absoluto = &papel
+	}
+	for _, nombre := range tablasICC[intento] {
 		if t := etiqueta(nombre); t != nil {
-			if e.leerTabla(t, etiqueta("B2A0"), pcs == "Lab ") {
+			if e.leerTabla(t, etiqueta("B2A0"), pcs == "Lab ", absoluto) {
+				if intento == intentoRelativo {
+					e.otros = &otrosICC{b: b}
+				}
 				return e
 			}
 			*e = esICC{n: n}
 		}
 	}
-	if n != 3 || pcs != "XYZ " {
+	if n != 3 || pcs != "XYZ " || intento != intentoRelativo {
 		return nil
 	}
 	var m [9]float64
@@ -244,6 +356,7 @@ func leerICC(b []byte, n int) *esICC {
 		if e.curvas[i], _ = leerCurvaICC(etiqueta(c + "TRC")); e.curvas[i] == nil || len(x) < 20 {
 			return nil
 		}
+		e.curvas[i].sinNegro()
 		for j := range 3 {
 			m[3*j+i] = float64(int32(be.Uint32(x[8+4*j:]))) / 65536
 		}
@@ -332,6 +445,39 @@ func leerCurvaICC(b []byte) (*curvaICC, int) {
 	return nil, 0
 }
 
+// afinarEje pone f pasos donde había uno en el eje de l nodos cuyos vecinos están a salto valores.
+func afinarEje(v []float64, l, salto, f int) []float64 {
+	r := make([]float64, 0, len(v)/l*((l-1)*f+1))
+	for ; len(v) > 0; v = v[l*salto:] {
+		for i := range (l-1)*f + 1 {
+			k := min(i/f, l-2)
+			p := float64(i-k*f) / float64(f)
+			a, b := v[k*salto:(k+1)*salto], v[(k+1)*salto:(k+2)*salto]
+			for j := range a {
+				r = append(r, a[j]+(b[j]-a[j])*p)
+			}
+		}
+	}
+	return r
+}
+
+// sinNegro lleva a cero lo que da la curva sin luz: el negro del perfil, al de la pantalla, como en las tablas.
+func (c *curvaICC) sinNegro() {
+	if n := min(c[0], 0.2); n > 0 {
+		for i, v := range c {
+			c[i] = max(v-n, 0) / (1 - n)
+		}
+	}
+}
+
+func curvaRecta() *curvaICC {
+	c := new(curvaICC)
+	for i := range c {
+		c[i] = float32(i) / pasosICC
+	}
+	return c
+}
+
 func labAXYZ(l, a, b float64) (x, y, z float64) {
 	g := func(t float64) float64 {
 		if t > 6.0/29 {
@@ -347,7 +493,7 @@ func labAXYZ(l, a, b float64) (x, y, z float64) {
 const maxNodosICC = 1 << 21
 
 // leerTabla lee una etiqueta A2B (mft1, mft2 o mAB) y deja la tabla ya en sRGB. inversa es la B2A, si hay.
-func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
+func (e *esICC) leerTabla(t, inversa []byte, lab bool, absoluto *[3]float64) bool {
 	be := binary.BigEndian
 	if len(t) < 32 || int(t[8]) != e.n || t[9] != 3 {
 		return false
@@ -419,7 +565,11 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 			}
 			return true
 		}
-		if oC == 0 || oA == 0 || uint64(oC)+20 > uint64(len(t)) || !curvas(oA, e.curvas[:e.n]) || !curvas(oB, salida[:]) {
+		if !curvas(oB, salida[:]) {
+			return false
+		}
+		sinTabla := oC == 0 && e.n == 3
+		if !sinTabla && (oC == 0 || oA == 0 || uint64(oC)+20 > uint64(len(t)) || !curvas(oA, e.curvas[:e.n])) {
 			return false
 		}
 		if oM != 0 && !curvas(oM, medio[:]) {
@@ -432,6 +582,14 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 			for i := range 12 {
 				mat = append(mat, float64(int32(be.Uint32(t[int(oMat)+4*i:])))/65536)
 			}
+		}
+		if sinTabla { // solo curvas y matriz: los nodos son los propios valores
+			for d := range e.n {
+				e.curvas[d] = curvaRecta()
+				lado(d, 2)
+			}
+			valor = func(i int) float64 { return float64(i / 3 >> (2 - i%3) & 1) }
+			break
 		}
 		for d := range e.n {
 			if !lado(d, int(t[int(oC)+d])) {
@@ -450,6 +608,24 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 		}
 	default:
 		return false
+	}
+	// La tabla guarda colores ya de pantalla, e interpolar entre ellos solo se parece a hacerlo entre los suyos si los nodos están
+	// cerca: una con muy pocos se afina antes.
+	if fin, pocos := [5]int{1: 256, 3: 32, 4: 12}[e.n], [5]int{1: 128, 3: 9, 4: 5}[e.n]; slices.Max(e.lados[:e.n]) <= pocos {
+		v := make([]float64, 3*nodos)
+		for i := range v {
+			v[i] = valor(i)
+		}
+		salto := 3
+		for d := e.n - 1; d >= 0; d-- {
+			l := e.lados[d]
+			f := fin / (l - 1)
+			v = afinarEje(v, l, salto, f)
+			e.lados[d] = (l-1)*f + 1
+			salto *= e.lados[d]
+		}
+		nodos = salto / 3
+		valor = func(i int) float64 { return v[i] }
 	}
 	// Los nodos, a XYZ.
 	xyz := make([]float64, 3*nodos)
@@ -502,6 +678,12 @@ func (e *esICC) leerTabla(t, inversa []byte, lab bool) bool {
 		negro = q
 	}
 	negro = recortar(negro, 0, 0.2)
+	if absoluto != nil {
+		negro = 0
+		for i := range xyz {
+			xyz[i] *= absoluto[i%3]
+		}
+	}
 	e.tabla = make([]float32, 3*nodos)
 	blanco := [3]float64{0.9642, 1, 0.8249}
 	for k := range nodos {

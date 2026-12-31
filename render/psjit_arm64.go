@@ -408,7 +408,10 @@ func (tr *traductor) plantilla(p *plantillaPS, ent []valorJ, j int) []valorJ {
 			k64, km64 := cj.konst(64), cj.konst(uint64(0xFFFFFFFFFFFFFFC0))
 			s = cj.sel(cj.op2(vCMGT, s, k64), k64, s)
 			s = cj.sel(cj.op2(vCMGT, km64, s), km64, s)
-			r.f = cj.op1(vSCVTF, cj.op2(vSSHL, ent64(in.a), s))
+			// 32 bits, sin signo al desplazarlos; el resultado, con él.
+			x := cj.op2(vSSHL, cj.op2(vAND, ent64(in.a), cj.konst(math.MaxUint32)), s)
+			x = cj.op2(vSSHL, cj.op2(vSSHL, x, cj.konst(32)), cj.konst(uint64(0xFFFFFFFFFFFFFFE0)))
+			r.f = cj.op1(vSCVTF, x)
 		default:
 			tr.fallo = true
 			return nil

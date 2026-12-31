@@ -30,6 +30,9 @@ func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
 	}
 	o = d.Resolver(o)
 	if arr, ok := o.(pdf.Array); ok {
+		if len(arr) == 1 {
+			return leerFuncion(d, arr[0], prof+1, quedan)
+		}
 		fs := make([]Funcion, 0, len(arr))
 		for _, x := range arr {
 			f := leerFuncion(d, x, prof+1, quedan)
@@ -54,6 +57,9 @@ func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
 	tipo, _ := pdf.Int(d.Resolver(dic["FunctionType"]))
 	dom := d.Nums(dic["Domain"])
 	rng := d.Nums(dic["Range"])
+	if len(dom) < 2 {
+		return nil // es obligatorio
+	}
 	switch tipo {
 	case 0:
 		if st == nil {
@@ -69,6 +75,9 @@ func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
 		if len(c1) == 0 {
 			c1 = []float64{1}
 		}
+		if len(c0) != len(c1) {
+			return nil
+		}
 		n, _ := d.Num(dic["N"])
 		return &funcExp{dom: dom, rng: rng, c0: c0, c1: c1, n: n}
 	case 3:
@@ -78,14 +87,18 @@ func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
 			if f == nil {
 				return nil
 			}
+			if len(fs) > 0 && f.NumSalidas() != fs[0].NumSalidas() {
+				return nil
+			}
 			fs = append(fs, f)
 		}
-		if len(fs) == 0 {
+		limites, enc := d.Nums(dic["Bounds"]), d.Nums(dic["Encode"])
+		if len(fs) == 0 || len(limites) != len(fs)-1 || len(enc) < 2*len(fs) || !slices.IsSorted(limites) {
 			return nil
 		}
-		return &funcCosida{dom: dom, rng: rng, fs: fs, limites: d.Nums(dic["Bounds"]), enc: d.Nums(dic["Encode"])}
+		return &funcCosida{dom: dom, rng: rng, fs: fs, limites: limites, enc: enc}
 	case 4:
-		if st == nil {
+		if st == nil || len(rng) < 2 {
 			return nil
 		}
 		b, err := pdf.DecodificarAcotado(st, d)
@@ -115,7 +128,7 @@ func (f *funcArray) Eval(in, out []float64) {
 }
 
 func recortar(x, a, b float64) float64 {
-	if x < a {
+	if !(x >= a) { // también lo que no es un número
 		return a
 	}
 	if x > b {
@@ -208,6 +221,9 @@ type funcMuestreada struct {
 	muestras           []float64
 }
 
+// maxMuestras de una función de tipo 0, y maxMuestrasVacias: las que puede tener si le faltan datos.
+const maxMuestras, maxMuestrasVacias = 1 << 26, 1 << 20
+
 func leerMuestreada(d *pdf.Doc, st *pdf.Stream, dom, rng []float64) Funcion {
 	dic := st.Dict
 	tam := []int{}
@@ -220,7 +236,7 @@ func leerMuestreada(d *pdf.Doc, st *pdf.Stream, dom, rng []float64) Funcion {
 		return nil
 	}
 	bps, _ := pdf.Int(d.Resolver(dic["BitsPerSample"]))
-	if bps <= 0 {
+	if !bitsValidos(bps, 1, 32) {
 		return nil
 	}
 	enc := d.Nums(dic["Encode"])
@@ -240,13 +256,13 @@ func leerMuestreada(d *pdf.Doc, st *pdf.Stream, dom, rng []float64) Funcion {
 	}
 	total := n
 	for _, t := range tam[:m] {
-		if t <= 0 {
+		if t <= 0 || t > maxMuestras/total {
 			return nil
 		}
 		total *= t
-		if total > 1<<26 {
-			return nil
-		}
+	}
+	if total > maxMuestrasVacias && total*bps > 8*len(datos) {
+		return nil // casi todo sería relleno
 	}
 	mu := make([]float64, total)
 	maxv := math.Pow(2, float64(bps)) - 1

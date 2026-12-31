@@ -64,11 +64,43 @@ func (c *Color) fijar(esp EspacioColor, v []float64) {
 	c.r, c.g, c.b = esp.RGB(v)
 }
 
-func (c *Color) actualizar() {
-	if c.Esp == nil || c.Esp.N() == 0 || len(c.C) < c.Esp.N() {
+// fijarColor pone en col, sin cambiarle el espacio, el color de componentes v.
+func (it *Interprete) fijarColor(col *Color, v []float64) {
+	e := col.Esp
+	if !cambiaConIntento(e) {
+		col.fijar(e, v)
 		return
 	}
-	c.r, c.g, c.b = c.Esp.RGB(c.C)
+	// Se guardan por si el propósito cambia antes de pintar. De una pieza grande, para no pedir memoria en cada color.
+	if len(it.componentes) < len(v) {
+		it.componentes = make([]float64, 512)
+	}
+	n := copy(it.componentes, v)
+	*col = Color{Esp: e, C: it.componentes[:n:n]}
+	it.componentes = it.componentes[n:]
+	col.actualizar(it.gs.Intento)
+}
+
+// actualizar rehace el color con el propósito i a partir de sus componentes, si las tiene.
+func (c *Color) actualizar(i uint8) {
+	e := c.Esp
+	if p, ok := e.(esPatron); ok {
+		e = p.base
+	}
+	if e == nil || e.N() == 0 || len(c.C) < e.N() {
+		return
+	}
+	c.r, c.g, c.b = conIntento(e, i).RGB(c.C)
+}
+
+// ponerIntento: el propósito vale para lo que se pinte desde ahora, también con los colores ya puestos (8.6.5.8).
+func (it *Interprete) ponerIntento(n pdf.Name) {
+	gs := &it.gs
+	if i := leerIntento(n); i != gs.Intento {
+		gs.Intento = i
+		gs.Relleno.actualizar(i)
+		gs.Trazo.actualizar(i)
+	}
 }
 
 // Estado gráfico.
@@ -85,7 +117,8 @@ type Estado struct {
 	AlfaT      float32
 	Modo       Fusion
 	Mascara    *Cobertura
-	SinTK      bool // /TK false (ver letraspisadas.go)
+	Intento    uint8 // el propósito del color (ver conIntento)
+	SinTK      bool  // /TK false (ver letraspisadas.go)
 	Texto      EstadoTexto
 }
 
@@ -175,7 +208,8 @@ type Interprete struct {
 	numsOp     [6]float64  // operandos numéricos del operador en curso (ver operador)
 	// Último espacio de color con nombre (cs/CS) y última fuente (Tf): en el contenido se repiten
 	// seguidos y así no se buscan otra vez en los recursos ni en las cachés compartidas.
-	ultCs struct {
+	componentes []float64 // ver fijarColor
+	ultCs       struct {
 		nombre []byte
 		esp    EspacioColor
 		ini    []float64
@@ -197,7 +231,7 @@ type Interprete struct {
 	// it.tr cuando hace falta su geometría.
 	soloEstado     bool
 	recorteCortado bool // se ha estrechado un recorte con recCortado
-	// colorFijo: dentro de un glifo Type 3 que empieza con d1 (solo da la forma), los colores no cuentan.
+	// colorFijo: dentro de un glifo Type 3 que empieza con d1, o de un patrón sin color, los colores no cuentan.
 	colorFijo bool
 	prefijo   []*parteTrazado
 	reinicios int // trazados acabados (finTrazado)
@@ -670,13 +704,16 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 					o = ops[len(ops)-1].o
 				}
 				esp := it.c.espacio(it.doc, o, it.recursos)
+				if !espacioValido(it.doc, o, it.recursos, esp) {
+					return
+				}
 				col = Color{Esp: esp, C: esp.Inicial()}
 				if ops[len(ops)-1].t == tNombre {
 					u.nombre = append(u.nombre[:0], ops[len(ops)-1].s...)
 					u.esp, u.ini = esp, col.C
 				}
 			}
-			col.actualizar()
+			col.actualizar(gs.Intento)
 			if op[0] == 'c' {
 				gs.Relleno = col
 			} else {
@@ -689,19 +726,29 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			col = &gs.Trazo
 		}
 		if len(ops) > 0 && ops[len(ops)-1].t == tNombre {
+			pe, ok := col.Esp.(esPatron)
+			if !ok {
+				return // solo hay patrones en el espacio /Pattern
+			}
 			col.Patron = it.patron(pdf.Name(ops[len(ops)-1].s))
 			ops = ops[:len(ops)-1]
-			if pe, ok := col.Esp.(esPatron); ok && pe.base != nil {
+			if pe.base != nil {
 				v := []float64{}
 				for _, o := range ops {
 					if o.t == tNum {
 						v = append(v, o.n)
 					}
 				}
-				if len(v) >= pe.base.N() {
-					col.C = v
-					col.r, col.g, col.b = pe.base.RGB(v)
+				if len(v) < pe.base.N() {
+					if p := col.Patron; p != nil && p.Tipo != 2 {
+						if pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"])); pt == 2 {
+							col.Patron = nil // le falta el color
+						}
+					}
+					return
 				}
+				col.C = v
+				col.r, col.g, col.b = conIntento(pe.base, gs.Intento).RGB(v)
 			}
 			return
 		}
@@ -714,7 +761,7 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			}
 		}
 		if col.Esp != nil && len(v) >= col.Esp.N() && col.Esp.N() > 0 {
-			col.fijar(col.Esp, v[len(v)-col.Esp.N():])
+			it.fijarColor(col, v[len(v)-col.Esp.N():])
 		}
 	}
 }
@@ -892,7 +939,11 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		if len(ops) >= 1 && ops[len(ops)-1].t == tNombre {
 			it.estadoExterno(pdf.Name(ops[len(ops)-1].s))
 		}
-	case "i", "ri":
+	case "ri":
+		if len(ops) >= 1 && ops[len(ops)-1].t == tNombre {
+			it.ponerIntento(pdf.Name(ops[len(ops)-1].s))
+		}
+	case "i":
 	// ------------------------------------------------ color
 	case "g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "scn", "SC", "SCN":
 		if !it.colorFijo {
@@ -1727,6 +1778,9 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 		return
 	}
 	gs := &it.gs
+	if n := d.Nombre(ext["RI"]); n != "" {
+		it.ponerIntento(n)
+	}
 	for k, v := range ext {
 		if it.soloAlfa && k == "BM" {
 			continue

@@ -1,6 +1,11 @@
 package render
 
-import "slices"
+import (
+	"bytes"
+	"slices"
+
+	"gopdf/pdf"
+)
 
 // Operadores vivos de un trozo.
 //
@@ -53,7 +58,7 @@ func codigoTrazado(n string) uint8 { return uint8(slices.Index(nombresOp, n)) }
 
 func init() {
 	for c, l := range map[claseOp][]string{
-		clNada:      {"Do", "sh", "i", "ri", "MP", "DP", "BX", "EX"},
+		clNada:      {"Do", "sh", "i", "MP", "DP", "BX", "EX"},
 		clTodo:      {"W", "W*", "BMC", "BDC", "EMC", "Tr", "d0", "d1"},
 		clTraza:     {"m", "l", "c", "v", "y", "h", "re"},
 		clAcaba:     {"b", "B", "b*", "B*", "f", "F", "f*", "n", "s", "S"},
@@ -87,8 +92,8 @@ func init() {
 
 // buscarVivas deja en t.vivas, en orden, los operadores que hay que ejecutar para tener el estado del final del
 // trozo; t.podado es falso si hay que recorrerlo entero.
-func (t *fichas) buscarVivas() {
-	t.vivas, t.podado = t.vivas[:0], false
+func (t *fichas) buscarVivas(b []byte) {
+	t.vivas, t.espacios, t.podado = t.vivas[:0], t.espacios[:0], false
 	// Lo que ya fija entero algo de más adelante (sin que nada lo lea entre medias).
 	// punto: del trazado abierto solo cuenta su cola (punto actual, comienzo del subtrazado y última orden), que es lo
 	// que hay desde el último m o re (2: falta por encontrarlo). De uno ya acabado, solo dónde estaba el punto actual
@@ -141,10 +146,16 @@ func (t *fichas) buscarVivas() {
 			trazo = trazo || entero
 		case clEspRell:
 			vivo = !relleno
-			relleno = relleno || nx > 0
+			if vivo && nx > 0 {
+				t.anotarEspacio(b, int(o.x)-1)
+				relleno = true
+			}
 		case clEspTrazo:
 			vivo = !trazo
-			trazo = trazo || nx > 0
+			if vivo && nx > 0 {
+				t.anotarEspacio(b, int(o.x)-1)
+				trazo = true
+			}
 		case clCompRell:
 			vivo = !relleno
 		case clCompTrazo:
@@ -232,6 +243,31 @@ func (t *fichas) buscarVivas() {
 	t.podado = true
 }
 
+// anotarEspacio apunta el nombre, el operando x, de un cs que da por muertos los colores de antes: si ese espacio no vale, no lo
+// están (ver espaciosValen).
+func (t *fichas) anotarEspacio(b []byte, x int) {
+	if t.otros[x].t != tNombre {
+		return
+	}
+	n := t.operandoOtro(b, x).s
+	for _, v := range t.espacios {
+		if bytes.Equal(v, n) {
+			return
+		}
+	}
+	t.espacios = append(t.espacios, n)
+}
+
+func (it *Interprete) espaciosValen(l [][]byte) bool {
+	for _, n := range l {
+		o := pdf.Name(n)
+		if !espacioValido(it.doc, o, it.recursos, it.c.espacio(it.doc, o, it.recursos)) {
+			return false
+		}
+	}
+	return true
+}
+
 // sinVivas: recorrer siempre todos los operadores (para comparar).
 var sinVivas = false
 
@@ -247,7 +283,7 @@ func (it *Interprete) valenVivas(t *fichas) bool {
 			return false // un Q puede volver a él
 		}
 	}
-	return true
+	return it.espaciosValen(t.espacios)
 }
 
 // ejecutarVivas deja el estado como ejecutarFichas ejecutando solo los operadores vivos de t.

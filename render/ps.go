@@ -400,7 +400,7 @@ func ejecutarPS(prog []psItem, pila []valorPS, prof int) []valorPS {
 			}
 		case psCopy:
 			n := int(pop().v)
-			if n > 0 && n <= len(pila) {
+			if n > 0 && n <= len(pila) && len(pila)+n <= 1000 {
 				pila = append(pila, pila[len(pila)-n:]...)
 			}
 		case psIndex:
@@ -556,11 +556,12 @@ func psAplicar(op psOp, a, b float64, ea, eb bool) (float64, bool) {
 		}
 		return b2f((a != 0) != (b != 0)), false
 	case psBitshift:
-		s := int64(b)
-		if s >= 0 {
-			return float64(int64(a) << uint(s)), true
+		// Los enteros son de 32 bits, y a la derecha entran ceros.
+		if s, x := int64(b), uint32(int64(a)); s >= 0 {
+			return float64(int32(x << uint(s))), true
+		} else {
+			return float64(int32(x >> uint(-s))), true
 		}
-		return float64(int64(a) >> uint(-s)), true
 	}
 	return 0, false
 }

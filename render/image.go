@@ -17,9 +17,10 @@ import (
 )
 
 type imgClave struct {
-	s   *pdf.Stream
-	g   rejilla
-	por sustitutos
+	intento uint8 // ver conIntento
+	s       *pdf.Stream
+	g       rejilla
+	por     sustitutos
 }
 
 // imagenDec es una imagen decodificada (quizá reducida): RGBA no premultiplicado.
@@ -455,11 +456,25 @@ func (it *Interprete) decodificarImagen(s *pdf.Stream, g rejilla) *imagenDec {
 	defer it.pagadoUnaVez(time.Now())
 	c := it.c
 	k := claveImagen(it.doc, s, g, it.recursos)
+	if i := it.intentoImagen(s.Dict); i != 0 {
+		// Solo se distingue si el espacio cambia con él.
+		if e := c.espacio(it.doc, s.Dict["ColorSpace"], it.recursos); e != conIntento(e, i) {
+			k.intento = i
+		}
+	}
 	return unaVez(c, c.imagenes, k, func() *imagenDec { return it.decodificar(s, s.Dict, g, nil) }, func(img *imagenDec) {
 		if img != nil {
 			img.pag = c.pag
 		}
 	})
+}
+
+// intentoImagen: el propósito de una imagen es el suyo o, si no dice ninguno, el del estado (8.9.5.1).
+func (it *Interprete) intentoImagen(dic pdf.Dict) uint8 {
+	if n := it.doc.Nombre(dic["Intent"]); n != "" {
+		return leerIntento(n)
+	}
+	return it.gs.Intento
 }
 
 func (it *Interprete) entero(dic pdf.Dict, largo, corto pdf.Name) int {
@@ -504,7 +519,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			recursos = it.recursos
 		}
 		if cso != nil {
-			esp = it.c.espacio(d, abreviaturaEspacio(cso), recursos)
+			esp = conIntento(it.c.espacio(d, abreviaturaEspacio(cso), recursos), it.intentoImagen(dic))
 		}
 	}
 	dec := d.Nums(get("Decode", "D"))
@@ -653,9 +668,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		} else {
 			dmin[c], dmax[c] = 0, 1
 			if l, ok := esp.(esLab); ok {
-				if dmax[c] = 100; c > 0 {
-					dmin[c], dmax[c] = l.rangos()[2*c-2], l.rangos()[2*c-1]
-				}
+				dmin[c], dmax[c] = l.rango[2*c], l.rango[2*c+1]
 			}
 		}
 		if len(dec) >= 2*c+2 {

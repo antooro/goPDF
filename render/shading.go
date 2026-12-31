@@ -39,12 +39,14 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 	}
 	t, _ := pdf.Int(d.Resolver(dic["ShadingType"]))
 	s := &Sombreado{Tipo: t, Dict: dic, St: st}
-	s.Esp = it.c.espacio(d, dic["ColorSpace"], it.recursos)
+	s.Esp = conIntento(it.c.espacio(d, dic["ColorSpace"], it.recursos), it.gs.Intento)
 	if s.Esp == nil || s.Esp.N() == 0 {
 		s.Esp = esRGB{}
 	}
 	if fo := dic["Function"]; fo != nil {
-		s.F = it.c.funcion(d, fo)
+		if s.F = it.c.funcion(d, fo); s.F == nil || !salidasDe(s.F, s.Esp.N()) {
+			return nil
+		}
 		// Una función de tantas entradas como haga falta para el tipo; si no, el sombreado no vale.
 		entradas := 1
 		if t == 1 {
@@ -57,6 +59,18 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 	s.Caja = d.Nums(dic["BBox"])
 	s.Fondo = d.Nums(dic["Background"])
 	return s
+}
+
+// salidasDe dice si f da los n componentes de un color: ella sola, o una lista de n funciones de una salida.
+func salidasDe(f Funcion, n int) bool {
+	if l, ok := f.(*funcArray); ok {
+		for _, g := range l.fs {
+			if g.NumSalidas() != 1 {
+				return false
+			}
+		}
+	}
+	return f.NumSalidas() == n
 }
 
 // sombreado ejecuta el operador sh: pinta el sombreado en toda la zona recortada.
@@ -450,7 +464,7 @@ func (g *fuenteGradiente) parametro(u, v float64) (float64, bool) {
 	c := pdx*pdx + pdy*pdy - r0*r0
 	var cand [2]float64
 	nc := 0
-	if math.Abs(a) < 1e-12 {
+	if math.Abs(a) < 1e-12*(cdx*cdx+cdy*cdy+dr*dr) {
 		if b != 0 {
 			cand[0] = c / (2 * b)
 			nc = 1
@@ -491,6 +505,16 @@ func (g *fuenteGradiente) parametro(u, v float64) (float64, bool) {
 }
 
 // ---------------------------------------------------------------- mallas
+
+// bitsValidos: las medidas que admite la norma en mallas y tablas, entre a y b (tablas 38 y 81 a 84). Con
+// otras los datos no se pueden interpretar.
+func bitsValidos(n, a, b int) bool {
+	switch n {
+	case 1, 2, 4, 8, 12, 16, 24, 32:
+		return a <= n && n <= b
+	}
+	return false
+}
 
 // lectorBits lee enteros de n bits de un stream de malla.
 type lectorBits struct {
@@ -554,7 +578,7 @@ func (it *Interprete) mallaEnLienzo(sh *Sombreado, ctm Matriz, lim IRect) *Lienz
 	if sh.St == nil {
 		return nil
 	}
-	k := mallaClave{sh.St, ctm, lim}
+	k := mallaClave{sh.St, ctm, lim, it.gs.Intento}
 	it.c.mu.Lock()
 	l, ok := it.c.mallas[k]
 	if ok && l != nil {
@@ -578,6 +602,8 @@ type mallaClave struct {
 	s   *pdf.Stream
 	ctm Matriz
 	lim IRect
+
+	intento uint8
 }
 
 func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Lienzo {
@@ -600,7 +626,10 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 	if sh.F != nil {
 		ncomp = 1
 	}
-	if len(dec) < 4+2*ncomp || bpc <= 0 || bpcomp <= 0 || ncomp > maxTintas || sh.Esp.N() > maxTintas || sh.F != nil && sh.F.NumSalidas() > maxTintas {
+	if !bitsValidos(bpc, 1, 32) || !bitsValidos(bpcomp, 1, 16) || sh.Tipo != 5 && !bitsValidos(bpf, 2, 8) {
+		return nil
+	}
+	if len(dec) < 4+2*ncomp || ncomp > maxTintas || sh.Esp.N() > maxTintas || sh.F != nil && sh.F.NumSalidas() > maxTintas {
 		return nil
 	}
 	maxC := math.Pow(2, float64(bpc)) - 1
@@ -674,10 +703,11 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 			}
 		}
 	case 5:
+		bitsV := (2*bpc + ncomp*bpcomp + 7) &^ 7 // también aquí cada vértice ocupa octetos enteros
 		vpr, _ := pdf.Int(d.Resolver(dic["VerticesPerRow"]))
 		// Hacen falta dos filas enteras: con menos datos no hay ningún triángulo, y el número de vértices por fila es
 		// lo que diga el fichero.
-		if vpr < 2 || vpr > len(datos)*8/(2*max(1, 2*bpc+ncomp*bpcomp)) {
+		if vpr < 2 || vpr > len(datos)*8/(2*max(1, bitsV)) {
 			return nil
 		}
 		if ncomp <= 8 && vpr >= 64 && len(datos) > 1<<20 {
@@ -694,6 +724,7 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 					ok = false
 					break
 				}
+				lb.alinear()
 			}
 			if !ok {
 				break
@@ -1180,7 +1211,7 @@ func (s *fuenteFuncion) filaLote(fl FuncionLote, y, x0, x1 int, out []float32) {
 // del lienzo recorriendo todos los triángulos en orden (así se respeta que los posteriores tapen a los
 // anteriores), saltándose las filas de la malla que no tocan su franja.
 func mallaReticulaParalela(l *Lienzo, sh *Sombreado, datos []byte, vpr, bpc, bpcomp, ncomp int, dec []float64, ctm Matriz) {
-	bitsV := 2*bpc + ncomp*bpcomp
+	bitsV := (2*bpc + ncomp*bpcomp + 7) &^ 7
 	bitsFila := bitsV * vpr
 	filas := len(datos) * 8 / bitsFila
 	if filas < 2 {
@@ -1222,6 +1253,7 @@ func mallaReticulaParalela(l *Lienzo, sh *Sombreado, datos []byte, vpr, bpc, bpc
 			} else {
 				lb := &lectorBits{b: datos, pos: f * bitsFila}
 				for k := 0; k < vpr; k++ {
+					lb.alinear()
 					xr, _ := lb.leer(bpc)
 					yr, _ := lb.leer(bpc)
 					x, y := ctm.Aplicar(dec[0]+float64(xr)*ex, dec[2]+float64(yr)*ey)

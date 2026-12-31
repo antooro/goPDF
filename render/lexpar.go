@@ -30,8 +30,9 @@ type fichas struct {
 	otros    []otroOp
 	raros    []operando // ver otroOp
 	ops      []fichaOp
-	bi       bool    // hay una imagen en línea: no se usa este camino
-	vivas    []int32 // los operadores que cuentan para el estado final (ver vivas.go), si podado
+	bi       bool     // hay una imagen en línea: no se usa este camino
+	espacios [][]byte // los de los cs de vivas
+	vivas    []int32  // los operadores que cuentan para el estado final (ver vivas.go), si podado
 	podado   bool
 	w        bool // hay un recorte (W, W*): la pasada de estado necesita la geometría (ver interpar.go)
 }
@@ -325,7 +326,7 @@ func leerFichas(b []byte, ini, para int, t *fichas) {
 		i = j
 	}
 	t.fin = i
-	t.buscarVivas()
+	t.buscarVivas(b)
 }
 
 // fuenteCont: el contenido entero (b) o un Flujo que aún se está descomprimiendo (f).
@@ -783,7 +784,7 @@ func (it *Interprete) operadorNums(op uint8, v []float64) {
 	case numSC:
 		if col.Esp != nil {
 			if k := col.Esp.N(); k > 0 && n >= k {
-				col.fijar(col.Esp, v[n-k:])
+				it.fijarColor(col, v[n-k:])
 			}
 		}
 	case numF:

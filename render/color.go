@@ -157,13 +157,12 @@ func leerCal(d *pdf.Doc, o any, n int) EspacioColor {
 		e.curvas[i] = c
 	}
 	// A XYZ, el blanco al de sRGB, y de ahí a sRGB lineal.
-	aSRGB := [9]float64{3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570}
-	esc := [3]float64{0.9505 / k.w[0], 1 / k.w[1], 1.089 / k.w[2]}
+	aSRGB := blancoASRGB(k.w)
 	for i := range 3 {
 		for j := range 3 {
 			v := 0.0
 			for q := range 3 {
-				v += aSRGB[3*i+q] * esc[q] * k.m[3*j+q]
+				v += aSRGB[3*i+q] * k.m[3*j+q]
 			}
 			e.matriz[3*i+j] = float32(v)
 		}
@@ -182,11 +181,69 @@ func gammaSRGB(v float64) float32 {
 }
 func (esCMYK) Inicial() []float64 { return []float64{0, 0, 0, 1} }
 
-type esLab struct{ wp, rango []float64 }
+// esLab: rango son los límites de L*, los de a* y los de b*, y aRGB lleva de XYZ, con el blanco del espacio en (1, 1, 1), a sRGB lineal.
+type esLab struct {
+	rango [6]float64
+	aRGB  [9]float64
+}
+
+func leerLab(d *pdf.Doc, p pdf.Dict) esLab {
+	e := esLab{rango: [6]float64{0, 100, -100, 100, -100, 100}}
+	if r := d.Nums(p["Range"]); len(r) >= 4 {
+		copy(e.rango[2:], []float64{min(r[0], r[1]), max(r[0], r[1]), min(r[2], r[3]), max(r[2], r[3])})
+	}
+	w := [3]float64{0.9642, 1, 0.8249}
+	if v := d.Nums(p["WhitePoint"]); len(v) >= 3 && min(v[0], v[1], v[2]) > 0 {
+		copy(w[:], v)
+	}
+	return e.conBlanco(w)
+}
+
+func (e esLab) conBlanco(w [3]float64) esLab {
+	e.aRGB = blancoASRGB(w)
+	for i := range e.aRGB {
+		e.aRGB[i] *= w[i%3]
+	}
+	return e
+}
+
+// blancoASRGB: de XYZ con el blanco w a sRGB lineal, adaptando el blanco como los perfiles ICC (Bradford). Escalar X, Y y Z
+// por separado, que es más sencillo, tuerce los colores vivos.
+func blancoASRGB(w [3]float64) (m [9]float64) {
+	brad := [9]float64{0.8951, 0.2664, -0.1614, -0.7502, 1.7135, 0.0367, 0.0389, -0.0685, 1.0296}
+	inv := [9]float64{0.9869929, -0.1470543, 0.1599627, 0.4323053, 0.5183603, 0.0492912, -0.0085287, 0.0400428, 0.9684867}
+	d65 := [3]float64{0.9505, 1, 1.089}
+	var esc [9]float64
+	for i := range 3 {
+		var de, a float64
+		for j := range 3 {
+			de += brad[3*i+j] * w[j]
+			a += brad[3*i+j] * d65[j]
+		}
+		if !(de > 0) {
+			de, a = 1, 1
+		}
+		esc[4*i] = a / de
+	}
+	return por3(xyzASRGB, por3(inv, por3(esc, brad)))
+}
+
+var xyzASRGB = [9]float64{3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570}
+
+// por3 multiplica dos matrices de 3 x 3 por filas.
+func por3(a, b [9]float64) (m [9]float64) {
+	for i := range m {
+		for k := range 3 {
+			m[i] += a[i/3*3+k] * b[3*k+i%3]
+		}
+	}
+	return
+}
 
 func (esLab) N() int { return 3 }
 func (e esLab) RGB(c []float64) (float32, float32, float32) {
-	l, a, b := c[0], c[1], c[2]
+	// Lo que se sale del rango va al valor más cercano (8.6.5.4).
+	l, a, b := e.enRango(c[0], c[1], c[2])
 	fy := (l + 16) / 116
 	fx := fy + a/500
 	fz := fy - b/200
@@ -196,21 +253,20 @@ func (e esLab) RGB(c []float64) (float32, float32, float32) {
 		}
 		return 3 * (6.0 / 29) * (6.0 / 29) * (t - 4.0/29)
 	}
-	// El blanco del espacio es el blanco de sRGB (adaptación en XYZ).
-	x, y, z := 0.9505*g(fx), g(fy), 1.089*g(fz)
-	r := 3.2406*x - 1.5372*y - 0.4986*z
-	gg := -0.9689*x + 1.8758*y + 0.0415*z
-	bb := 0.0557*x - 0.2040*y + 1.0570*z
-	return gammaSRGB(r), gammaSRGB(gg), gammaSRGB(bb)
+	x, y, z := g(fx), g(fy), g(fz)
+	m := &e.aRGB
+	return gammaSRGB(m[0]*x + m[1]*y + m[2]*z), gammaSRGB(m[3]*x + m[4]*y + m[5]*z), gammaSRGB(m[6]*x + m[7]*y + m[8]*z)
 }
-func (esLab) Inicial() []float64 { return []float64{0, 0, 0} }
 
-// rangos: el de a* y el de b*.
-func (e esLab) rangos() []float64 {
-	if len(e.rango) >= 4 {
-		return e.rango
-	}
-	return []float64{-100, 100, -100, 100}
+// Inicial: ceros o, si no están en el rango, lo más cercano (8.6.8).
+func (e esLab) Inicial() []float64 {
+	l, a, b := e.enRango(0, 0, 0)
+	return []float64{l, a, b}
+}
+
+func (e *esLab) enRango(l, a, b float64) (float64, float64, float64) {
+	r := &e.rango
+	return recortar(l, r[0], r[1]), recortar(a, r[2], r[3]), recortar(b, r[4], r[5])
 }
 
 type esIndexado struct {
@@ -221,13 +277,7 @@ type esIndexado struct {
 
 func (esIndexado) N() int { return 1 }
 func (e *esIndexado) RGB(c []float64) (float32, float32, float32) {
-	i := int(c[0])
-	if i < 0 {
-		i = 0
-	}
-	if i > e.hival {
-		i = e.hival
-	}
+	i := max(0, min(int(c[0]+0.5), e.hival)) // un real se redondea (8.6.6.3)
 	n := e.base.N()
 	var buf [8]float64
 	comp := buf[:]
@@ -244,10 +294,10 @@ func (e *esIndexado) RGB(c []float64) (float32, float32, float32) {
 	}
 	if l, ok := e.base.(esLab); ok {
 		// Lab indexado: los bytes se escalan al rango.
-		r := l.rangos()
-		comp[0] *= 100
-		comp[1] = r[0] + comp[1]*(r[1]-r[0])
-		comp[2] = r[2] + comp[2]*(r[3]-r[2])
+		r := &l.rango
+		for k := range 3 {
+			comp[k] = r[2*k] + comp[k]*(r[2*k+1]-r[2*k])
+		}
 	}
 	return e.base.RGB(comp[:n])
 }
@@ -361,16 +411,13 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 				return leerCal(d, v[1], 3)
 			}
 			return esRGB{}
-		case "DeviceCMYK", "CMYK":
+		case "DeviceCMYK", "CMYK", "CalCMYK": // CalCMYK no llegó a definirse: es el de dispositivo (8.6.5.1)
 			return esCMYK{}
 		case "Lab":
-			e := esLab{}
 			if len(v) > 1 {
-				p := d.Dic(v[1])
-				e.wp = d.Nums(p["WhitePoint"])
-				e.rango = d.Nums(p["Range"])
+				return leerLab(d, d.Dic(v[1]))
 			}
-			return e
+			return leerLab(d, nil)
 		case "ICCBased":
 			if len(v) > 1 {
 				if s := d.Str(v[1]); s != nil {
@@ -442,6 +489,51 @@ func leerEspacio(d *pdf.Doc, o any, recursos pdf.Dict, prof int) EspacioColor {
 		}
 	}
 	return esGray{}
+}
+
+// espacioValido dice si un operador puede elegir el espacio o: uno que no existe, o al que le falta algo, es un error y se queda
+// el que había.
+func espacioValido(d *pdf.Doc, o any, recursos pdf.Dict, e EspacioColor) bool {
+	for range 10 {
+		o = d.Resolver(o)
+		n, ok := o.(pdf.Name)
+		if !ok {
+			break
+		}
+		x, hay := d.Dic(recursos["ColorSpace"])[n]
+		switch n {
+		case "DeviceGray", "DeviceRGB", "DeviceCMYK", "Pattern":
+			return true
+		case "G", "RGB", "CMYK":
+			if !hay {
+				return true
+			}
+		}
+		if !hay {
+			return false
+		}
+		o = x
+	}
+	a, _ := o.(pdf.Array)
+	if len(a) == 0 {
+		return false
+	}
+	switch d.Nombre(a[0]) {
+	case "Separation", "DeviceN":
+		s, ok := e.(*esSeparacion)
+		return ok && (s.ninguno || s.f != nil && s.alt != nil && s.f.NumSalidas() >= s.alt.N())
+	case "ICCBased":
+		if len(a) < 2 || d.Str(a[1]) == nil {
+			return false
+		}
+		n, _ := pdf.Int(d.Resolver(d.Str(a[1]).Dict["N"]))
+		return n == 1 || n == 3 || n == 4
+	case "Indexed", "I":
+		return len(a) >= 4
+	case "DeviceGray", "G", "DeviceRGB", "RGB", "DeviceCMYK", "CMYK", "CalGray", "CalRGB", "CalCMYK", "Lab", "Pattern":
+		return true
+	}
+	return false
 }
 
 // espacioBase lee el espacio en el que se apoya otro. Si es de dispositivo y los recursos ponen uno en su lugar, es ese (8.6.5.6).
