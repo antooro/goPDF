@@ -100,6 +100,9 @@ func TestRotosNumerosImposibles(t *testing.T) {
 		d.Pagina(1)
 	}
 	paginaRotos(t, "bien", conXrefEnFlujo("[0 7]", cab, ""), 10)
+	for _, n := range []string{"/N 1", "/N -1", "/M 3", "/N 900"} {
+		paginaRotos(t, n, strings.Replace(conXrefEnFlujo("[0 7]", cab, ""), "/N 3", n, 1), 10)
+	}
 	paginaRotos(t, "Index enorme", conXrefEnFlujo("[0 7 7 2147483647]", cab, ""), 10)
 }
 
@@ -164,6 +167,27 @@ func TestRotosPrevCortado(t *testing.T) {
 		if d != nil && d.Str(Ref{N: 4}) == nil {
 			t.Errorf("Prev %d: falta el contenido", prev)
 		}
+	}
+}
+
+// Al rehacer la tabla vale el objeto que va más tarde en el fichero, suelto o comprimido, pero no los de un PDF metido en un
+// stream ni uno cortado por el final del fichero.
+func TestRotosReconstruir(t *testing.T) {
+	const cab = "%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+	hoja := func(w int) string { return "3 0 obj\n" + hojaRotos(w, "") + "\nendobj\n" }
+	dentro := func(n, w int) string {
+		return fmt.Sprintf("%d 0 obj\n", n) + flujoRotos("/Type/ObjStm/N 1/First 4", []byte("3 0 "+hojaRotos(w, ""))) + "\nendobj\n"
+	}
+	const fin = "trailer<</Root 1 0 R>>"
+	for _, c := range []struct{ n, s string }{
+		{"comprimido el último", cab + hoja(20) + dentro(8, 10) + fin},
+		{"suelto el último", cab + dentro(8, 20) + hoja(10) + fin},
+		{"dos comprimidos", cab + dentro(9, 20) + dentro(8, 10) + fin},
+		{"un PDF adjunto", cab + hoja(10) + "7 0 obj\n" + flujoRotos("/Type/EmbeddedFile", []byte(cab+hoja(20))) + "\nendobj\n" + fin},
+		{"cortado", cab + hoja(10) + fin + "\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 20 50]/Cont"},
+		{"sin endobj", "%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>\n3 0 obj" + hojaRotos(10, "") + "\n" + fin},
+	} {
+		paginaRotos(t, c.n, c.s, 10)
 	}
 }
 

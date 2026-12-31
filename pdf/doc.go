@@ -424,9 +424,40 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 	return s.Dict, nil
 }
 
-// objetosDelFichero llama a f con el número y la posición de cada «n g obj» que hay en el fichero, en orden.
-func (d *Doc) objetosDelFichero(f func(num, pos int)) {
+// cortado dice si b se acaba a medias de un diccionario.
+func cortado(b []byte) bool {
+	p := &parser{b: b}
+	o, err := p.objeto(0)
+	_, dic := o.(Dict)
+	return err != nil || dic && !bytes.HasSuffix(bytes.TrimRight(b[:min(p.i, len(b))], "\x00\t\n\f\r "), []byte(">>"))
+}
+
+// finDatos da dónde acaban los datos del stream cuyo objeto empieza en i, si su /Length es un número y cuadra; si no, i.
+func finDatos(b []byte, i int) int {
+	cab := b[i:min(i+2048, len(b))]
+	k := bytes.Index(cab, []byte("stream"))
+	if k < 0 || bytes.Contains(cab[:k], []byte("endobj")) {
+		return i
+	}
+	l := bytes.LastIndex(cab[:k], []byte("/Length"))
+	if l < 0 {
+		return i
+	}
+	n, _, ok := leerEntero(cab, SaltarBlancos(cab, l+7))
+	if ini := i + k + 6; ok && n > 0 && n < len(b)-ini {
+		if e := SaltarBlancos(b, ini+n); bytes.HasPrefix(b[e:], []byte("endstream")) {
+			return e
+		}
+	}
+	return i
+}
+
+// objetosDelFichero llama a f con el número y la posición de cada «n g obj» que hay en el fichero, en orden. No mira dentro
+// de los datos de los streams, que pueden ser otro PDF. Dice también si el fichero se corta antes de que el objeto acabe:
+// entonces, si hay otro con ese número, vale más.
+func (d *Doc) objetosDelFichero(f func(num, pos int, corto bool)) {
 	b, tope := d.Datos, d.maxObjs()
+	ultimo := max(bytes.LastIndex(b, []byte("endobj")), bytes.LastIndex(b, []byte("endstream")))
 	for i := 0; i < len(b); {
 		k := bytes.Index(b[i:], []byte("obj"))
 		if k < 0 {
@@ -467,7 +498,8 @@ func (d *Doc) objetosDelFichero(f func(num, pos int)) {
 			}
 		}
 		if num > 0 && num <= tope {
-			f(num, j+1)
+			f(num, j+1, ultimo >= 0 && k > ultimo && cortado(b[i:]))
+			i = finDatos(b, i)
 		}
 	}
 }
@@ -478,8 +510,11 @@ func (d *Doc) reconstruir() error {
 	d.xref = nil
 	d.Trailer = nil
 	var tr Dict
-	d.objetosDelFichero(func(num, pos int) {
+	d.objetosDelFichero(func(num, pos int, corto bool) {
 		d.reservar(num)
+		if corto && d.xref[num].tipo != 0 {
+			return
+		}
 		d.xref[num] = entrada{off: int64(pos), tipo: 1}
 	})
 	// Vale el último trailer con catálogo. Cada uno se lee como mucho hasta el siguiente: si no, miles de ellos sin
@@ -532,6 +567,9 @@ func (d *Doc) recuperarComprimidos(tr Dict) Dict {
 		cab := d.Datos[e.off:min(e.off+2048, int64(len(d.Datos)))]
 		if k := bytes.Index(cab, []byte("stream")); k >= 0 {
 			cab = cab[:k]
+		}
+		if k := bytes.Index(cab, []byte("endobj")); k >= 0 {
+			cab = cab[:k] // lo que sigue es de otro objeto
 		}
 		if bytes.Contains(cab, []byte("ObjStm")) {
 			stms = append(stms, n)
@@ -644,7 +682,11 @@ func (d *Doc) cabeceraObj(i int) (num, gen, j int, ok bool) {
 func (d *Doc) buscarObj(n int) int {
 	d.indice.Do(func() {
 		d.donde = map[int]int{}
-		d.objetosDelFichero(func(num, pos int) { d.donde[num] = pos })
+		d.objetosDelFichero(func(num, pos int, corto bool) {
+			if _, ya := d.donde[num]; !ya || !corto {
+				d.donde[num] = pos
+			}
+		})
 	})
 	if i, ok := d.donde[n]; ok {
 		return i
@@ -827,22 +869,21 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 		return
 	}
 	first, _ := Int(dic["First"])
-	cuantos, hayN := Int(dic["N"])
-	if !hayN {
-		// Sin saber cuántos hay: los que quepan antes del primer objeto (cada uno, al menos "n p ").
-		cuantos = max(first, 0)/4 + 1
-	}
-	if cuantos < 0 || cuantos > 1<<24 || first < 0 || first > len(datos) {
+	dichos, _ := Int(dic["N"])
+	if first < 0 || first > len(datos) {
 		st.err = errors.New("object stream inválido")
 		return
 	}
 	st.datos = datos
+	// Si /N falta o se queda corto, los que quepan antes del primer objeto (cada uno, al menos "n p ").
+	dichos = min(max(dichos, 0), 1<<24)
+	cuantos := max(dichos, first/4+1)
 	cabida := min(cuantos, len(datos)/4+1) // cada uno, al menos "n p "
 	st.offs = make([]int32, 0, cabida)
 	st.nums = make([]int32, 0, cabida)
 	i := 0
 	for k := 0; k < cuantos; k++ {
-		if !hayN && SaltarBlancos(datos, i) >= first {
+		if k >= dichos && SaltarBlancos(datos, i) >= first {
 			break
 		}
 		na, j, ok := leerEntero(datos, SaltarBlancos(datos, i))
