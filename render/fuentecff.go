@@ -160,7 +160,10 @@ func privadoCFF(b []byte, d map[int][]float64) (defW, nomW float64, subrs [][]by
 	return
 }
 
-func leerCFF(b []byte) (*programaFuente, error) {
+func leerCFF(b []byte) (*programaFuente, error) { return leerCFFde(b, 0) }
+
+// leerCFFde lee una CFF que va dentro de una OpenType de upem unidades por em: es la escala si la CFF no trae FontMatrix.
+func leerCFFde(b []byte, upem int) (*programaFuente, error) {
 	if len(b) < 4 || b[0] != 1 {
 		return nil, errCFF
 	}
@@ -182,6 +185,9 @@ func leerCFF(b []byte) (*programaFuente, error) {
 	}
 	top := dicCFF(tops[0])
 	p := &programaFuente{gsubrs: gsubrs, nombres: map[string]int{}, matriz: Matriz{0.001, 0, 0, 0.001, 0, 0}}
+	if upem > 0 {
+		p.matriz[0], p.matriz[3] = 1/float64(upem), 1/float64(upem)
+	}
 	if v := top[1207]; len(v) == 6 {
 		p.matriz = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
 	}

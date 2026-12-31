@@ -16,6 +16,7 @@ type programaFuente struct {
 	tipo1   bool           // charstrings Type 1 (si no, Type 2)
 	lenIV   int            // Type 1: bytes aleatorios al principio de cada charstring cifrado
 	subrs   [][]byte       // subrutinas locales (Type 1, o CFF no CID)
+	pesos   []float64      // WeightVector de una multiple master (Type 1)
 	// Type 2 (CFF)
 	gsubrs  [][]byte
 	fdSubrs [][][]byte   // subrutinas locales de cada FD (CFF CID)
@@ -681,6 +682,9 @@ func (t *trazador) ejecutar1(code []byte, prof int) {
 	}
 }
 
+// mezclasMM: cuántos valores da cada OtherSubr de las multiple master.
+var mezclasMM = map[int]int{14: 1, 15: 2, 16: 3, 17: 4, 18: 6}
+
 func (t *trazador) escape1(e byte) {
 	a := func(k int) float64 { return t.pila[k] }
 	switch e {
@@ -739,6 +743,15 @@ func (t *trazador) escape1(e byte) {
 		case 3: // cambio de pistas: la subrutina 3 no hace nada
 			t.ps = append(t.ps, 3)
 		default:
+			if n := mezclasMM[otro]; n > 0 && len(t.p.pesos) > 1 && len(args) == n*len(t.p.pesos) {
+				// Multiple master: n valores del primer diseño y, de cada uno, lo que cambia en los demás.
+				for k := range n {
+					for j, w := range t.p.pesos[1:] {
+						args[k] += w * args[n+k*(len(t.p.pesos)-1)+j]
+					}
+				}
+				args = args[:n]
+			}
 			for k := len(args) - 1; k >= 0; k-- {
 				t.ps = append(t.ps, args[k])
 			}

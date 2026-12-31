@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/image/font/sfnt"
+	"golang.org/x/image/math/fixed"
 )
 
 // Fuentes TrueType incrustadas. Quien hace un PDF suele recortarlas a los glifos que usa y quitarles las
@@ -267,6 +268,7 @@ func leerCmapsTT(b []byte) *cmapsTT {
 		return c
 	}
 	be := binary.BigEndian
+	mejor := 0 // de la Unicode: la (3, 1) es la que pide la norma; luego la (3, 10) y las de la plataforma 0
 	for i := 0; i < int(be.Uint16(b[2:])) && 12+8*i <= len(b); i++ {
 		e := b[4+8*i:]
 		p, s, o := be.Uint16(e), be.Uint16(e[2:]), uint64(be.Uint32(e[4:]))
@@ -278,8 +280,13 @@ func leerCmapsTT(b []byte) *cmapsTT {
 			c.simbolos = b[o:]
 		case p == 1 && s == 0:
 			c.mac = b[o:]
-		case p == 3 && (s == 1 || s == 10), p == 0 && c.unicode == nil:
-			c.unicode = b[o:]
+		case be.Uint16(b[o:]) == 14: // solo variantes
+		case p == 3 && s == 1:
+			c.unicode, mejor = b[o:], 3
+		case p == 3 && s == 10 && mejor < 2:
+			c.unicode, mejor = b[o:], 2
+		case p == 0 && mejor < 1:
+			c.unicode, mejor = b[o:], 1
 		}
 	}
 	c.mandaSim = c.mandaSimbolos()
@@ -351,7 +358,7 @@ func (c *cmapsTT) runa(r rune) int {
 	return 0
 }
 
-// buscarCmap busca un código en una subtabla (formatos 0, 4, 6 y 12); 0 si no está o la subtabla está rota.
+// buscarCmap busca un código en una subtabla (formatos 0, 2, 4, 6, 8, 10, 12 y 13); 0 si no está o la subtabla está rota.
 func buscarCmap(b []byte, c uint32) int {
 	if len(b) < 6 {
 		return 0
@@ -367,6 +374,26 @@ func buscarCmap(b []byte, c uint32) int {
 	case 0:
 		if c < 256 && 6+int(c) < len(b) {
 			return int(b[6+c])
+		}
+	case 2: // de uno y dos octetos: el primero elige la subcabecera, y la 0 es la de los de uno
+		if c > 0xFFFF {
+			return 0
+		}
+		alto, bajo := int(c>>8), int(c&0xFF)
+		k := u16(6 + 2*alto)
+		if alto == 0 {
+			if u16(6+2*bajo) != 0 { // es la primera mitad de uno de dos
+				return 0
+			}
+		} else if k == 0 {
+			return 0
+		}
+		h := 518 + k
+		if bajo -= u16(h); bajo < 0 || bajo >= u16(h+2) {
+			return 0
+		}
+		if g := u16(h + 6 + u16(h+6) + 2*bajo); g != 0 {
+			return (g + u16(h+4)) & 0xFFFF
 		}
 	case 4:
 		if c > 0xFFFF {
@@ -392,7 +419,21 @@ func buscarCmap(b []byte, c uint32) int {
 		if k := int(c) - u16(6); k >= 0 && k < u16(8) {
 			return u16(10 + 2*k)
 		}
-	case 12:
+	case 10:
+		if len(b) < 20 {
+			return 0
+		}
+		if a := be.Uint32(b[12:]); c >= a && c-a < be.Uint32(b[16:]) && c-a < 1<<20 {
+			return u16(20 + 2*int(c-a))
+		}
+	case 8, 12, 13:
+		mismo := be.Uint16(b) == 13 // todo el rango, al mismo glifo
+		if be.Uint16(b) == 8 {      // como la 12, tras una tabla que dice qué códigos son de 32 bits
+			if len(b) < 8208 {
+				return 0
+			}
+			b = b[8192:]
+		}
 		if len(b) < 16 {
 			return 0
 		}
@@ -400,6 +441,9 @@ func buscarCmap(b []byte, c uint32) int {
 		k := sort.Search(n, func(i int) bool { return be.Uint32(b[20+12*i:]) >= c })
 		if k < n {
 			if ini := be.Uint32(b[16+12*k:]); c >= ini {
+				if mismo {
+					c = ini
+				}
 				return int((be.Uint32(b[24+12*k:]) + c - ini) & 0xFFFF)
 			}
 		}
@@ -455,4 +499,80 @@ func (t tablasTT) desmedido(g int) bool {
 		return n
 	}
 	return puntos(g, 0) > maxPuntosGlifo
+}
+
+// desborda dice si con el glifo g, por su tamaño y las unidades por em de la fuente, no llegan los 32 bits de sfnt.
+func (t tablasTT) desborda(g int) bool {
+	h := t["head"]
+	if len(h) < 20 {
+		return false
+	}
+	upem := int(binary.BigEndian.Uint16(h[18:]))
+	if upem > 2048 {
+		return true
+	}
+	if upem <= 1024 {
+		return false
+	}
+	d := t.datosGlifo(g)
+	for i := 2; i < 10 && d != nil; i += 2 {
+		if v := int(int16(binary.BigEndian.Uint16(d[i:]))); absI(v) > 1<<14-1 {
+			return true
+		}
+	}
+	return false
+}
+
+// segmentos da el contorno del glifo g como sfnt, con los puntos en 26.6 de unidades de la fuente y la y hacia abajo. Vale
+// para lo que sfnt no sabe: fuentes de muchas unidades por em, y piezas escaladas que se colocan casando dos puntos.
+func (t tablasTT) segmentos(g int) (sfnt.Segments, error) {
+	m := &maquinaTT{t: t, pasos: maxPasosGlifo}
+	z, _, err := m.glifo(g, 0)
+	if err != nil {
+		return nil, err
+	}
+	var s sfnt.Segments
+	pto := func(v vecTT) fixed.Point26_6 { return fixed.Point26_6{X: fixed.Int26_6(v.x), Y: fixed.Int26_6(-v.y)} }
+	medio := func(a, b vecTT) vecTT { return vecTT{(a.x + b.x) / 2, (a.y + b.y) / 2} }
+	ini := 0
+	for _, fin := range z.fin {
+		p, en := z.act[ini:fin+1], z.curva[ini:fin+1]
+		ini = fin + 1
+		n := len(p)
+		if n < 2 {
+			continue
+		}
+		// Se empieza en un punto del contorno; si no hay ninguno, en medio de los dos primeros.
+		k := slices.Index(en, true)
+		a := medio(p[0], p[n-1])
+		if k >= 0 {
+			a = p[k]
+		} else {
+			k = n - 1
+		}
+		s = append(s, sfnt.Segment{Op: sfnt.SegmentOpMoveTo, Args: [3]fixed.Point26_6{pto(a)}})
+		control, hay := vecTT{}, false
+		for i := 1; i <= n; i++ {
+			j := (k + i) % n
+			q, sobre := p[j], en[j]
+			if i == n && !sobre { // la última vuelta, sin puntos del contorno, acaba donde empezó
+				s = append(s, sfnt.Segment{Op: sfnt.SegmentOpQuadTo, Args: [3]fixed.Point26_6{pto(control), pto(medio(control, q))}})
+				control = q
+				q, sobre = a, true
+			}
+			switch {
+			case sobre && hay:
+				s = append(s, sfnt.Segment{Op: sfnt.SegmentOpQuadTo, Args: [3]fixed.Point26_6{pto(control), pto(q)}})
+				hay = false
+			case sobre:
+				s = append(s, sfnt.Segment{Op: sfnt.SegmentOpLineTo, Args: [3]fixed.Point26_6{pto(q)}})
+			case hay:
+				s = append(s, sfnt.Segment{Op: sfnt.SegmentOpQuadTo, Args: [3]fixed.Point26_6{pto(control), pto(medio(control, q))}})
+				control = q
+			default:
+				control, hay = q, true
+			}
+		}
+	}
+	return s, nil
 }

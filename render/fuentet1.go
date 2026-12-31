@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"strconv"
+	"strings"
 )
 
 // Lector de fuentes Type 1 (Adobe Type 1 Font Format): el programa de FontFile, en claro hasta "eexec" y
@@ -112,6 +113,17 @@ func (l *lexT1) binario(n int) []byte {
 	return d
 }
 
+// enteroPS lee un entero de PostScript, que puede ir en otra base (8#101).
+func enteroPS(s string) (int, error) {
+	if b, r, ok := strings.Cut(s, "#"); ok {
+		if base, err := strconv.Atoi(b); err == nil && base >= 2 && base <= 36 {
+			v, err := strconv.ParseInt(r, base, 32)
+			return int(v), err
+		}
+	}
+	return strconv.Atoi(s)
+}
+
 func leerType1(b []byte) (*programaFuente, error) {
 	if len(b) > 0 && b[0] == 0x80 {
 		b = segmentosPFB(b)
@@ -165,6 +177,16 @@ func leerType1(b []byte) (*programaFuente, error) {
 			if len(v) == 6 {
 				p.matriz = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
 			}
+		case "/WeightVector":
+			if l.ficha() == "[" {
+				for len(p.pesos) < 16 {
+					x, err := strconv.ParseFloat(l.ficha(), 64)
+					if err != nil {
+						break
+					}
+					p.pesos = append(p.pesos, x)
+				}
+			}
 		case "/Encoding":
 			g := l.ficha()
 			if g == "StandardEncoding" {
@@ -173,12 +195,21 @@ func leerType1(b []byte) (*programaFuente, error) {
 				}
 				continue
 			}
+			if g == "[" { // con los nombres a la vista
+				for c := 0; c < 256; c++ {
+					if g = l.ficha(); len(g) < 2 || g[0] != '/' {
+						break
+					}
+					p.codif[c] = g[1:]
+				}
+				continue
+			}
 			// dup código /nombre put ... hasta def
 			for g != "" && g != "def" {
 				if g == "dup" {
 					cs := l.ficha()
 					n := l.ficha()
-					if c, err := strconv.Atoi(cs); err == nil && c >= 0 && c < 256 && len(n) > 1 && n[0] == '/' {
+					if c, err := enteroPS(cs); err == nil && c >= 0 && c < 256 && len(n) > 1 && n[0] == '/' {
 						p.codif[c] = n[1:]
 					}
 				}

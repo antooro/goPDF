@@ -296,7 +296,7 @@ func (m *maquinaTT) glifo(g, hondo int) (z zonaTT, fan [4]vecTT, err error) {
 			prog = d[i+2 : i+2+n]
 		}
 	}
-	if len(prog) == 0 {
+	if len(prog) == 0 || m.fun == nil {
 		return z, fan, nil
 	}
 	n := len(z.act)
