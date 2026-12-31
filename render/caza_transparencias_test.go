@@ -248,6 +248,16 @@ func TestTransparenciasPatronSinColor(t *testing.T) {
 			"ColorSpace": pdf.Dict{"C": pdf.Array{pdf.Name("Pattern"), pdf.Name("DeviceRGB")}}})
 		mirarTr(t, fmt.Sprint("PaintType ", tipo), l, 50, 50, r, 0, 1-r, 1)
 	}
+	// También en un contenido enorme, que va por otro camino.
+	viejo := umbralLexPar
+	umbralLexPar = 10
+	defer func() { umbralLexPar = viejo }()
+	l := NuevoLienzo(IRect{0, 0, 100, 100})
+	it := nuevoInterprete(&pdf.Doc{}, l, Identidad, nil, pdf.Dict{}, NuevasCaches(), l.R)
+	it.colorFijo = true
+	it.Ejecutar([]byte("1 0 0 rg 0 0 100 100 re f"))
+	l.vaciarCola()
+	mirarTr(t, "por trozos", l, 50, 50, 0, 0, 0, 1)
 }
 
 // Sin /BBox un formulario no se dibuja, y el /BC de una máscara no cuenta si su grupo no dice en qué espacio está.
