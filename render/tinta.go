@@ -4,6 +4,7 @@ import (
 	"math"
 	"reflect"
 	"sync"
+	"sync/atomic"
 
 	"gopdf/pdf"
 )
@@ -21,8 +22,9 @@ import (
 type tinta struct {
 	esp    EspacioColor // sus componentes a sRGB
 	partes []*parteTinta
-	una    sync.Once
-	tabla  [][4]float32 // de sRGB a tintas (ver invertir)
+	// De sRGB a tintas (ver invertir). Cada punto se calcula la primera vez que hace falta: la tabla entera son decenas de
+	// milisegundos, y una página suele usar unos pocos. Si coinciden dos hilos, les sale lo mismo.
+	tabla [ladoTinta * ladoTinta * ladoTinta]atomic.Pointer[[4]float32]
 }
 
 // parteTinta es lo que se dibuja de una vez.
@@ -141,7 +143,6 @@ const ladoTinta = 25
 
 // invertir da las tintas con las que se ve un color sRGB, o el más parecido que se pueda imprimir.
 func (t *tinta) invertir(r, g, b float32) (o [4]float32) {
-	t.una.Do(t.hacerTabla)
 	const n = ladoTinta
 	var i [3]int
 	var f [3]float32
@@ -164,7 +165,10 @@ func (t *tinta) invertir(r, g, b float32) (o [4]float32) {
 		if p == 0 {
 			continue
 		}
-		v := &t.tabla[q]
+		v := t.tabla[q].Load()
+		if v == nil {
+			v = t.punto(q)
+		}
 		for k := range o {
 			o[k] += p * v[k]
 		}
@@ -172,18 +176,12 @@ func (t *tinta) invertir(r, g, b float32) (o [4]float32) {
 	return
 }
 
-func (t *tinta) hacerTabla() {
+// punto calcula el punto q de la tabla.
+func (t *tinta) punto(q int) *[4]float32 {
 	const n = ladoTinta
-	t.tabla = make([][4]float32, n*n*n)
-	paralelo(0, n, 1<<30, func(ra, rb int) {
-		for r := ra; r < rb; r++ {
-			for g := range n {
-				for b := range n {
-					t.tabla[(r*n+g)*n+b] = t.buscar([3]float64{float64(r) / (n - 1), float64(g) / (n - 1), float64(b) / (n - 1)})
-				}
-			}
-		}
-	})
+	v := t.buscar([3]float64{float64(q/(n*n)) / (n - 1), float64(q/n%n) / (n - 1), float64(q%n) / (n - 1)})
+	t.tabla[q].Store(&v)
+	return &v
 }
 
 // buscar resuelve qué tintas dan el color rgb. K se elige según lo oscuro que sea, como en una separación normal, y C, M y Y
