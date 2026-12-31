@@ -13,6 +13,16 @@ func FinFiltro(f Name, p Dict, datos []byte, tope int) int {
 	if f == "FlateDecode" {
 		return FinFlate(datos, tope)
 	}
+	if f == "ASCIIHexDecode" {
+		// Lo que no son cifras no cuenta, así que acaba en el primer >.
+		n := bytes.IndexByte(datos, '>') + 1
+		if n == 0 {
+			n = len(datos)
+		}
+		if n/2 <= tope {
+			return n
+		}
+	}
 	fuente := bytes.NewReader(datos)
 	br := bufio.NewReaderSize(fuente, 512)
 	var r io.Reader

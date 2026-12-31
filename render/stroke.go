@@ -146,6 +146,8 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	if nh := runtime.NumCPU(); len(ps) >= 4096 && nh > 1 {
 		// Muchos subtrazados: cada hilo hace los contornos de un tramo seguido y luego se juntan en el
 		// mismo orden que en secuencia (el rasterizado sale idéntico).
+		// Con copias: las que captura otro hilo y cambian se piden aparte, y sería en todos los trazos.
+		ps, hw, e, ctm, finoDisp, esc := ps, hw, e, ctm, finoDisp, esc
 		partes := make([]Lineas, nh)
 		var wg sync.WaitGroup
 		for h := 0; h < nh; h++ {
