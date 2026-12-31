@@ -246,8 +246,14 @@ func guionesEnEsquina(enteras, guiones []Polilinea, ancho float64) bool {
 		if !p.Cerrada || len(p.P) < 4 {
 			continue
 		}
-		if len(p.P) == 4 {
-			return true // ida y vuelta
+		area, largo := 0.0, 0.0
+		for i, n := 0, len(p.P); i < n; i += 2 {
+			ax, ay, bx, by := p.P[i], p.P[i+1], p.P[(i+2)%n], p.P[(i+3)%n]
+			area += (ax-p.P[0])*(by-p.P[1]) - (ay-p.P[1])*(bx-p.P[0])
+			largo += math.Hypot(bx-ax, by-ay)
+		}
+		if math.Abs(area) <= ancho*largo {
+			return true // ida y vuelta, o casi
 		}
 		// El que sale del principio y el que llega a él, si los hay.
 		var sale, llega []float64

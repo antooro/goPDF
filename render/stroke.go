@@ -91,7 +91,8 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 			plano, tol = ctm, 0.1
 		}
 	}
-	defer func() { t.giro = 0 }()
+	t.agudas = t.giro == 0 && e.Join == 0 && e.Inglete > 2 && !finoDisp
+	defer func() { t.giro, t.agudas = 0, false }()
 	if nh := runtime.NumCPU(); !conGuiones && !sinTramos && len(t.Ops) >= 1<<17 && nh > 1 {
 		if pelo {
 			ctm, esc = Identidad, 1
@@ -304,7 +305,8 @@ func trazarDirecto(t *Trazado, ctm Matriz, e Estilo, r IRect) (*Cobertura, bool)
 	hw, tol := e.Ancho/2, 0.1/esc
 	fino := hw*esc < 0.25
 	t.giro = giroPluma(hw*esc, false)
-	defer func() { t.giro = 0 }()
+	t.agudas = t.giro == 0 && e.Join == 0 && e.Inglete > 2 && !fino
+	defer func() { t.giro, t.agudas = 0, false }()
 	cortes, usa := t.tramos(tramosDirectos)
 	nt := len(cortes) - 1
 	accs, rngs := make([][]float32, nt), make([][]int32, nt)

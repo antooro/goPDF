@@ -114,6 +114,9 @@ func TestLineasPisadas(t *testing.T) {
 	compararLineas(t, "m l h con guiones", cobLineas(t, cerrada, Identidad, g), exactaLineas(func(x, y float64) bool {
 		return y > 20.3 && y < 20.7 && x > 10 && x < 50 && (math.Mod(x-10, 8) < 5 || math.Mod(90-x, 8) < 5)
 	}))
+	repe := caminoLineas(10, 20.5, 50, 20.5, 50, 20.5)
+	repe.Cerrar()
+	compararLineas(t, "m l l h con guiones", cobLineas(t, repe, Identidad, g), cobLineas(t, cerrada, Identidad, g))
 	cruz := caminoLineas(10, 30.5, 50, 30.5)
 	cruz.Mover(30.5, 10)
 	cruz.Linea(30.5, 50)
@@ -310,4 +313,28 @@ func TestLineasGuionesTrasCurva(t *testing.T) {
 	partida.Linea(45, 40)
 	e := Estilo{Ancho: 5, Inglete: 10, Guiones: []float64{2, 1}}
 	compararLineasTol(t, "curva partida", cobLineas(t, entera, Identidad, e), cobLineas(t, partida, Identidad, e), 0.2)
+}
+
+// La punta de un inglete depende del ángulo exacto entre la curva y la línea, también con una pluma de un píxel.
+func TestLineasIngleteTrasCurva(t *testing.T) {
+	tr := &Trazado{}
+	tr.Mover(5, 50)
+	tr.Curva(8, 30, 25, 25, 35, 17)
+	tr.Linea(11, 40)
+	al := &Trazado{} // lo mismo al revés
+	al.Mover(11, 40)
+	al.Linea(35, 17)
+	al.Curva(25, 25, 8, 30, 5, 50)
+	fino := Estilo{Ancho: 1, Inglete: 30}
+	// La misma forma, con la curva ya partida en 100 rectas.
+	recto := caminoLineas(5, 50)
+	for k := 1; k <= 100; k++ {
+		s := float64(k) / 100
+		u := 1 - s
+		recto.Linea(u*u*u*5+3*u*u*s*8+3*u*s*s*25+s*s*s*35, u*u*u*50+3*u*u*s*30+3*u*s*s*25+s*s*s*17)
+	}
+	recto.Linea(11, 40)
+	quiero := cobLineas(t, recto, Identidad, fino)
+	compararLineas(t, "curva y línea", cobLineas(t, tr, Identidad, fino), quiero)
+	compararLineas(t, "línea y curva", cobLineas(t, al, Identidad, fino), quiero)
 }
