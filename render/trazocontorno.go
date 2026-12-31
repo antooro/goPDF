@@ -305,6 +305,51 @@ func aplanarParaPluma(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol, giro f
 	}
 	// En las puntas, menos: el tramo acaba a escuadra con su cuerda y no con la curva, y sobresaldría del remate.
 	s, sp := math.Sin(min(giro, 1)), math.Sin(min(giro, 1)/8)
+	// Cada punto va hacia fuera (ver aplanarCubica) según el menor de sus dos tramos: con el del largo, un tramo cortísimo al
+	// lado, de los que hay donde la curva dobla mucho, cambiaría de dirección.
+	punto := func(t, dt float64) {
+		u := 1 - t
+		a, b, c, d := u*u*u, 3*u*u*t, 3*u*t*t, t*t*t
+		e, f := u*dt*dt/2, t*dt*dt/2
+		cur = append(cur, a*x0+b*x1+c*x2+d*x3-e*(bx-ax)-f*(cx-bx), a*y0+b*y1+c*y2+d*y3-e*(by-ay)-f*(cy-by))
+	}
+	tp, dp := 0.0, 0.0 // el último punto, aún sin poner
+	en := func(t float64) (x, y float64) {
+		u := 1 - t
+		a, b, c, d := u*u*u, 3*u*u*t, 3*u*t*t, t*t*t
+		return a*x0 + b*x1 + c*x2 + d*x3, a*y0 + b*y1 + c*y2 + d*y3
+	}
+	largo := func(ta, tb float64) (l float64) {
+		x, y := en(ta)
+		for k := 1.0; k <= 8; k++ {
+			nx, ny := en(ta + (tb-ta)*k/8)
+			l += math.Hypot(nx-x, ny-y)
+			x, y = nx, ny
+		}
+		return l
+	}
+	// pico: la curva da la vuelta en menos de lo que se ve. Que el giro sea continuo o no depende ya del redondeo de las
+	// coordenadas: es una esquina, y no el medio círculo que barrería la pluma al girar ahí.
+	pico := func(ta, tb, ux, uy, vx, vy float64) {
+		if tp > 0 {
+			punto(tp, min(dp, tb-ta))
+		}
+		a, b := ta, tb
+		for range 40 { // donde va más despacio está la punta
+			m1, m2 := a+(b-a)/3, b-(b-a)/3
+			ax, ay := dir(m1)
+			bx, by := dir(m2)
+			if ax*ax+ay*ay < bx*bx+by*by {
+				b = m2
+			} else {
+				a = m1
+			}
+		}
+		x, y := en((a + b) / 2)
+		nu, nv := 1e-3*tol/math.Hypot(ux, uy), 1e-3*tol/math.Hypot(vx, vy)
+		cur = append(cur, x-ux*nu, y-uy*nu, x, y, x+vx*nv, y+vy*nv)
+		tp, dp = tb, 0
+	}
 	var partir func(ta, tb, ux, uy, vx, vy float64, prof int)
 	partir = func(ta, tb, ux, uy, vx, vy float64, prof int) {
 		if prof < 16 {
@@ -313,6 +358,10 @@ func aplanarParaPluma(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol, giro f
 				s = sp
 			}
 			if c, p := ux*vy-uy*vx, ux*vx+uy*vy; p < 0 || c*c > s*s*(c*c+p*p) {
+				if p < -0.95*math.Sqrt(c*c+p*p) && largo(ta, tb) < 0.02*tol {
+					pico(ta, tb, ux, uy, vx, vy)
+					return
+				}
 				tm := (ta + tb) / 2
 				mx, my := dir(tm)
 				partir(ta, tm, ux, uy, mx, my, prof+1)
@@ -320,13 +369,10 @@ func aplanarParaPluma(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol, giro f
 				return
 			}
 		}
-		if tb == 1 {
-			return
+		if tp > 0 {
+			punto(tp, min(dp, tb-ta))
 		}
-		u, dt := 1-tb, tb-ta
-		a, b, c, d := u*u*u, 3*u*u*tb, 3*u*tb*tb, tb*tb*tb
-		e, f := u*dt*dt/2, tb*dt*dt/2 // hacia fuera (ver aplanarCubica)
-		cur = append(cur, a*x0+b*x1+c*x2+d*x3-e*(bx-ax)-f*(cx-bx), a*y0+b*y1+c*y2+d*y3-e*(by-ay)-f*(cy-by))
+		tp, dp = tb, tb-ta
 	}
 	ta := 0.0
 	ux, uy := dir(0)

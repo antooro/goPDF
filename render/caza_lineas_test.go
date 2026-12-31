@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"testing"
@@ -238,4 +239,75 @@ func TestLineasPuedePisarse(t *testing.T) {
 	if no < 200 {
 		t.Errorf("solo %d caminos sin pisarse: la prueba no mide nada", no)
 	}
+}
+
+// Curvas muy cerradas con pluma ancha: el remate queda a escuadra con la curva, las puntas no se afilan y un pico es una
+// esquina, no medio círculo.
+func TestLineasCurvasCerradas(t *testing.T) {
+	barrido := func(p [8]float64, hw float64, d Matriz) []float64 { // la pluma en muchos puntos de la curva
+		const n = 16
+		dentro := make([]bool, 60*n*60*n)
+		for k := 0; k <= 20000; k++ {
+			s := float64(k) / 20000
+			u := 1 - s
+			x := u*u*u*p[0] + 3*u*u*s*p[2] + 3*u*s*s*p[4] + s*s*s*p[6]
+			y := u*u*u*p[1] + 3*u*u*s*p[3] + 3*u*s*s*p[5] + s*s*s*p[7]
+			dx := u*u*(p[2]-p[0]) + 2*u*s*(p[4]-p[2]) + s*s*(p[6]-p[4])
+			dy := u*u*(p[3]-p[1]) + 2*u*s*(p[5]-p[3]) + s*s*(p[7]-p[5])
+			l := math.Hypot(dx, dy)
+			for j := -200; j <= 200; j++ {
+				q := hw * float64(j) / 200 / l
+				px, py := d.Aplicar(x-dy*q, y+dx*q)
+				if ix, iy := int(px*n), int(py*n); ix >= 0 && iy >= 0 && ix < 60*n && iy < 60*n {
+					dentro[iy*60*n+ix] = true
+				}
+			}
+		}
+		return exactaLineas(func(x, y float64) bool { return dentro[int(y*n)*60*n+int(x*n)] })
+	}
+	for i, c := range []struct {
+		p [8]float64
+		w float64
+		m Matriz
+	}{
+		{[8]float64{29.54, 40.09, 29.81, 33.117, 22.692, 28.3, 36.349, 41.595}, 5, Matriz{1, 0.5, -0.5, 1, 20, -5}},
+		{[8]float64{20, 45, 50, 45, 45, 20, 44, 26}, 10, Identidad},
+		{[8]float64{26, 21, 5.5, 26.2, 38, 6.8, 26, 19}, 8, Identidad},
+	} {
+		tr := &Trazado{}
+		tr.Mover(c.p[0], c.p[1])
+		tr.Curva(c.p[2], c.p[3], c.p[4], c.p[5], c.p[6], c.p[7])
+		a := cobLineas(t, tr, c.m, Estilo{Ancho: c.w, Inglete: 10})
+		compararLineasTol(t, fmt.Sprint("curva ", i), a, barrido(c.p, c.w/2, c.m), 0.15)
+	}
+	pico := &Trazado{}
+	pico.Mover(10, 50)
+	pico.Curva(50, 10, 10.000001, 10, 50, 50) // los controles se cruzan justo en la punta
+	a := cobLineas(t, pico, Identidad, Estilo{Ancho: 12, Inglete: 1})
+	if v := a[17*60+30]; v > 0.1 {
+		t.Errorf("pico: por encima de la punta cubre %.2f y debe ser 0", v)
+	}
+}
+
+// Dónde cae cada guion depende del largo de las curvas de antes: partir una curva en dos no lo cambia.
+func TestLineasGuionesTrasCurva(t *testing.T) {
+	entera, partida := &Trazado{}, &Trazado{}
+	p := [8]float64{34.632046, 11.52114, 36.286015, 8.276443, 5.6584, 46.873454, 17.967701, 16.716548}
+	entera.Mover(p[0], p[1])
+	entera.Curva(p[2], p[3], p[4], p[5], p[6], p[7])
+	entera.Linea(45, 40)
+	const s = 0.37
+	m := func(a, b float64) float64 { return a + (b-a)*s }
+	var q [2][7]float64
+	for k := range 2 {
+		a, b, c, d := p[k], p[2+k], p[4+k], p[6+k]
+		ab, bc, cd := m(a, b), m(b, c), m(c, d)
+		q[k] = [7]float64{ab, m(ab, bc), m(m(ab, bc), m(bc, cd)), m(bc, cd), cd, d}
+	}
+	partida.Mover(p[0], p[1])
+	partida.Curva(q[0][0], q[1][0], q[0][1], q[1][1], q[0][2], q[1][2])
+	partida.Curva(q[0][3], q[1][3], q[0][4], q[1][4], q[0][5], q[1][5])
+	partida.Linea(45, 40)
+	e := Estilo{Ancho: 5, Inglete: 10, Guiones: []float64{2, 1}}
+	compararLineasTol(t, "curva partida", cobLineas(t, entera, Identidad, e), cobLineas(t, partida, Identidad, e), 0.2)
 }

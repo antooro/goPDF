@@ -70,6 +70,9 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 				if e.Cap != 0 {
 					tinta = tintaConRemates(e.Guiones, total, ancho, e.Cap)
 				}
+				if e.Cap == 1 {
+					e.Join = 1 // en las esquinas hay puntos redondos muy juntos
+				}
 			} else {
 				conGuiones, totalG = true, total
 			}
@@ -95,6 +98,9 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		}
 		trazarPorTramos(t, plano, hw, e, ctm, l, finoDisp, esc, tol, nh)
 		return tinta
+	}
+	if conGuiones {
+		tol *= 0.2 // el largo de la curva decide dónde cae cada guion, y si una esquina cae dentro
 	}
 	ps := t.Aplanar(plano, tol)
 	corto := len(ps) < maxSegsCorto && len(t.P) < 2*maxSegsCorto
