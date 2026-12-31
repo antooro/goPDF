@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/binary"
 	"errors"
 	"strconv"
 	"strings"
@@ -16,18 +17,30 @@ func indiceCFF(b []byte, off int) ([][]byte, int, error) {
 	if off < 0 || off+2 > len(b) {
 		return nil, 0, errCFF
 	}
-	n := int(b[off])<<8 | int(b[off+1])
-	if n == 0 {
-		return nil, off + 2, nil
-	}
-	if off+3 > len(b) {
+	return indiceDe(b, off+2, int(b[off])<<8|int(b[off+1]))
+}
+
+// indice2 lee uno de CFF2: el número de elementos va en cuatro octetos.
+func indice2(b []byte, off int) ([][]byte, int, error) {
+	if off < 0 || off+4 > len(b) {
 		return nil, 0, errCFF
 	}
-	tam := int(b[off+2])
+	return indiceDe(b, off+4, int(binary.BigEndian.Uint32(b[off:])))
+}
+
+// indiceDe lee lo que sigue al número de elementos n de un INDEX.
+func indiceDe(b []byte, off, n int) ([][]byte, int, error) {
+	if n == 0 {
+		return nil, off, nil
+	}
+	if off+1 > len(b) || n >= len(b) {
+		return nil, 0, errCFF
+	}
+	tam := int(b[off])
 	if tam < 1 || tam > 4 {
 		return nil, 0, errCFF
 	}
-	tabla := off + 3
+	tabla := off + 1
 	datos := tabla + (n+1)*tam - 1 // los desplazamientos empiezan en 1
 	if datos >= len(b)+1 || tabla+(n+1)*tam > len(b) {
 		return nil, 0, errCFF
@@ -111,7 +124,7 @@ func dicCFF(b []byte) map[int][]float64 {
 			}
 			ops = append(ops, float64(-(int(c)-251)*256-int(b[i+1])-108))
 			i += 2
-		case c <= 21:
+		case c <= 21 || c == 22 || c == 24: // las dos últimas, solo en CFF2
 			op := int(c)
 			i++
 			if c == 12 {
@@ -288,29 +301,7 @@ func leerCFFde(b []byte, upem int) (*programaFuente, error) {
 			p.nomW = append(p.nomW, nw)
 			p.fdSubrs = append(p.fdSubrs, subrs)
 		}
-		p.fdSel = make([]uint8, ng)
-		if so := entero(top, 1237, 0, -1); so >= 0 && so < len(b) {
-			switch b[so] {
-			case 0:
-				for g := 0; g < ng && so+1+g < len(b); g++ {
-					p.fdSel[g] = b[so+1+g]
-				}
-			case 3:
-				if so+3 <= len(b) {
-					nr := int(b[so+1])<<8 | int(b[so+2])
-					i := so + 3
-					for r := 0; r < nr && i+5 <= len(b); r++ {
-						ini := int(b[i])<<8 | int(b[i+1])
-						fd := b[i+2]
-						fin := int(b[i+3])<<8 | int(b[i+4])
-						for g := max(ini, 0); g < fin && g < ng; g++ {
-							p.fdSel[g] = fd
-						}
-						i += 3
-					}
-				}
-			}
-		}
+		p.fdSel = selectorFD(b, entero(top, 1237, 0, -1), ng)
 		return p, nil
 	}
 	dw, nw, subrs := privadoCFF(b, top)
@@ -372,4 +363,37 @@ func leerCFFde(b []byte, upem int) (*programaFuente, error) {
 		}
 	}
 	return p, nil
+}
+
+// selectorFD lee el FDSelect en so: el FD de cada uno de los ng glifos.
+func selectorFD(b []byte, so, ng int) []uint8 {
+	sel := make([]uint8, ng)
+	if so < 0 || so >= len(b) {
+		return sel
+	}
+	be := binary.BigEndian
+	poner := func(ini, fin, fd int) {
+		for g := max(ini, 0); g < fin && g < ng; g++ {
+			sel[g] = uint8(fd)
+		}
+	}
+	switch b[so] {
+	case 0:
+		copy(sel, b[so+1:])
+	case 3:
+		if so+3 <= len(b) {
+			nr := int(be.Uint16(b[so+1:]))
+			for i := so + 3; nr > 0 && i+5 <= len(b); nr, i = nr-1, i+3 {
+				poner(int(be.Uint16(b[i:])), int(be.Uint16(b[i+3:])), int(b[i+2]))
+			}
+		}
+	case 4: // CFF2
+		if so+5 <= len(b) {
+			nr := int(be.Uint32(b[so+1:]))
+			for i := so + 5; nr > 0 && i+10 <= len(b); nr, i = nr-1, i+6 {
+				poner(int(be.Uint32(b[i:])), int(be.Uint32(b[i+6:])), int(be.Uint16(b[i+4:])))
+			}
+		}
+	}
+	return sel
 }

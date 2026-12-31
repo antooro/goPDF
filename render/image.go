@@ -18,6 +18,7 @@ type imgClave struct {
 	s       *pdf.Stream
 	g       rejilla
 	por     sustitutos
+	parte   *parteTinta // ver imagenEnTinta
 }
 
 // imagenDec es una imagen decodificada (quizá reducida): RGBA no premultiplicado.
@@ -25,6 +26,7 @@ type imagenDec struct {
 	usada
 	w, h    int
 	px      []float32
+	enTinta bool // ver imagenEnTinta
 	mascara bool // máscara de esténcil: solo alfa, el color es el de relleno
 	// Reducción exacta (ver cortes.go): un elemento por píxel, desde (x0, y0), del revés si invX/invY.
 	exacta     bool
@@ -259,7 +261,8 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 		if it.gs.Relleno.Patron == nil && sinColor(it.gs.Relleno.Esp) {
 			return
 		}
-		f.col = [3]float32{it.gs.Relleno.r, it.gs.Relleno.g, it.gs.Relleno.b}
+		s := it.solida(&it.gs.Relleno)
+		f.col = [3]float32{s.R, s.G, s.B}
 		if it.gs.Relleno.Patron != nil {
 			// Máscara pintada con un patrón: se usa la máscara como cobertura.
 			mc := &Cobertura{R: cov.R, A: make([]float32, len(cov.A))}
@@ -275,8 +278,14 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 		}
 	}
 	p := Pintura{Fuente: f, Alfa: it.gs.AlfaR, Modo: it.gs.Modo, Mascara: it.gs.Mascara, Forma: que}
+	if it.parte != nil && !img.mascara && !img.enTinta {
+		p.Fuente = fuenteTinta{f, it.parte}
+	}
+	if t := it.transfiere(it.gs.AlfaR); t != nil && !img.mascara && que != opacidadSola {
+		p.Fuente = fuenteTransferida{p.Fuente, t, it.parte}
+	}
 	if it.soloForma && que == opacidadSola {
-		p.Fuente = fuenteForma{f, que}
+		p.Fuente = fuenteForma{p.Fuente, que}
 	}
 	it.dest.Componer(cov, lim, p)
 }
@@ -468,6 +477,9 @@ func (it *Interprete) decodificarImagen(s *pdf.Stream, g rejilla) *imagenDec {
 	defer it.pagadoUnaVez(time.Now())
 	c := it.c
 	k := claveImagen(it.doc, s, g, it.recursos)
+	if it.imagenEnTinta(s.Dict, it.recursos) {
+		k.parte = it.parte
+	}
 	if i := it.intentoImagen(s.Dict); i != 0 {
 		// Solo se distingue si el espacio cambia con él.
 		if e := c.espacio(it.doc, s.Dict["ColorSpace"], it.recursos); e != conIntento(e, i) {
@@ -629,6 +641,10 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		n = 1
 		esp = esGray{}
 	}
+	enTintas := !esMascara && it.imagenEnTinta(dic, recursos) && esp == it.parte.t.esp
+	if enTintas {
+		esp = enTinta{esp, it.parte}
+	}
 	ven := g.ven
 	g.ven = ventana{}
 	if ven.w != w || ven.h != h || jp != nil {
@@ -670,7 +686,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			dmin[c], dmax[c] = dec[2*c], dec[2*c+1]
 		}
 	}
-	img := &imagenDec{mascara: esMascara, ven: ven}
+	img := &imagenDec{mascara: esMascara, ven: ven, enTinta: enTintas}
 	img.suave, _ = get("Interpolate", "I").(bool)
 	if g.nx > 0 && (float64(w)*math.Abs(g.bx) < 1.01 || float64(h)*math.Abs(g.by) < 1.01) {
 		// Los datos (un JPEG, una máscara) tienen menos resolución de la que se esperaba: sin reducir.

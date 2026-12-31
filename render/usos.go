@@ -28,6 +28,7 @@ const (
 	usoMascaras
 	usoPeso
 	usoPatrones
+	usoTransferencias
 )
 
 func (c *Caches) uso(recursos pdf.Dict, que uint8, mirar func() int) int {

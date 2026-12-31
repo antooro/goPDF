@@ -37,7 +37,17 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	}
 	gs.recCortado = false // lo de fuera sigue usando el recorte (y puede que dentro no haya ninguno)
 	it.vaciarPend()
-	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, padre: it, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos}
+	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, padre: it, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos, parte: it.parte,
+		sinTrans: it.sinTrans || !it.gs.opaco(it.gs.AlfaR)}
+	if it.parte != nil {
+		// El color inicial de un contenido que no hereda el estado.
+		for _, col := range [2]*Color{&h.gs.Relleno, &h.gs.Trazo} {
+			if col.Esp == (esGray{}) {
+				col.Esp = it.parte.envolver(col.Esp)
+				col.r, col.g, col.b = it.parte.de(col.r, col.g, col.b)
+			}
+		}
+	}
 	if dest == it.dest {
 		h.borde = it.borde
 	}
@@ -149,10 +159,16 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	if it.soloForma {
 		esGrupo = false
 	}
+	var mezcla *tinta
+	otra := false // se mezcla en otro espacio de color
 	if esGrupo {
 		excluye, _ = d.Resolver(grupo["K"]).(bool)
 		aislado, _ = d.Resolver(grupo["I"]).(bool)
-		if (vacio || !aislado) && !excluye && !it.dest.ko && extra == nil && it.gs.AlfaR >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil {
+		if aislado && extra == nil && grupo["CS"] != nil {
+			mezcla = it.espacioMezcla(grupo, recursos)
+			otra = mezcla != it.parte.espacio()
+		}
+		if !otra && (vacio || !aislado) && !excluye && !it.dest.ko && extra == nil && it.gs.AlfaR >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil {
 			esGrupo = false
 			gs = it.estadoGrupo(ctm, it.gs.Rec)
 		}
@@ -160,7 +176,7 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	// Ni en uno opaco que se compone en modo normal si dentro no hay modos de fusión: da lo mismo poner sus elementos en el
 	// grupo y este encima que ponerlos encima uno a uno. En uno de exclusión, además, si todo lo de dentro es opaco. Los
 	// pequeños se repiten a menudo: esos se guardan.
-	if esGrupo && !it.dest.ko && extra == nil && it.puntos == 0 && it.gs.AlfaR >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil &&
+	if esGrupo && !otra && !it.dest.ko && extra == nil && it.puntos == 0 && it.gs.AlfaR >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil &&
 		(excluye || lim.W() > maxRemuestreado || lim.H() > maxRemuestreado) && !it.usaFusion(recursos) &&
 		!(excluye && (it.usaOpacidad(recursos) || it.usaMascaras(recursos))) {
 		esGrupo = false
@@ -198,11 +214,19 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 			it.enTiras = true
 			for k := range tiras {
 				l := IRect{lim.X0, lim.Y0 + k*lim.H()/tiras, lim.X1, lim.Y0 + (k+1)*lim.H()/tiras}
+				if otra {
+					it.grupoEnTinta(mezcla, ctm, l, recursos, contenido, caja, excluye)
+					continue
+				}
 				it.grupoTransparente(s, ctm, l, recursos, contenido, caja, excluye, aislado, extra)
 			}
 			it.enTiras = false
 			return
 		}
+	}
+	if otra {
+		it.grupoEnTinta(mezcla, ctm, lim, recursos, contenido, caja, excluye)
+		return
 	}
 	it.grupoTransparente(s, ctm, lim, recursos, contenido, caja, excluye, aislado, extra)
 }
@@ -374,7 +398,11 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	l := NuevoLienzo(IRect{lim.X0 / f, lim.Y0 / f, lim.X1 / f, lim.Y1 / f})
 	// Se dibuja el grupo con un estado limpio, sin la máscara que se está definiendo.
 	gs := estadoInicial(base, nil)
+	parte := it.parte
+	it.parte = nil // la luminosidad es la de los colores, no la de unas tintas
 	h := it.subinterprete(l, gs, it.recursos)
+	it.parte = parte
+	h.sinTrans = true // de la máscara no se ve el color
 	if f > 1 {
 		patrones := it.base().Mul(Matriz{1. / puntosMascara, 0, 0, 1. / puntosMascara, 0, 0})
 		h.baseFija, h.puntos = &patrones, 0
@@ -463,6 +491,9 @@ type estadoHeredado struct {
 	patR, patT     *Patron
 	texto          EstadoTexto
 	sinTK          bool
+	tinta          *parteTinta
+	trans          *transferencia
+	sinTrans       bool
 	colorFijo      bool
 	recursos       uintptr // si no son los suyos
 	intento        int
@@ -474,7 +505,10 @@ func (it *Interprete) huellaHeredada(s *pdf.Stream, recursos pdf.Dict) estadoHer
 	e.fino = 0 // casi nunca importa, y separaría copias iguales
 	h := estadoHeredado{relleno: [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b}, trazo: [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b},
 		espR: huellaEspacio(g.Relleno.Esp), espT: huellaEspacio(g.Trazo.Esp), patR: g.Relleno.Patron, patT: g.Trazo.Patron,
-		texto: g.Texto, sinTK: g.SinTK, colorFijo: it.colorFijo, intento: int(g.Intento)}
+		texto: g.Texto, sinTK: g.SinTK, colorFijo: it.colorFijo, intento: int(g.Intento), tinta: it.parte}
+	if g.Trans != nil || it.usaTransferencias(recursos) {
+		h.trans, h.sinTrans = g.Trans, it.sinTrans || !g.opaco(g.AlfaR)
+	}
 	if e.Ancho != 1 || e.Cap != 0 || e.Join != 0 || e.Inglete != 10 || e.Guiones != nil || e.Fase != 0 {
 		h.estilo = fmt.Sprint(e)
 	}

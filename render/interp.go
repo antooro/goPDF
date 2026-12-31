@@ -120,8 +120,9 @@ type Estado struct {
 	AlfaT      float32
 	Modo       Fusion
 	Mascara    *Cobertura
-	Intento    uint8 // el propósito del color (ver conIntento)
-	SinTK      bool  // /TK false (ver letraspisadas.go)
+	Intento    uint8          // el propósito del color (ver conIntento)
+	SinTK      bool           // /TK false (ver letraspisadas.go)
+	Trans      *transferencia // /TR o /TR2; nil, la identidad
 	Texto      EstadoTexto
 }
 
@@ -138,6 +139,8 @@ type Interprete struct {
 	enCopia   bool        // dibuja una copia para las cachés (ver copiaBandas)
 	liso      rellenoLiso // ver juntas.go
 	soloAlfa  bool        // sin modos de fusión: solo importa la opacidad (ver grupoFundido)
+	parte     *parteTinta // los colores van en esta parte de un espacio que no es RGB; nil, en RGB (ver tinta.go)
+	sinTrans  bool        // dentro de algo que no es opaco: ver transferencia.go
 	soloForma bool        // sin opacidades, máscaras ni modos (ver exclusionforma.go)
 	puntos    int         // si no es cero, la página se dibuja punto a punto, con estos de lado por píxel (ver puntoapunto.go)
 	alDoble   bool        // dentro de un grupo que ya se dibuja al doble (ver grupoDoble)
@@ -656,7 +659,7 @@ func (it *Interprete) dispositivo(n int) EspacioColor {
 	if e := it.porDefecto[n]; e != nil {
 		return e
 	}
-	e := it.c.espacio(it.doc, [...]pdf.Name{1: "DeviceGray", 3: "DeviceRGB", 4: "DeviceCMYK"}[n], it.recursos)
+	e := it.parte.envolver(it.c.espacio(it.doc, [...]pdf.Name{1: "DeviceGray", 3: "DeviceRGB", 4: "DeviceCMYK"}[n], it.recursos))
 	it.porDefecto[n] = e
 	return e
 }
@@ -715,6 +718,7 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 				if !espacioValido(it.doc, o, it.recursos, esp) {
 					return
 				}
+				esp = it.parte.envolver(esp)
 				col = Color{Esp: esp, C: esp.Inicial()}
 				if ops[len(ops)-1].t == tNombre {
 					u.nombre = append(u.nombre[:0], ops[len(ops)-1].s...)
@@ -1615,7 +1619,7 @@ func (it *Interprete) pintarPunto(f *formaPunto, x, y float64) bool {
 		return true
 	}
 	c := &it.gs.Trazo
-	return it.dest.encolarPunto(r, f, x, y, Solida{c.r, c.g, c.b}, it.gs.AlfaT)
+	return it.dest.encolarPunto(r, f, x, y, it.solida(c), it.gs.AlfaT)
 }
 
 func (it *Interprete) trazarAparte(lim, caja IRect) bool {
@@ -1720,6 +1724,9 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 		return
 	} else {
 		f = Solida{col.r, col.g, col.b}
+	}
+	if t := it.transfiere(alfa); t != nil {
+		f = fuenteTransferida{f, t, it.parte}
 	}
 	p := Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara, Forma: it.formaPatron(col.Patron)}
 	if it.soloForma && p.Forma == formaDondeToca {
@@ -1843,6 +1850,9 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 		return
 	}
 	gs := &it.gs
+	if t, ok := it.leerTransferencia(ext); ok {
+		gs.Trans = t
+	}
 	if n := d.Nombre(ext["RI"]); n != "" {
 		it.ponerIntento(n)
 	}
@@ -1981,7 +1991,7 @@ func (it *Interprete) pinturaEnCola(col *Color, caja IRect, siempre bool) (Solid
 	if gs.Modo != FNormal || gs.Mascara != nil || col.Patron != nil || sinColor(col.Esp) {
 		return Solida{}, nil, false
 	}
-	s := Solida{col.r, col.g, col.b}
+	s := it.solida(col)
 	if gs.Rec.esRect() || !siempre && gs.Rec.libre(caja) {
 		return s, nil, true
 	}
@@ -1998,7 +2008,7 @@ func (it *Interprete) pinturaEncolable(col *Color, caja IRect) (Solida, bool) {
 	if sinColor(col.Esp) {
 		return Solida{}, false
 	}
-	return Solida{col.r, col.g, col.b}, true
+	return it.solida(col), true
 }
 
 // convexoContiene dice si el trazado actual es un único polígono convexo que contiene el rectángulo r entero

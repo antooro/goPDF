@@ -310,7 +310,10 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 			}
 			break
 		} else if p != nil {
-			f.sf, f.cmaps, f.post = nil, nil, nil // por los nombres de sus glifos
+			f.sf, f.post = nil, nil // por los nombres de sus glifos
+			if !p.cff2 {
+				f.cmaps = nil
+			}
 		}
 		f.prepararSimple(d, fd, base)
 	}
@@ -389,6 +392,11 @@ func fuenteIncrustada(d *pdf.Doc, fdesc pdf.Dict) (*sfnt.Font, *programaFuente, 
 			if p, err = leerCFFde(t["CFF "], upem); err == nil {
 				f, cm := abrirTrueType(b, &d.PasosFuentes)
 				return f, p, cm
+			}
+		}
+		if t := leerTablasTT(b); t["CFF2"] != nil && t["glyf"] == nil {
+			if p, err = leerCFF2(t); err == nil {
+				return nil, p, leerCmapsTT(t["cmap"])
 			}
 		}
 		if bytes.HasPrefix(b, []byte("%!")) || b[0] == 0x80 {
@@ -594,6 +602,20 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 					}
 				}
 				f.gidProg[code] = g
+			}
+			if c := f.cmaps; f.prog.cff2 && c != nil && f.gidProg[code] == 0 {
+				// Sin nombres: por el carácter, o por el código en una simbólica.
+				r := runaDeNombre(n)
+				if r == 0 && n == "" {
+					r = rune(winAnsi[code])
+				}
+				if g := buscarCmap(c.unicode, uint32(r)); g != 0 && r != 0 {
+					f.gidProg[code] = g
+				} else if g = c.runa(r); g != 0 {
+					f.gidProg[code] = g
+				} else {
+					f.gidProg[code] = c.simbolo(code)
+				}
 			}
 		}
 	}

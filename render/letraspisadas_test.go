@@ -64,6 +64,7 @@ func TestCuentasType2(t *testing.T) {
 		{"roll", []byte{n(1), n(2), n(33), n(3), n(1), 12, 30, 12, 18, 12, 18}, 33},
 	} {
 		tz := &trazador{p: &programaFuente{matriz: Identidad}, mat: Identidad, tr: &Trazado{}, anchoVisto: true}
+		tz.pila = tz.base[:]
 		tz.ejecutar2(append(c.b, 22), 0)
 		if tz.x != c.x || tz.n != 0 {
 			t.Errorf("%s: %v (quedan %d); tenía que ser %v", c.nombre, tz.x, tz.n, c.x)

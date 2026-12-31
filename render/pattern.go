@@ -87,6 +87,7 @@ type teselaClave struct {
 	r, g, bb   int32
 	exacta     Matriz     // ver claveExacta
 	color      [3]float32 // lo mismo
+	tinta      *parteTinta
 }
 
 type tesela struct {
@@ -259,7 +260,7 @@ func celdasCerca(a, b, origen float64) (float64, float64) {
 
 // teselaPatron dibuja (o recupera) una celda del patrón.
 func (it *Interprete) teselaPatron(p *Patron, D Matriz, col *Color, bx0, by0, xs, ys, sx, sy float64) *tesela {
-	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3]), exacta: it.claveExacta(Matriz{D[0], D[1], D[2], D[3]})}
+	k := teselaClave{s: p.St, a: cuantizar(D[0]), b: cuantizar(D[1]), c: cuantizar(D[2]), d: cuantizar(D[3]), exacta: it.claveExacta(Matriz{D[0], D[1], D[2], D[3]}), tinta: it.parte}
 	pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"]))
 	if pt == 2 {
 		k.r, k.g, k.bb = int32(col.r*1e4), int32(col.g*1e4), int32(col.b*1e4)
@@ -339,6 +340,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 			h.colorFijo = pt == 2
 			h.baseFija = &ctm
 			h.enCopia, h.fundido = true, fundido
+			h.sinTrans = false    // la copia vale para todos sus usos, y cada uno la pasa por la suya
 			h.colorFijo = pt == 2 // solo da la forma (8.7.3.3)
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)
@@ -1235,6 +1237,7 @@ func (c *celdasSueltas) dibujar(it *Interprete, dest *Lienzo, r IRect) {
 				continue
 			}
 			gs := estadoInicial(ctm, &Recorte{R: suya})
+			gs.Trans = it.gs.Trans
 			if c.pt == 2 {
 				gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(c.col.r), float64(c.col.g), float64(c.col.b)}}
 				gs.Relleno.actualizar(it.gs.Intento)
@@ -1366,6 +1369,7 @@ func (it *Interprete) pintarPatronConFondo(cov *Cobertura, p *Patron, col *Color
 	}
 	gs := estadoInicial(c.D, &Recorte{R: masc.R})
 	gs.AlfaR, gs.Modo, gs.Mascara, gs.Intento = alfa, it.gs.Modo, masc, it.gs.Intento
+	gs.Trans = it.gs.Trans
 	h := it.subinterprete(it.dest, gs, p.Recursos)
 	k := it.finuraConFondo()
 	pintar := func(h *Interprete) { c.dibujarFino(h, h.dest, k) }

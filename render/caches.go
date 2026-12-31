@@ -15,6 +15,7 @@ type Caches struct {
 	funciones  map[any]Funcion
 	espacios   map[any]EspacioColor
 	usos       map[claveUso]valorUso // ver usos.go
+	tintas     map[*esICC]*tinta     // ver tinta.go
 	faltan     sync.Map              // de *pdf.Stream a []nombreUsado (ver completar.go)
 	completos  map[claveCompletar]recursosCompletos
 	// SeDevuelve dice que quien llama a DibujarPagina le devuelve cada imagen con DevolverSalida cuando acaba con ella:
@@ -23,14 +24,16 @@ type Caches struct {
 	salida     []byte // la devuelta, si no se está usando
 	partida    bool   // las salidas son de memoriaPartida
 
-	fuentes    map[any]*Tipo
-	imagenes   map[imgClave]*imagenDec
-	teselas    map[teselaClave]*tesela
-	pesoTes    int // octetos de teselas, más o menos (ver guardada)
-	grupos     map[grupoClave]*Lienzo
-	gruposRem  map[grupoRemClave]*Lienzo
-	mallas     map[mallaClave]*Lienzo
-	degradados map[claveDegradado]*tablaDegradado
+	fuentes        map[any]*Tipo
+	imagenes       map[imgClave]*imagenDec
+	teselas        map[teselaClave]*tesela
+	pesoTes        int // octetos de teselas, más o menos (ver guardada)
+	grupos         map[grupoClave]*Lienzo
+	gruposRem      map[grupoRemClave]*Lienzo
+	mallas         map[mallaClave]*Lienzo
+	degradados     map[claveDegradado]*tablaDegradado
+	transferencias map[[4]Funcion]*transferencia
+	envueltos      map[enTinta]EspacioColor // ver envuelto
 
 	// Lo que se está haciendo ahora, por su clave; el canal se cierra al acabar (ver unaVez).
 	haciendo map[any]chan struct{}

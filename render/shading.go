@@ -43,6 +43,9 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 	if s.Esp == nil || s.Esp.N() == 0 {
 		s.Esp = esRGB{}
 	}
+	if it.parte != nil {
+		s.Esp = it.c.envuelto(s.Esp, it.parte)
+	}
 	if fo := dic["Function"]; fo != nil {
 		if s.F = it.c.funcion(d, fo); s.F == nil || !salidasDe(s.F, s.Esp.N()) {
 			return nil
@@ -118,11 +121,18 @@ func (it *Interprete) pintarSombreado(sh *Sombreado, ctm Matriz, lim IRect, cov 
 		if f == nil {
 			return
 		}
+		if t := it.transfiere(alfa); t != nil {
+			f = fuenteTransferida{f, t, it.parte}
+		}
 		it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara, Forma: alfaEsForma})
 	case 4, 5, 6, 7:
 		l := it.mallaEnLienzo(sh, ctm, lim)
 		if l == nil {
 			return
+		}
+		if t := it.transfiere(alfa); t != nil {
+			l = &Lienzo{R: l.R, P: append([]float32(nil), l.P...)}
+			t.pasar(l.P, it.parte)
 		}
 		if cov != nil && it.gs.Mascara == nil && !it.dest.ko { // en exclusión el recorte es forma, y la máscara no
 			it.dest.ComponerLienzo(l, alfa, it.gs.Modo, cov, lim)
@@ -578,7 +588,7 @@ func (it *Interprete) mallaEnLienzo(sh *Sombreado, ctm Matriz, lim IRect) *Lienz
 	if sh.St == nil {
 		return nil
 	}
-	k := mallaClave{sh.St, ctm, lim, it.gs.Intento}
+	k := mallaClave{sh.St, ctm, lim, it.parte, it.gs.Intento}
 	it.c.mu.Lock()
 	l, ok := it.c.mallas[k]
 	if ok && l != nil {
@@ -603,6 +613,7 @@ type mallaClave struct {
 	ctm Matriz
 	lim IRect
 
+	parte   *parteTinta
 	intento uint8
 }
 
@@ -776,6 +787,21 @@ func (l *pixelesLibres) fila(y int) []int32 {
 	return f
 }
 
+// alguno dice si en el rectángulo, de columnas contadas desde el borde de la franja, queda alguno.
+func (l *pixelesLibres) alguno(x0, y0, x1, y1 int) bool {
+	x0, x1 = max(x0, 0), min(x1, l.w)
+	y0, y1 = max(y0, l.y0), min(y1, l.y0+len(l.filas))
+	if x0 >= x1 {
+		return false
+	}
+	for y := y0; y < y1; y++ {
+		if f := l.filas[y-l.y0]; f == nil || int(siguienteLibre(f, int32(x0))) < x1 {
+			return true
+		}
+	}
+	return false
+}
+
 // siguienteLibre es el primero que queda desde x.
 func siguienteLibre(f []int32, x int32) int32 {
 	for f[x] != x {
@@ -790,9 +816,17 @@ type loteTri struct {
 	ras  *rasTri
 	t    [][3]vertice
 	area int // píxeles de sus cajas
+	tope int // cuántos se juntan; cero, maxLoteTri
 }
 
 const maxLoteTri = 1 << 14
+
+// Si lo de una tanda tapa muchas veces el lienzo, las siguientes se hacen más grandes: de cada una, lo tapado no cuesta nada,
+// y cada tanda vuelve a pintarlo todo. Las de una malla corriente se quedan pequeñas, que gastan menos memoria.
+const (
+	vecesTapado = 4
+	tandaTapada = 16 // cuántas veces más grande
+)
 
 func (l *loteTri) tri(a, b, c *vertice) {
 	x0, y0, x1, y1 := l.ras.caja(a, b, c)
@@ -800,7 +834,7 @@ func (l *loteTri) tri(a, b, c *vertice) {
 		return
 	}
 	l.area += (x1 - x0 + 1) * (y1 - y0 + 1)
-	if l.t = append(l.t, [3]vertice{*a, *b, *c}); len(l.t) == maxLoteTri {
+	if l.t = append(l.t, [3]vertice{*a, *b, *c}); len(l.t) >= max(l.tope, maxLoteTri) {
 		l.pintar()
 	}
 }
@@ -815,6 +849,9 @@ func (l *loteTri) pintar() {
 			r.tri(&l.t[i][0], &l.t[i][1], &l.t[i][2])
 		}
 	})
+	if l.area > vecesTapado*R.W()*R.H() && len(l.t) >= maxLoteTri {
+		l.tope = tandaTapada * maxLoteTri
+	}
 	l.t, l.area = l.t[:0], 0
 }
 
@@ -921,6 +958,7 @@ type parche struct {
 	col    [4][maxTintas]float64
 	n      int     // trozos por lado
 	y0, y1 float64 // entre qué filas cae
+	pix    IRect   // los píxeles de R que puede tocar
 }
 
 type vertice2 struct{ x, y float64 }
@@ -940,6 +978,7 @@ func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz
 	}
 	R := ras.l.R
 	lote := make([]parche, 0, 64)
+	tope, area := loteParches, 0.0
 	dibujar := func() {
 		puntos := 0
 		for i := range lote {
@@ -952,12 +991,15 @@ func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz
 			r := &rasTri{l: ras.l, sh: sh, ncomp: ras.ncomp, y0: ya, y1: yb, libres: nuevosLibres(R.W(), ya, yb)}
 			var g []vertice
 			for i := len(lote) - 1; i >= 0 && r.libres.quedan > 0; i-- {
-				if q := &lote[i]; q.y1 >= float64(ya) && q.y0 <= float64(yb) {
+				if q := &lote[i]; q.y1 >= float64(ya) && q.y0 <= float64(yb) && r.libres.alguno(q.pix.X0-R.X0, q.pix.Y0, q.pix.X1-R.X0, q.pix.Y1) {
 					g = q.triangulos(r, g)
 				}
 			}
 		})
-		lote = lote[:0]
+		if area > vecesTapado*float64(R.W())*float64(R.H()) && len(lote) >= loteParches {
+			tope = 2 * tandaTapada * loteParches
+		}
+		lote, area = lote[:0], 0
 	}
 	defer func() { dibujar() }()
 	var prev parche
@@ -1010,7 +1052,8 @@ func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz
 		if !q.medir(R) {
 			continue
 		}
-		if lote = append(lote, q); len(lote) == loteParches {
+		area += float64(q.pix.W()) * float64(q.pix.H())
+		if lote = append(lote, q); len(lote) >= tope {
 			dibujar()
 		}
 	}
@@ -1027,6 +1070,7 @@ func (q *parche) medir(R IRect) bool {
 		return false
 	}
 	q.y0, q.y1 = y0, y1
+	q.pix = Rect{max(x0, float64(R.X0)), max(y0, float64(R.Y0)), min(x1, float64(R.X1)), min(y1, float64(R.Y1))}.Pixeles()
 	q.n = trozosParche(&q.p)
 	return true
 }

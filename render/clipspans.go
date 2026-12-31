@@ -808,7 +808,8 @@ func (it *Interprete) rellenoAplazable() bool {
 func (it *Interprete) aplazarRelleno() {
 	it.sinMarco()
 	rc := it.gs.Rec
-	col := [3]float32{it.gs.Relleno.r, it.gs.Relleno.g, it.gs.Relleno.b}
+	s := it.solida(&it.gs.Relleno)
+	col := [3]float32{s.R, s.G, s.B}
 	if p := it.pend; p != nil && p.rc == rc {
 		p.color = col
 		return

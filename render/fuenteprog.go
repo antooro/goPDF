@@ -27,6 +27,11 @@ type programaFuente struct {
 	nomW    []float64    // nominalWidthX
 	esCID   bool
 	cidGid  map[int]int // CID -> glifo (CFF CID)
+	// CFF2 (ver fuentecff2.go)
+	cff2        bool
+	variaciones []int     // cuántas regiones tiene cada juego de variaciones
+	regiones    []int     // las del juego con el que empieza cada FD
+	anchos2     []float64 // los de hmtx
 }
 
 // glifoNombre devuelve el glifo con ese nombre (0, .notdef, si no hay).
@@ -86,16 +91,27 @@ func (p *programaFuente) dibujar(gid int, dx, dy float64, tr *Trazado, prof int)
 		return 0
 	}
 	t := &trazador{p: p, tr: tr, x: dx, y: dy, ox: dx, oy: dy, mat: p.matriz}
+	if t.pila = t.base[:]; p.cff2 {
+		t.pila = make([]float64, 513)
+	}
 	if p.tipo1 {
 		t.ejecutar1(p.cs[gid], 0)
 	} else {
-		if p.esCID && gid < len(p.fdSel) {
+		if gid < len(p.fdSel) {
 			t.fd = int(p.fdSel[gid])
 			if t.fd < len(p.fdMat) {
 				t.mat = p.fdMat[t.fd]
 			}
 		}
-		t.ancho = p.anchoFD(t.fd, false)
+		if t.ancho = p.anchoFD(t.fd, false); p.cff2 {
+			t.anchoVisto = true // no va con el dibujo, sino en hmtx
+			if gid < len(p.anchos2) {
+				t.ancho = p.anchos2[gid]
+			}
+			if t.fd < len(p.regiones) {
+				t.regiones = p.regiones[t.fd]
+			}
+		}
 		t.ejecutar2(p.cs[gid], 0)
 	}
 	t.cerrar()
@@ -126,7 +142,8 @@ type trazador struct {
 	mat     Matriz
 	tr      *Trazado
 	fd      int
-	pila    [64]float64
+	pila    []float64
+	base    [64]float64 // donde está la pila si no es una CFF2, que las pide más grandes
 	memoria [32]float64 // la de put y get
 	n       int
 	x, y    float64
@@ -140,12 +157,13 @@ type trazador struct {
 	anchoVisto bool
 	ancho      float64
 	// Type 1
-	ps      []float64
-	flex    bool
-	flexPts [][2]float64
-	flexIni [2]float64
-	seac    []float64 // asb adx ady bchar achar
-	margen  float64   // el izquierdo, el de hsbw
+	ps       []float64
+	flex     bool
+	flexPts  [][2]float64
+	flexIni  [2]float64
+	seac     []float64 // asb adx ady bchar achar
+	margen   float64   // el izquierdo, el de hsbw
+	regiones int       // CFF2: ver blend
 }
 
 func (t *trazador) push(v float64) {
@@ -374,7 +392,7 @@ func (t *trazador) ejecutar2(code []byte, prof int) {
 			subrs := t.p.gsubrs
 			if b == 10 {
 				subrs = t.p.subrs
-				if t.p.esCID {
+				if t.p.fdSubrs != nil {
 					subrs = nil
 					if t.fd < len(t.p.fdSubrs) {
 						subrs = t.p.fdSubrs[t.fd]
@@ -384,6 +402,15 @@ func (t *trazador) ejecutar2(code []byte, prof int) {
 			k := int(t.pop()) + sesgoSubr(len(subrs))
 			if k >= 0 && k < len(subrs) {
 				t.ejecutar2(subrs[k], prof+1)
+			}
+		case 15: // vsindex (CFF2)
+			if k := int(t.pop()); t.p.cff2 && k >= 0 && k < len(t.p.variaciones) {
+				t.regiones = t.p.variaciones[k]
+			}
+			t.n = 0
+		case 16: // blend (CFF2): n valores y lo que cambia cada uno en cada región; se ve la fuente sin variar
+			if n := int(t.pop()); t.p.cff2 && n >= 0 && n <= t.n {
+				t.n = max(t.n-n*t.regiones, 0)
 			}
 		case 11: // return
 			return

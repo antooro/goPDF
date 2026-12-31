@@ -55,6 +55,8 @@ type otrosICC struct {
 
 func cambiaConIntento(e EspacioColor) bool {
 	switch v := e.(type) {
+	case enTinta:
+		return cambiaConIntento(v.EspacioColor)
 	case *esICC:
 		return v.otros != nil
 	case *esIndexado:
@@ -92,6 +94,8 @@ func conIntento(e EspacioColor, i uint8) EspacioColor {
 			})
 			return o.e[i]
 		}
+	case enTinta:
+		return enTinta{conIntento(v.EspacioColor, i), v.p}
 	case *esIndexado:
 		if b := conIntento(v.base, i); b != v.base {
 			c := *v

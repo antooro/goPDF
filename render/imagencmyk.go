@@ -74,6 +74,17 @@ func convertirTintas(esp EspacioColor, dmin, dmax []float64) func(rgb, cmyk []by
 		uno = func(p [4]byte, _ []float64) (r, g, b float32) {
 			return fundirTintas(&cubre[0][p[0]], &cubre[1][p[1]], &cubre[2][p[2]], &cubre[3][p[3]])
 		}
+	case enTinta:
+		if len(e.p.t.partes) < 2 || e.EspacioColor != e.p.t.esp {
+			return nil
+		}
+		uno = func(p [4]byte, _ []float64) (r, g, b float32) {
+			var v [4]float32
+			for j := range v {
+				v[j] = float32(recortar(valor[j][p[j]], 0, 1))
+			}
+			return e.p.deTintas(v)
+		}
 	case *esICC:
 		uno = func(p [4]byte, comp []float64) (r, g, b float32) {
 			for j, v := range p {
