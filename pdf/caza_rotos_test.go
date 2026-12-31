@@ -335,7 +335,7 @@ func TestRotosLargoClave(t *testing.T) {
 		U = rc4De(c, U)
 	}
 	h := hex.EncodeToString
-	for _, l := range []string{"/Length 128", "/Length 16", "/Length 40", ""} {
+	for _, l := range []string{"/Length 128", "/Length 16", "/Length 40", "", "/Length 128/V 9"} {
 		c := &cifrado{clave: k[:]}
 		o := basicoRotos()
 		o[5] = "(" + "x" + ")"

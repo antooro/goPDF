@@ -68,7 +68,7 @@ func (d *Doc) leerCifrado() (*cifrado, error) {
 	}
 	V, _ := Int(d.Resolver(e["V"]))
 	R, _ := Int(d.Resolver(e["R"]))
-	if V == 0 { // falta: la que toca a su revisión
+	if V < 1 || V > 5 || R == 5 || R == 6 { // falta o no cuadra: la que toca a su revisión
 		V = map[int]int{2: 1, 3: 2, 4: 4, 5: 5, 6: 5}[R]
 	}
 	if R == 0 { // y al revés
