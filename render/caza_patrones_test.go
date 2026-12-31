@@ -138,11 +138,12 @@ func TestPatronesCazaCaminos(t *testing.T) {
 		// En un trozo, el grupo se dibuja más tarde que lo que viene detrás: tiene que contar en su orden.
 		c := "1 1 .5 rg 0 0 100 60 re f /X Do "
 		for i := range n {
-			c += fmt.Sprintf("/Pattern cs /%s scn %d %d %d %d re f\n", []string{"P", "Q", "R"}[i%3], i*7%40, i*13%50, 20+i*5%40, 15+i*11%30)
+			c += fmt.Sprintf("q /C cs .%d .5 .1 /S scn %d %d 20 20 re f\nQ /Pattern cs /%s scn %d %d %d %d re f\n", 1+i%9, i*11%70, i*17%70, []string{"P", "Q", "R"}[i%3], i*7%40, i*13%50, 20+i*5%40, 15+i*11%30)
 		}
-		b := pdfRotos("/Resources << /Pattern << /P 5 0 R /Q 6 0 R /R 7 0 R >> /XObject << /X 8 0 R >> >>", "", c, celda(".9 .31 -.31 .9 3 2", 9), celda("1.01 0 0 1.013 .3 .4", 7), celda("1 0 .2 1 0 0", 11),
+		b := pdfRotos("/Resources << /Pattern << /P 5 0 R /Q 6 0 R /R 7 0 R /S 9 0 R >> /XObject << /X 8 0 R >> /ColorSpace << /C [/Pattern /DeviceRGB] >> >>", "", c, celda(".9 .31 -.31 .9 3 2", 9), celda("1.01 0 0 1.013 .3 .4", 7), celda("1 0 .2 1 0 0", 11),
 			objFlujo("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >> /Resources << /Pattern << /P 5 0 R >> /ExtGState << /G << /BM /Multiply >> >> >>",
-				strings.Repeat("/Pattern cs /P scn 40 50 50 45 re f\n", n/4)))
+				strings.Repeat("/Pattern cs /P scn 40 50 50 45 re f\n", n/4)),
+			objFlujo("/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8"+gs, "/G gs 0 0 5 5 re f 2 2 5 5 re f"))
 		d, err := pdf.AbrirDatos(b)
 		if err != nil {
 			t.Fatal(err)

@@ -1166,7 +1166,7 @@ func demasiadasCeldas(D Matriz, caja []float64, xs, ys float64, r IRect) bool {
 // celdasSueltas: las celdas de un patrón que asoman en una zona, para dibujarlas una a una.
 type celdasSueltas struct {
 	p              *Patron
-	col            *Color
+	col            Color // una copia: en un trozo se dibujan cuando ya puede haber otro
 	pt             int
 	D, inv         Matriz
 	caja           []float64
@@ -1202,7 +1202,7 @@ func (it *Interprete) celdasDe(p *Patron, col *Color, r IRect) *celdasSueltas {
 	}
 	pt, _ := pdf.Int(d.Resolver(p.Dict["PaintType"]))
 	px, py := math.Hypot(D[0], D[1]), math.Hypot(D[2], D[3]) // píxeles por unidad
-	return &celdasSueltas{p: p, col: col, pt: pt, D: D, inv: inv, caja: caja, cb: cb, xs: xs, ys: ys, i0: int(i0), i1: int(i1), j0: int(j0), j1: int(j1),
+	return &celdasSueltas{p: p, col: *col, pt: pt, D: D, inv: inv, caja: caja, cb: cb, xs: xs, ys: ys, i0: int(i0), i1: int(i1), j0: int(j0), j1: int(j1),
 		contenido: it.c.contenido(d, p.St), contiguas: math.Abs(cb.X1-cb.X0-xs)*px < 0.01 && math.Abs(cb.Y1-cb.Y0-ys)*py < 0.01}
 }
 
