@@ -37,6 +37,9 @@ func (it *Interprete) patron(nombre pdf.Name) *Patron {
 		p.M = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
 	}
 	p.Recursos = d.Dic(dic["Resources"])
+	if p.Tipo == 1 && st != nil {
+		p.Recursos = it.completar(st, it.c.contenido(d, st), p.Recursos)
+	}
 	if p.Recursos == nil {
 		p.Recursos = pdf.Dict{}
 	}
@@ -290,6 +293,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 			h := it.subinterprete(l, gs, p.Recursos)
 			h.baseFija = &ctm
 			h.enCopia = true
+			h.colorFijo = pt == 2 // solo da la forma (8.7.3.3)
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)
 		}
@@ -1103,6 +1107,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 			}
 			h := it.subinterprete(dest, gs, p.Recursos)
 			h.baseFija = &ctm
+			h.colorFijo = pt == 2 // solo da la forma (8.7.3.3)
 			h.recortarCaja(caja)
 			if h.limite().Vacio() {
 				continue

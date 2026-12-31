@@ -76,7 +76,7 @@ func imagenesConMascara(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bo
 			if s == nil || vistos[s] {
 				continue
 			}
-			if len(vistos) >= 1000 {
+			if len(vistos) >= maxVistos {
 				return true // no se sabe
 			}
 			vistos[s] = true
@@ -86,6 +86,11 @@ func imagenesConMascara(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bo
 			if r := d.Dic(s.Dict["Resources"]); r != nil && imagenesConMascara(d, r, vistos) {
 				return true
 			}
+		}
+	}
+	for _, r := range recursosType3(d, recursos, vistos) {
+		if imagenesConMascara(d, r, vistos) {
+			return true
 		}
 	}
 	return false

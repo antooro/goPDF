@@ -260,18 +260,50 @@ func usaEstado(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, vale 
 	}
 	for _, k := range []pdf.Name{"XObject", "Pattern"} {
 		for _, v := range d.Dic(recursos[k]) {
-			if len(vistos) >= 1000 {
-				return false
+			if len(vistos) >= maxVistos {
+				return true // no se sabe
 			}
 			s := d.Str(v)
 			if s == nil || vistos[s] {
 				continue
 			}
 			vistos[s] = true
-			if r := d.Dic(s.Dict["Resources"]); r != nil && len(vistos) < 1000 && usaEstado(d, r, vistos, vale) {
+			if r := d.Dic(s.Dict["Resources"]); r != nil && usaEstado(d, r, vistos, vale) {
 				return true
 			}
 		}
 	}
+	for _, r := range recursosType3(d, recursos, vistos) {
+		if usaEstado(d, r, vistos, vale) {
+			return true
+		}
+	}
 	return false
+}
+
+// maxVistos: formularios, patrones y fuentes que se miran, como mucho, para saber qué usa un contenido.
+const maxVistos = 20000
+
+// recursosType3 da los recursos de las fuentes Type 3 que no se hayan visto: sus glifos dibujan lo que quieran.
+func recursosType3(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) (l []pdf.Dict) {
+	for _, v := range d.Dic(recursos["Font"]) {
+		f := d.Dic(v)
+		if f == nil || d.Nombre(f["Subtype"]) != "Type3" {
+			continue
+		}
+		r := d.Dic(f["Resources"])
+		if r == nil {
+			continue
+		}
+		// La fuente se reconoce por uno de sus glifos.
+		for _, g := range d.Dic(f["CharProcs"]) {
+			if s := d.Str(g); s != nil {
+				if !vistos[s] && len(vistos) < maxVistos {
+					l = append(l, r)
+				}
+				vistos[s] = true
+			}
+		}
+	}
+	return l
 }

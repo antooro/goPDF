@@ -7,14 +7,17 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+
+	"gopdf/pdf"
 )
 
 // Lienzo es un trozo de dispositivo con color RGBA premultiplicado en float32.
 type Lienzo struct {
-	usada // en las cachés de grupos y mallas
-	R     IRect
-	P     []float32
-	q     *colaFranjas // pintura pendiente (ver cola.go)
+	usada             // en las cachés de grupos y mallas
+	recursos pdf.Dict // en la de grupos, para que su dirección no la use otro (ver estadoHeredado)
+	R        IRect
+	P        []float32
+	q        *colaFranjas // pintura pendiente (ver cola.go)
 	// serie: llenar y pintar la cola en el hilo que llama (las bandas de una página ya van en paralelo,
 	// ver dibujarPorBandas: más hilos dentro de cada una solo compiten por los mismos núcleos).
 	serie bool
