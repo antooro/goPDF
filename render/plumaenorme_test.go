@@ -28,3 +28,31 @@ func TestPlumaEnorme(t *testing.T) {
 		t.Fatalf("tarda %v", d)
 	}
 }
+
+// Con una pluma de millones de páginas, o con una cuyo borde no se ve, las curvas no se parten en miles de tramos; y lo que se
+// ve sale igual.
+func TestPlumaEnormeCurvas(t *testing.T) {
+	tr := &Trazado{}
+	tr.Mover(0, 0)
+	for i := range 20 {
+		x := float64(i)
+		tr.Curva(x+0.2, 3, x+0.8, -3, x+1, 0)
+	}
+	lim := IRect{0, 0, 700, 1000}
+	for _, c := range []struct{ esc, ancho float64 }{{1e12, 100}, {20, 8000}} {
+		for _, guiones := range [][]float64{nil, {2, 1}} {
+			if guiones != nil && c.esc < 1e6 {
+				continue
+			}
+			l := NuevasLineas()
+			Trazar(tr, Matriz{c.esc, 0, 0, c.esc, 100, 500}, Estilo{Ancho: c.ancho, Cap: 1, Inglete: 10, Guiones: guiones}, l, lim)
+			if n := len(l.S) / 4; n > 30000 {
+				t.Errorf("escala %g, guiones %v: %d segmentos", c.esc, guiones, n)
+			}
+			cov := Rasterizar(l, lim, false)
+			if cov == nil || cov.A[500*cov.R.W()+350] < 0.99 {
+				t.Errorf("escala %g, guiones %v: no tapa el centro", c.esc, guiones)
+			}
+		}
+	}
+}

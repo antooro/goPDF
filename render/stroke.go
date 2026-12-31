@@ -82,6 +82,9 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	// Por debajo de un cuarto de píxel, uniones y remates no aportan nada visible.
 	finoDisp := hw*esc < 0.25
 	t.giro = giroPluma(hw*esc, conGuiones)
+	if t.giro > 0 && !pelo && !conGuiones && len(lim) > 0 && t.bordeLejos(ctm, hw, esc, lim[0]) {
+		t.giro = giroCurva
+	}
 	plano := Identidad
 	if pelo {
 		// Mide un píxel en todas las direcciones, aunque ctm no estire por igual: se traza ya en píxeles.
@@ -100,6 +103,9 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		}
 		trazarPorTramos(t, plano, hw, e, ctm, l, finoDisp, esc, tol, nh)
 		return tinta
+	}
+	if hw*esc > plumaDisparate {
+		tol = max(tol, hw*1e-4) // a esta escala, una décima de píxel es menos de lo que distinguen los números
 	}
 	if conGuiones {
 		tol *= 0.2 // el largo de la curva decide dónde cae cada guion, y si una esquina cae dentro

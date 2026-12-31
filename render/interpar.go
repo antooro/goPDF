@@ -215,7 +215,7 @@ func compartirRecorte(rc *Recorte) {
 func (ip *interPar) desdeInstantanea(s *instantanea, dest *Lienzo) *Interprete {
 	it := ip.it
 	h := &Interprete{doc: it.doc, dest: dest, recursos: it.recursos, padre: it.padre, c: it.c, prof: it.prof, activos: it.activos, trabajo: it.trabajo, vistos: it.vistos, pisados: it.pisados, fundido: it.fundido, pagina: it.pagina, borde: it.borde,
-		baseFija: it.baseFija, sobre: it.sobre, destPadre: it.destPadre, enBandas: it.enBandas, alDoble: it.alDoble, soloForma: it.soloForma, soloAlfa: it.soloAlfa, puntos: it.puntos, enTrozos: true, parte: it.parte, sinTrans: it.sinTrans,
+		baseFija: it.baseFija, sobre: it.sobre, destPadre: it.destPadre, enBandas: it.enBandas, alDoble: it.alDoble, soloForma: it.soloForma, soloAlfa: it.soloAlfa, puntos: it.puntos, enTrozos: true, parte: it.parte, comunes: it.comunes, sinTrans: it.sinTrans,
 		colorFijo: it.colorFijo, enGlifo: it.enGlifo, enTiras: it.enTiras, enCopia: it.enCopia, unaSola: it.unaSola}
 	h.gs = s.gs
 	h.pila = append([]Estado(nil), s.pila...)

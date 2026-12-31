@@ -402,36 +402,39 @@ func (p *parteTinta) pasar(px []float32) {
 	}
 }
 
+// juntarPixeles pasa a RGB los píxeles de las dos partes, y los deja en a.
+func (t *tinta) juntarPixeles(a, b []float32) {
+	var antA, antB, da [4]float32
+	c := make([]float64, 4)
+	for i := 0; i+3 < len(a); i += 4 {
+		p, q := (*[4]float32)(a[i:]), (*[4]float32)(b[i:])
+		o := p[3]
+		if o <= 0 {
+			continue
+		}
+		if *p != antA || *q != antB {
+			antA, antB = *p, *q
+			for k := range 3 {
+				c[k] = recortar(float64(1-p[k]/o), 0, 1)
+			}
+			c[3] = 0
+			if q[3] > 0 {
+				c[3] = recortar(float64(1-q[0]/q[3]), 0, 1)
+			}
+			r, g, bb := t.esp.RGB(c)
+			da = [4]float32{r * o, g * o, bb * o, o}
+		}
+		*p = da
+	}
+}
+
 // juntar pasa a RGB lo dibujado de cada parte, y lo deja en la primera.
 func (t *tinta) juntar(l []*Lienzo) *Lienzo {
 	if len(l) == 1 {
 		return l[0]
 	}
 	a, b := l[0], l[1]
-	paralelo(0, len(a.P)/4, len(a.P)/2, func(ya, yb int) {
-		var antA, antB, da [4]float32
-		c := make([]float64, 4)
-		for i := 4 * ya; i < 4*yb; i += 4 {
-			p, q := (*[4]float32)(a.P[i:]), (*[4]float32)(b.P[i:])
-			o := p[3]
-			if o <= 0 {
-				continue
-			}
-			if *p != antA || *q != antB {
-				antA, antB = *p, *q
-				for k := range 3 {
-					c[k] = recortar(float64(1-p[k]/o), 0, 1)
-				}
-				c[3] = 0
-				if q[3] > 0 {
-					c[3] = recortar(float64(1-q[0]/q[3]), 0, 1)
-				}
-				r, g, bb := t.esp.RGB(c)
-				da = [4]float32{r * o, g * o, bb * o, o}
-			}
-			*p = da
-		}
-	})
+	paralelo(0, len(a.P)/4, len(a.P)/2, func(ya, yb int) { t.juntarPixeles(a.P[4*ya:4*yb], b.P[4*ya:4*yb]) })
 	b.Liberar()
 	return a
 }
@@ -443,6 +446,10 @@ func (it *Interprete) grupoEnTinta(t *tinta, ctm Matriz, lim IRect, recursos pdf
 		partes = t.partes
 	}
 	it.aplazaPatrones(recursos)
+	comunes := it.comunes
+	if comunes == nil {
+		comunes = nuevasMascarasComunes(t)
+	}
 	var l []*Lienzo
 	for _, p := range partes {
 		g := NuevoLienzo(lim)
@@ -454,7 +461,7 @@ func (it *Interprete) grupoEnTinta(t *tinta, ctm Matriz, lim IRect, recursos pdf
 			gs.Relleno, gs.Trazo = n.Relleno, n.Trazo
 		}
 		h := it.subinterprete(g, gs, recursos)
-		h.parte = p
+		h.parte, h.comunes = p, comunes
 		h.gs.colores(p)
 		h.borde, h.soloAlfa, h.baseFija = it.borde, it.soloAlfa, &ctm
 		h.recortarCaja(caja)
@@ -495,13 +502,14 @@ func dibujarEnTinta(t *tinta, d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz,
 	c.adelantarImagenes(d, func() []byte { return contenido }, recursos, m, r)
 	base := m
 	l := make([]*Lienzo, len(t.partes))
+	comunes := nuevasMascarasComunes(t)
 	var wg sync.WaitGroup
 	for i, q := range t.partes {
 		l[i] = NuevoLienzo(r)
 		l[i].bordes = !sinBordes
 		wg.Go(func() {
 			it := nuevoInterprete(d, l[i], m, nil, recursos, c, r)
-			it.parte = q
+			it.parte, it.comunes = q, comunes
 			it.gs.colores(q)
 			it.borde, it.baseFija = borde, &base
 			it.Ejecutar(contenido)
@@ -510,6 +518,21 @@ func dibujarEnTinta(t *tinta, d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz,
 		})
 	}
 	wg.Wait()
+	if p.Dict["Annots"] == nil && len(l) == 2 {
+		// Todo de una pasada: se juntan, y el papel lo pone la conversión.
+		out := c.tomarSalida(3 * wpx * hpx)
+		a, b := l[0], l[1]
+		paralelo(0, hpx, wpx*hpx, func(ya, yb int) {
+			for y := ya; y < yb; y++ {
+				i, j := 4*wpx*y, 4*wpx*(y+1)
+				t.juntarPixeles(a.P[i:j], b.P[i:j])
+				convertirRGB(a.P[i:j], out[3*wpx*y:3*wpx*(y+1)])
+			}
+		})
+		a.Liberar()
+		b.Liberar()
+		return out
+	}
 	g := t.juntar(l)
 	g.ponerPapel()
 	if p.Dict["Annots"] != nil {

@@ -135,15 +135,16 @@ type Interprete struct {
 	// enBandas: dibuja una banda de la página (ver dibujarPorBandas). Las cachés cuyo contenido depende de
 	// quién las llena primero (grupos, teselas) no se usan: ver salirDeBandas.
 	enBandas  *controlBandas
-	vecesHora int         // operadores desde que empezó la banda (ver mirarHora)
-	enCopia   bool        // dibuja una copia para las cachés (ver copiaBandas)
-	liso      rellenoLiso // ver juntas.go
-	soloAlfa  bool        // sin modos de fusión: solo importa la opacidad (ver grupoFundido)
-	parte     *parteTinta // los colores van en esta parte de un espacio que no es RGB; nil, en RGB (ver tinta.go)
-	sinTrans  bool        // dentro de algo que no es opaco: ver transferencia.go
-	soloForma bool        // sin opacidades, máscaras ni modos (ver exclusionforma.go)
-	puntos    int         // si no es cero, la página se dibuja punto a punto, con estos de lado por píxel (ver puntoapunto.go)
-	alDoble   bool        // dentro de un grupo que ya se dibuja al doble (ver grupoDoble)
+	vecesHora int              // operadores desde que empezó la banda (ver mirarHora)
+	enCopia   bool             // dibuja una copia para las cachés (ver copiaBandas)
+	liso      rellenoLiso      // ver juntas.go
+	soloAlfa  bool             // sin modos de fusión: solo importa la opacidad (ver grupoFundido)
+	parte     *parteTinta      // los colores van en esta parte de un espacio que no es RGB; nil, en RGB (ver tinta.go)
+	comunes   *mascarasComunes // las de lo que se dibuja una vez por parte
+	sinTrans  bool             // dentro de algo que no es opaco: ver transferencia.go
+	soloForma bool             // sin opacidades, máscaras ni modos (ver exclusionforma.go)
+	puntos    int              // si no es cero, la página se dibuja punto a punto, con estos de lado por píxel (ver puntoapunto.go)
+	alDoble   bool             // dentro de un grupo que ya se dibuja al doble (ver grupoDoble)
 	// En una banda, lo que se puede saltar del contenido en curso, o lo que se va apuntando de él (ver saltos.go).
 	saltos *saltosContenido
 	apunte *apunteSaltos

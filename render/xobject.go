@@ -37,7 +37,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	}
 	gs.recCortado = false // lo de fuera sigue usando el recorte (y puede que dentro no haya ninguno)
 	it.vaciarPend()
-	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, padre: it, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos, parte: it.parte,
+	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, padre: it, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos, parte: it.parte, comunes: it.comunes,
 		sinTrans: it.sinTrans || !it.gs.opaco(it.gs.AlfaR)}
 	if it.parte != nil {
 		// El color inicial de un contenido que no hereda el estado.
@@ -316,7 +316,7 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 			return u.cov
 		}
 	}
-	h.cov = it.dibujarMascara(sm)
+	h.cov = it.comunes.una(it, h)
 	it.ultMasc[1], it.ultMasc[0] = it.ultMasc[0], h
 	return h.cov
 }
@@ -398,10 +398,10 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	l := NuevoLienzo(IRect{lim.X0 / f, lim.Y0 / f, lim.X1 / f, lim.Y1 / f})
 	// Se dibuja el grupo con un estado limpio, sin la máscara que se está definiendo.
 	gs := estadoInicial(base, nil)
-	parte := it.parte
-	it.parte = nil // la luminosidad es la de los colores, no la de unas tintas
+	parte, comunes := it.parte, it.comunes
+	it.parte, it.comunes = nil, nil // la luminosidad es la de los colores, no la de unas tintas
 	h := it.subinterprete(l, gs, it.recursos)
-	it.parte = parte
+	it.parte, it.comunes = parte, comunes
 	h.sinTrans = true // de la máscara no se ve el color
 	if f > 1 {
 		patrones := it.base().Mul(Matriz{1. / puntosMascara, 0, 0, 1. / puntosMascara, 0, 0})

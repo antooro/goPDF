@@ -121,12 +121,15 @@ func DibujarPagina(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, c *Caches) []byte {
 		c.adelantarFuentes(d, recursos)
 	}
 	if t := c.tintaPagina(d, p, recursos); t != nil {
+		if out := dibujarPorBandas(d, p, wpx, hpx, m, borde, recursos, c, t); out != nil {
+			return out
+		}
 		return dibujarEnTinta(t, d, p, wpx, hpx, m, borde, recursos, c)
 	}
 	if out := dibujarPorPuntos(d, p, wpx, hpx, m, borde, recursos, c); out != nil {
 		return out
 	}
-	if out := dibujarPorBandas(d, p, wpx, hpx, m, borde, recursos, c); out != nil {
+	if out := dibujarPorBandas(d, p, wpx, hpx, m, borde, recursos, c, nil); out != nil {
 		return out
 	}
 	t0 := time.Now()
@@ -393,7 +396,9 @@ func (b *recursosBandas) mirar(d *pdf.Doc, recursos pdf.Dict, nivel int) {
 	}
 }
 
-func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [2]float64, recursos pdf.Dict, c *Caches) []byte {
+// t es el espacio en el que se mezcla la página, si no es RGB: cada banda dibuja entonces sus partes, una detrás de otra (ver
+// tinta.go).
+func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [2]float64, recursos pdf.Dict, c *Caches, t *tinta) []byte {
 	if sinBandas || tiempos || wpx*hpx < minPixCopias {
 		return nil
 	}
@@ -425,7 +430,12 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		return nil
 	}
 	r := IRect{0, 0, wpx, hpx}
-	aislada := paginaAislada(d, recursos)
+	aislada := t != nil || paginaAislada(d, recursos)
+	partes := []*parteTinta{nil}
+	if t != nil {
+		partes = t.partes
+	}
+	pixBuf := 4 * wpx * alto * len(partes)
 	out := c.tomarSalida(3 * wpx * hpx)
 	var sig atomic.Int64
 	var wg sync.WaitGroup
@@ -454,25 +464,49 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 			}
 		}()
 		y0, y1 := k*alto, min((k+1)*alto, hpx)
-		l := &Lienzo{R: IRect{0, y0, wpx, y1}, P: buf[:4*wpx*(y1-y0)], serie: true, bordes: !sinBordes}
-		it := nuevoInterprete(d, l, m, nil, recursos, c, r)
-		it.tomarMemoria()
-		it.borde = borde
-		base := m
-		it.baseFija = &base
-		if aislada {
-			clear(l.P)
-		} else {
-			it.fondo = l
+		n, base := 4*wpx*(y1-y0), m
+		var l *Lienzo
+		var its []*Interprete
+		var espera time.Duration
+		unaSola, comunes := new(atomic.Int64), nuevasMascarasComunes(t)
+		for i, q := range partes {
+			pl := &Lienzo{R: IRect{0, y0, wpx, y1}, P: buf[i*n : (i+1)*n : (i+1)*n], serie: true, bordes: !sinBordes}
+			it := nuevoInterprete(d, pl, m, nil, recursos, c, r)
+			it.tomarMemoria()
+			it.borde = borde
+			it.baseFija = &base
+			if q != nil {
+				it.parte, it.comunes = q, comunes
+				it.gs.colores(q)
+			}
+			if aislada {
+				clear(pl.P)
+			} else {
+				it.fondo = pl
+			}
+			it.enBandas = &control
+			it.fundido.tope = maxFundido / float64((hpx+alto-1)/alto)
+			it.colaParaQuienLlama = true
+			if i == 0 || k > 0 { // la apunta una sola parte
+				it.guia = guia
+			}
+			it.covs = &covsBanda{}
+			it.unaSola = unaSola
+			it.Ejecutar(contenido)
+			it.pintarFondo()
+			espera += it.espera
+			its = append(its, it)
+			if l == nil {
+				l = pl
+			}
+			if t != nil {
+				it.vaciarPend()
+				pl.vaciarCola()
+				if i > 0 {
+					t.juntarPixeles(l.P, pl.P)
+				}
+			}
 		}
-		it.enBandas = &control
-		it.fundido.tope = maxFundido / float64((hpx+alto-1)/alto)
-		it.colaParaQuienLlama = true
-		it.guia = guia
-		it.covs = &covsBanda{}
-		it.unaSola = new(atomic.Int64)
-		it.Ejecutar(contenido)
-		it.pintarFondo()
 		if p.Dict["Annots"] != nil {
 			if aislada {
 				l.ponerPapel()
@@ -481,15 +515,17 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 			ia.borde = borde
 			ia.baseFija = &base
 			ia.enBandas = &control
-			ia.fundido.tope = it.fundido.tope
+			ia.fundido.tope = its[0].fundido.tope
 			ia.anotaciones(p)
 		}
 		// Lo que sigue en la cola se pinta por franjas en un lienzo de paso: si es todo, buf ni se toca.
 		l.vaciarYConvertir(out[3*wpx*y0 : 3*wpx*y1])
-		it.soltarMarcos()
-		it.devolverMemoria()
+		for _, it := range its {
+			it.soltarMarcos()
+			it.devolverMemoria()
+		}
 		// Lo que costará cada banda lo dice la segunda, que va a la vez que las demás.
-		if k == 1 && (time.Since(t0)-it.espera-time.Duration(it.unaSola.Load()))*time.Duration(nb)/time.Duration(nh) > maxEstimadoBandas {
+		if k == 1 && (time.Since(t0)-espera-time.Duration(unaSola.Load()))*time.Duration(nb)/time.Duration(nh) > maxEstimadoBandas {
 			caras.Store(true)
 		}
 		return true
@@ -514,7 +550,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 			}
 		}
 	}
-	buf0 := tomarPix(4*wpx*alto, false)
+	buf0 := tomarPix(pixBuf, false)
 	primera := func() {
 		defer func() {
 			if guia != nil {
@@ -538,7 +574,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			buf := tomarPix(4*wpx*alto, false)
+			buf := tomarPix(pixBuf, false)
 			trabajar(buf)
 			liberar(buf)
 		}()

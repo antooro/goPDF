@@ -45,6 +45,7 @@ type glifo struct {
 	tr    *Trazado
 	tinta float64
 	caja  Rect // la de todos sus puntos, sin transformar
+	par   bool // se rellena con par-impar (solo en las Type 3)
 }
 
 // glifoRapido: un glifo ya hecho y su código.
@@ -1616,7 +1617,8 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 	ts := &it.gs.Texto
 	m := f.matriz.Mul(Matriz{tam * ts.Tz, 0, 0, tam, 0, ts.Ts}).Mul(it.txt.tm).Mul(it.gs.CTM)
 	b := it.c.contenido(it.doc, s)
-	if tr := f.contornoT3(code, b); tr != nil && m.Finita() {
+	tr, par := f.contornoT3(code, b)
+	if tr != nil && !par && m.Finita() {
 		if !tr.Vacio() {
 			it.pintarGlifo(tr, m, 0, &it.txt)
 		}
@@ -1654,7 +1656,11 @@ func (it *Interprete) glifoT3(f *Tipo, code int, tam float64) {
 	h.enGlifo = true
 	h.soloForma, h.soloAlfa = it.soloForma, it.soloAlfa
 	if !medir {
-		h.Ejecutar(b)
+		if tr != nil {
+			h.contornoParImpar(tr, it)
+		} else {
+			h.Ejecutar(b)
+		}
 		return
 	}
 	h.apunte = &apunteSaltos{tramo: -1, junto: -1, q: []abiertoSaltos{{k: filasDeGlifo, y0: filaMax, y1: filaMin}}}

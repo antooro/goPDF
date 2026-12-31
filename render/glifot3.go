@@ -3,26 +3,27 @@ package render
 import "math"
 
 // contornoT3 da el contorno de un glifo Type 3 que solo es eso, un trazado relleno del color del texto, o nil si hace
-// cualquier otra cosa. Así se dibuja como los de las demás fuentes, sin ejecutar su contenido cada vez que sale.
-func (f *Tipo) contornoT3(code int, b []byte) *Trazado {
+// cualquier otra cosa; y si se rellena con la regla par-impar. Así se dibuja sin leer su contenido cada vez que sale: con la
+// regla normal, como los de las demás fuentes.
+func (f *Tipo) contornoT3(code int, b []byte) (tr *Trazado, par bool) {
 	if code < 0 || code > 255 {
-		return nil
+		return nil, false
 	}
 	if g := f.rapidos[code].Load(); g != nil {
-		return g.g.tr
+		return g.g.tr, g.g.par
 	}
-	tr := leerContornoT3(b)
-	f.rapidos[code].Store(&glifoRapido{code, &glifo{tr: tr}})
-	return tr
+	tr, par = leerContornoT3(b)
+	f.rapidos[code].Store(&glifoRapido{code, &glifo{tr: tr, par: par}})
+	return tr, par
 }
 
 const maxContornoT3 = 64 << 10
 
-func leerContornoT3(b []byte) *Trazado {
+func leerContornoT3(b []byte) (tr *Trazado, par bool) {
 	if len(b) > maxContornoT3 {
-		return nil
+		return nil, false
 	}
-	tr := &Trazado{}
+	tr = &Trazado{}
 	var v [6]float64
 	n, m := 0, Identidad
 	conD1, relleno, abiertos := false, false, 0
@@ -35,7 +36,7 @@ func leerContornoT3(b []byte) *Trazado {
 		case c >= '0' && c <= '9' || c == '-' || c == '+' || c == '.':
 			x, j := leerNumeroRapido(b, i)
 			if j <= i || n == len(v) || math.IsNaN(x) || math.IsInf(x, 0) {
-				return nil
+				return nil, false
 			}
 			v[n], i = x, j
 			n++
@@ -55,13 +56,16 @@ func leerContornoT3(b []byte) *Trazado {
 			pide = 2
 		case "v", "y", "re":
 			pide = 4
-		case "h", "f", "F", "q", "Q":
+		case "h", "f", "F", "f*", "q", "Q":
 		default:
-			return nil
+			return nil, false
 		}
 		// d1 va lo primero, y tras rellenar ya no se pinta nada más.
 		if n != pide || conD1 == (op == "d1") || relleno && op != "Q" {
-			return nil
+			return nil, false
+		}
+		if !tr.hay && (op == "l" || op == "c" || op == "v" || op == "y") {
+			return nil, false // sin punto actual no hay línea
 		}
 		n = 0
 		punto := func(k int) (float64, float64) { return m.Aplicar(v[k], v[k+1]) }
@@ -70,16 +74,16 @@ func leerContornoT3(b []byte) *Trazado {
 			conD1 = true
 		case "q":
 			if abiertos++; !tr.Vacio() {
-				return nil
+				return nil, false
 			}
 		case "Q":
 			// Antes de rellenar desharía el cm.
 			if abiertos--; abiertos < 0 || !relleno {
-				return nil
+				return nil, false
 			}
 		case "cm":
 			if !tr.Vacio() {
-				return nil
+				return nil, false
 			}
 			m = Matriz(v).Mul(m)
 		case "m":
@@ -103,16 +107,29 @@ func leerContornoT3(b []byte) *Trazado {
 			tr.Cerrar()
 		case "re":
 			if m[1] != 0 || m[2] != 0 {
-				return nil
+				return nil, false
 			}
 			x, y := punto(0)
 			tr.Rect(x, y, v[2]*m[0], v[3]*m[3])
-		case "f", "F":
-			relleno = true
+		case "f", "F", "f*":
+			relleno, par = true, op == "f*"
 		}
 	}
 	if !relleno || n != 0 || !m.Finita() {
-		return nil
+		return nil, false
 	}
-	return tr
+	return tr, par
+}
+
+// contornoParImpar es ejecutar en it el contenido del que se sacó tr. de es quien lo muestra, que presta su memoria.
+func (it *Interprete) contornoParImpar(tr *Trazado, de *Interprete) {
+	it.colorFijo = true // d1
+	it.tr.bufP, it.tr.bufOut, de.tr.bufP, de.tr.bufOut = de.tr.bufP, de.tr.bufOut, nil, nil
+	it.lineas, de.lineas = de.lineas, it.lineas
+	it.tr.Ops, it.tr.P, it.tr.hay = tr.Ops, tr.P, tr.hay
+	it.operador([]byte("f*"), nil)
+	it.vaciarPend()
+	it.vaciarColaPropia()
+	it.lineas, de.lineas = de.lineas, it.lineas
+	de.tr.bufP, de.tr.bufOut = it.tr.bufP, it.tr.bufOut
 }

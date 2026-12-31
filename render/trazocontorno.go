@@ -98,6 +98,9 @@ func (e *Estilo) cuerdas() float64 {
 	return min(maxCuerdasArco, max(minCuerdasArco, maxCuerdas/float64(max(e.puntas, 1))))
 }
 
+// plumaDisparate: píxeles de radio a partir de los que la curva del borde no se afina: una página no abarca ni una milésima.
+const plumaDisparate = 1 << 20
+
 // pasosArco: en cuántas cuerdas se parte un arco de ang radianes y rd píxeles de radio, si a media vuelta le tocan tope como
 // mucho.
 func pasosArco(ang, rd, tope float64) int {
@@ -106,6 +109,9 @@ func pasosArco(ang, rd, tope float64) int {
 		paso = min(paso, 2*math.Sqrt(2*tolArco/rd))
 	}
 	// El tope es de cuerdas por media vuelta, y no por arco: una curva enorme tiene miles de esquinas, cada una con el suyo.
+	if rd > plumaDisparate {
+		tope = min(tope, 64)
+	}
 	paso = max(paso, math.Pi/tope)
 	return int(min(math.Ceil(ang/paso-1e-9), 2*tope))
 }
@@ -297,6 +303,12 @@ func giroPluma(rd float64, guiones bool) (giro float64) {
 	if guiones {
 		giro = min(giro, 0.5/rd) // cada guion acaba a escuadra con la curva
 	}
+	switch {
+	case rd > plumaDisparate:
+		return giroCurva
+	case rd > plumaEnorme:
+		return max(giro, 1e-2) // su borde queda a muchas páginas de la línea: aun así va a menos de media décima por cada mil
+	}
 	return max(giro, 1e-3)
 }
 
@@ -422,4 +434,25 @@ func aplanarParaPluma(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol, giro f
 		ta, ux, uy = tb, vx, vy
 	}
 	return append(cur, x3-ux*tangentePunta, y3-uy*tangentePunta, x3, y3)
+}
+
+// bordeLejos dice si todo lo visible queda por dentro del círculo que la pluma, de radio hw, dibuja alrededor de cada punto del
+// trazado: del contorno solo se ven entonces las escuadras de las puntas y las esquinas, y no hace falta que las curvas vayan
+// tan finas como pide el borde.
+func (t *Trazado) bordeLejos(ctm Matriz, hw, esc float64, lim IRect) bool {
+	if hw*esc < float64(max(lim.W(), lim.H())) || len(t.P) < 2 {
+		return false
+	}
+	inv, ok := ctm.Inversa()
+	if !ok {
+		return false
+	}
+	v := Rect{float64(lim.X0), float64(lim.Y0), float64(lim.X1), float64(lim.Y1)}.Transformar(inv)
+	c := Rect{t.P[0], t.P[1], t.P[0], t.P[1]}
+	for i := 0; i+1 < len(t.P); i += 2 {
+		c.X0, c.X1 = min(c.X0, t.P[i]), max(c.X1, t.P[i])
+		c.Y0, c.Y1 = min(c.Y0, t.P[i+1]), max(c.Y1, t.P[i+1])
+	}
+	// De la esquina más lejana de una caja a la de la otra. Las cuerdas de un giro de giroCurva pasan algo por dentro del arco.
+	return math.Hypot(max(v.X1-c.X0, c.X1-v.X0), max(v.Y1-c.Y0, c.Y1-v.Y0)) < 0.95*hw
 }
