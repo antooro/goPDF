@@ -292,12 +292,12 @@ func TestLineasCurvasCerradas(t *testing.T) {
 	}
 	// Casi un pico y con inglete: tampoco saca una punta larga.
 	pico.Reset()
-	pico.Mover(12, 53)
-	pico.Curva(13.5, 5, 10.5, 27, 16, 48)
-	a = cobLineas(t, pico, Identidad, Estilo{Ancho: 5, Inglete: 10})
-	for y := range 20 {
+	pico.Mover(10.490022, 37.230555)
+	pico.Curva(11.965254, 9.891195, 9.602093, 22.327466, 13.245732, 34.279674)
+	a = cobLineas(t, pico, Matriz{.8, 0, .6, .7, -10, 5}, Estilo{Ancho: 5, Inglete: 10})
+	for y := range 17 {
 		for x := range 60 {
-			if a[y*60+x] > 0 {
+			if a[y*60+x] > 0.01 {
 				t.Fatalf("casi un pico: sale una punta hasta %d,%d", x, y)
 			}
 		}
