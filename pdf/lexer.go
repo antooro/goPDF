@@ -424,6 +424,13 @@ func (p *parser) dic(prof int) (any, error) {
 	k := SaltarBlancos(p.b, p.i)
 	if k+6 <= len(p.b) && bytes.Equal(p.b[k:k+6], []byte("stream")) {
 		k += 6
+		e := k // hay quien deja blancos entre la palabra y su fin de línea
+		for e < len(p.b) && (p.b[e] == ' ' || p.b[e] == '\t') {
+			e++
+		}
+		if e < len(p.b) && (p.b[e] == '\r' || p.b[e] == '\n') {
+			k = e
+		}
 		if k < len(p.b) && p.b[k] == '\r' {
 			k++
 		}
@@ -446,11 +453,26 @@ func (p *parser) dic(prof int) (any, error) {
 				fin = k + n
 				p.i = e + 9
 				p.saltado += n
+			} else if bytes.HasPrefix(p.b[e:], []byte("endobj")) { // sin endstream
+				fin = k + n
+				p.i = e
+				p.saltado += n
 			}
 		}
 		if fin < 0 {
 			e := bytes.Index(p.b[k:], []byte("endstream"))
-			if e < 0 {
+			resto := p.b[k:]
+			if e >= 0 {
+				resto = resto[:e]
+			}
+			// Si falta el endstream, no se sigue por los objetos de detrás.
+			if o := bytes.Index(resto, []byte("endobj")); o >= 0 {
+				fin = k + o
+				p.i = fin
+				for fin > k && (p.b[fin-1] == '\n' || p.b[fin-1] == '\r') {
+					fin--
+				}
+			} else if e < 0 {
 				fin = len(p.b)
 				p.i = len(p.b)
 			} else {

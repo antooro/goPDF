@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"slices"
 	"sort"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -45,8 +45,9 @@ type Doc struct {
 	mapeo     bool
 	enCurso   sync.WaitGroup // hilos que siguen leyendo Datos por su cuenta (ver flujoDe)
 	cif       *cifrado       // nil si no está cifrado
-	buscados  atomic.Int32   // ver buscarObj
-	mirados   atomic.Int64   // octetos leídos por leerDirecto (ver topeMirados)
+	indice    sync.Once      // ver buscarObj
+	donde     map[int]int
+	mirados   atomic.Int64 // octetos leídos por leerDirecto (ver topeMirados)
 
 	// PasosFuentes: los que llevan dados los programas de sus fuentes TrueType. Los cuenta quien los ejecuta.
 	PasosFuentes atomic.Int64
@@ -91,6 +92,7 @@ func AbrirDatos(datos []byte) (*Doc, error) {
 }
 
 func abrir(d *Doc) (doc *Doc, err error) {
+	d.paginas = new(arbol)
 	defer func() {
 		if doc == nil {
 			d.Cerrar() // no se pudo abrir (o reventó): quien llama no tiene cómo soltar el mapa
@@ -138,8 +140,13 @@ func (d *Doc) EnSegundoPlano(f func()) {
 	}()
 }
 
-func (d *Doc) ponerEntrada(num int, e entrada) {
-	if num < 0 || num > 1<<28 {
+// maxObjs: el número más alto que puede tener un objeto. La norma pone el tope en 8.388.607 (anexo C); un fichero enorme
+// puede llevar más, pero no más que lo que ocupa. Una tabla para números disparatados se llevaría toda la memoria.
+func (d *Doc) maxObjs() int { return max(1<<23, len(d.Datos)/4) }
+
+// reservar deja sitio en la tabla para el objeto num.
+func (d *Doc) reservar(num int) {
+	if num > d.maxObjs() {
 		return
 	}
 	if num >= len(d.xref) {
@@ -150,9 +157,6 @@ func (d *Doc) ponerEntrada(num int, e entrada) {
 		nx := make([]entrada, n)
 		copy(nx, d.xref)
 		d.xref = nx
-	}
-	if d.xref[num].tipo == 0 {
-		d.xref[num] = e
 	}
 }
 
@@ -173,16 +177,22 @@ func (d *Doc) leerXref() error {
 	}
 	vistos := map[int]bool{}
 	pos := o
+	rota := false // falta parte de la tabla
 	for n := 0; n < 1000; n++ {
-		if pos <= 0 || pos >= len(b) || vistos[pos] {
+		if pos <= 0 || vistos[pos] {
+			break
+		}
+		if pos >= len(b) {
+			rota = true
 			break
 		}
 		vistos[pos] = true
 		var tr Dict
 		var err error
 		i := SaltarBlancos(b, pos)
+		var libres []int
 		if bytes.HasPrefix(b[i:], []byte("xref")) {
-			tr, err = d.xrefClasica(i + 4)
+			tr, libres, err = d.xrefClasica(i + 4)
 		} else {
 			tr, err = d.xrefStream(i)
 		}
@@ -190,14 +200,25 @@ func (d *Doc) leerXref() error {
 			if d.Trailer == nil {
 				return err
 			}
+			rota = true
 			break
 		}
 		if d.Trailer == nil {
 			d.Trailer = tr
 		}
 		if xs, ok := tr["XRefStm"].(int); ok {
+			// Fichero híbrido (7.5.8.4): los objetos que solo están en este flujo figuran como libres en la tabla, para los
+			// lectores que no lo entienden.
+			for _, n := range libres {
+				d.xref[n].tipo = 0
+			}
 			if _, err := d.xrefStream(xs); err != nil {
-				_ = err
+				rota = true
+			}
+			for _, n := range libres {
+				if d.xref[n].tipo == 0 {
+					d.xref[n].tipo = 3
+				}
 			}
 		}
 		prev, ok := Int(tr["Prev"])
@@ -212,54 +233,81 @@ func (d *Doc) leerXref() error {
 	if d.Trailer == nil {
 		return errors.New("sin trailer")
 	}
+	if rota && d.Trailer["Root"] != nil {
+		d.completarXref()
+	}
 	return nil
 }
 
-func (d *Doc) xrefClasica(i int) (Dict, error) {
+// completarXref busca por el fichero los objetos que debían estar en la parte de la tabla que no se puede leer. Lo que ya se
+// sabe, manda.
+func (d *Doc) completarXref() {
+	xref, trailer := d.xref, d.Trailer
+	if d.reconstruir() == nil {
+		if len(d.xref) < len(xref) {
+			d.xref = append(d.xref, make([]entrada, len(xref)-len(d.xref))...)
+		}
+		for n, e := range xref {
+			if e.tipo != 0 {
+				d.xref[n] = e
+			}
+		}
+	} else {
+		d.xref = xref
+	}
+	d.Trailer = trailer
+	d.mu.Lock()
+	d.olvidar()
+	d.stms = map[int]*objStm{}
+	d.mu.Unlock()
+}
+
+// xrefClasica lee una tabla y su trailer. Devuelve también los objetos que da por libres.
+func (d *Doc) xrefClasica(i int) (tr Dict, libres []int, err error) {
 	b := d.Datos
 	for {
 		i = SaltarBlancos(b, i)
 		if i >= len(b) {
-			return nil, errors.New("xref truncada")
+			return nil, nil, errors.New("xref truncada")
 		}
 		if bytes.HasPrefix(b[i:], []byte("trailer")) {
 			p := &parser{b: b, i: i + 7}
 			o, err := p.objeto(0)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			tr, ok := o.(Dict)
 			if !ok {
-				return nil, errors.New("trailer inválido")
+				return nil, nil, errors.New("trailer inválido")
 			}
-			return tr, nil
+			return tr, libres, nil
 		}
 		a, j, ok := LeerNumero(b, i)
 		if !ok {
-			return nil, errors.New("subsección xref inválida")
+			return nil, nil, errors.New("subsección xref inválida")
 		}
 		c, j2, ok2 := LeerNumero(b, SaltarBlancos(b, j))
 		primero, okA := a.(int)
 		cuenta, okC := c.(int)
 		if !ok2 || !okA || !okC || cuenta < 0 || primero < 0 || primero > 1<<31-cuenta {
-			return nil, errors.New("subsección xref inválida")
+			return nil, nil, errors.New("subsección xref inválida")
 		}
 		i = j2
 		if cuenta > 0 {
-			d.ponerEntrada(primero+cuenta-1, entrada{}) // reserva
+			d.reservar(primero + min(cuenta, (len(b)-i)/4+1) - 1) // cada entrada ocupa algo
 		}
 		for k := 0; k < cuenta; k++ {
 			i = SaltarBlancos(b, i)
 			// "oooooooooo ggggg n" (lo leemos con tolerancia por si no mide 20 bytes)
 			ov, j, ok := LeerNumero(b, i)
 			if !ok {
-				return nil, errors.New("entrada xref inválida")
+				return nil, nil, errors.New("entrada xref inválida")
 			}
 			j = SaltarBlancos(b, j)
 			_, j, _ = LeerNumero(b, j)
 			j = SaltarBlancos(b, j)
 			if j >= len(b) {
-				return nil, errors.New("xref truncada")
+				return nil, nil, errors.New("xref truncada")
 			}
 			tipo := b[j]
 			i = j + 1
@@ -275,6 +323,7 @@ func (d *Doc) xrefClasica(i int) (Dict, error) {
 				d.xref[num] = entrada{off: int64(ofs), tipo: 1}
 			} else if tipo == 'f' && num < len(d.xref) && d.xref[num].tipo == 0 {
 				d.xref[num].tipo = 3 // libre: bloquea entradas más antiguas
+				libres = append(libres, num)
 			}
 		}
 	}
@@ -344,7 +393,7 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 	for k := 0; k+1 < len(indice); k += 2 {
 		primero, cuenta := indice[k], indice[k+1]
 		if cuenta > 0 {
-			d.ponerEntrada(primero+cuenta-1, entrada{})
+			d.reservar(primero + min(cuenta, (len(datos)-pos)/total) - 1)
 		}
 		for n := 0; n < cuenta; n++ {
 			if pos+total > len(datos) {
@@ -359,7 +408,7 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 			f1 := campo(fila[ws[0] : ws[0]+ws[1]])
 			f2 := campo(fila[ws[0]+ws[1]:])
 			num := primero + n
-			if num == 0 || num >= len(d.xref) || d.xref[num].tipo != 0 {
+			if num <= 0 || num >= len(d.xref) || d.xref[num].tipo != 0 {
 				continue
 			}
 			switch tipo {
@@ -375,12 +424,9 @@ func (d *Doc) xrefStream(i int) (Dict, error) {
 	return s.Dict, nil
 }
 
-// reconstruir busca "n g obj" en todo el fichero cuando la xref está rota.
-func (d *Doc) reconstruir() error {
-	b := d.Datos
-	d.xref = nil
-	d.Trailer = nil
-	var tr Dict
+// objetosDelFichero llama a f con el número y la posición de cada «n g obj» que hay en el fichero, en orden.
+func (d *Doc) objetosDelFichero(f func(num, pos int)) {
+	b, tope := d.Datos, d.maxObjs()
 	for i := 0; i < len(b); {
 		k := bytes.Index(b[i:], []byte("obj"))
 		if k < 0 {
@@ -416,21 +462,26 @@ func (d *Doc) reconstruir() error {
 		}
 		num := 0
 		for _, c := range b[j+1 : fin] {
-			num = num*10 + int(c-'0')
-			if num > 1<<28 {
+			if num = num*10 + int(c-'0'); num > tope {
 				break
 			}
 		}
-		if num <= 0 || num > 1<<28 {
-			continue
+		if num > 0 && num <= tope {
+			f(num, j+1)
 		}
-		if num >= len(d.xref) {
-			nx := make([]entrada, num*2+16)
-			copy(nx, d.xref)
-			d.xref = nx
-		}
-		d.xref[num] = entrada{off: int64(j + 1), tipo: 1}
 	}
+}
+
+// reconstruir busca "n g obj" en todo el fichero cuando la xref está rota.
+func (d *Doc) reconstruir() error {
+	b := d.Datos
+	d.xref = nil
+	d.Trailer = nil
+	var tr Dict
+	d.objetosDelFichero(func(num, pos int) {
+		d.reservar(num)
+		d.xref[num] = entrada{off: int64(pos), tipo: 1}
+	})
 	// Vale el último trailer con catálogo. Cada uno se lee como mucho hasta el siguiente: si no, miles de ellos sin
 	// cerrar se leerían enteros hasta el final del fichero.
 	for fin := len(b); tr == nil; {
@@ -516,14 +567,10 @@ func (d *Doc) recuperarComprimidos(tr Dict) Dict {
 		}
 		for k, m := range st.nums {
 			m := int(m)
-			if m <= 0 || m > 1<<28 || esStm[m] {
+			if m <= 0 || m > d.maxObjs() || esStm[m] {
 				continue // un object stream no puede ir dentro de otro
 			}
-			if m >= len(d.xref) {
-				nx := make([]entrada, m*2+16)
-				copy(nx, d.xref)
-				d.xref = nx
-			}
+			d.reservar(m)
 			if e := d.xref[m]; e.tipo != 1 || e.off < off {
 				d.xref[m] = entrada{off: int64(n), idx: int32(k), tipo: 2}
 			}
@@ -554,7 +601,7 @@ func (d *Doc) olvidar() {
 
 // Obj devuelve el objeto indirecto número n (nil si no existe).
 func (d *Doc) Obj(n int) any {
-	if n <= 0 || n >= len(d.xref) {
+	if d == nil || n <= 0 || n >= len(d.xref) {
 		return nil
 	}
 	hueco := &d.repetidos[n%len(d.repetidos)]
@@ -577,45 +624,30 @@ func (d *Doc) Obj(n int) any {
 	return o
 }
 
-// cabeceraObj lee "n g obj" en i: la generación y dónde empieza el objeto.
-func (d *Doc) cabeceraObj(i int) (gen any, j int, ok bool) {
+// cabeceraObj lee "n g obj" en i: el número, la generación y dónde empieza el objeto.
+func (d *Doc) cabeceraObj(i int) (num, gen, j int, ok bool) {
 	b := d.Datos
 	if i < 0 || i >= len(b) {
-		return nil, 0, false
+		return 0, 0, 0, false
 	}
-	if _, j, ok = LeerNumero(b, SaltarBlancos(b, i)); !ok {
-		return nil, 0, false
+	if num, j, ok = leerEntero(b, SaltarBlancos(b, i)); !ok {
+		return 0, 0, 0, false
 	}
-	if gen, j, ok = LeerNumero(b, SaltarBlancos(b, j)); !ok {
-		return nil, 0, false
+	if gen, j, ok = leerEntero(b, SaltarBlancos(b, j)); !ok {
+		return 0, 0, 0, false
 	}
 	j = SaltarBlancos(b, j)
-	return gen, j, bytes.HasPrefix(b[j:], []byte("obj"))
+	return num, gen, j, bytes.HasPrefix(b[j:], []byte("obj"))
 }
 
-// maxBuscados: objetos que se buscan por el fichero como mucho; cada búsqueda lo recorre entero.
-const maxBuscados = 64
-
-// buscarObj busca el objeto n por el fichero (el último, que es el vigente) cuando la xref señala mal. -1 si no está.
+// buscarObj da dónde está en el fichero el objeto n (el último, que es el vigente) cuando la xref señala mal. -1 si no está.
 func (d *Doc) buscarObj(n int) int {
-	if d.buscados.Add(1) > maxBuscados {
-		return -1
-	}
-	b := d.Datos
-	num := []byte(strconv.Itoa(n))
-	for fin := len(b); fin > 0; {
-		i := bytes.LastIndex(b[:fin], num)
-		if i < 0 {
-			return -1
-		}
-		fin = i
-		k := i + len(num)
-		if i > 0 && EsRegular(b[i-1]) || k >= len(b) || !esBlanco[b[k]] {
-			continue
-		}
-		if _, _, ok := d.cabeceraObj(i); ok {
-			return i
-		}
+	d.indice.Do(func() {
+		d.donde = map[int]int{}
+		d.objetosDelFichero(func(num, pos int) { d.donde[num] = pos })
+	})
+	if i, ok := d.donde[n]; ok {
+		return i
 	}
 	return -1
 }
@@ -625,9 +657,9 @@ func (d *Doc) buscarObj(n int) int {
 func (d *Doc) leerDirecto(n int, sinStms bool) any {
 	e := d.xref[n]
 	b := d.Datos
-	gen, j, ok := d.cabeceraObj(int(e.off))
-	if !ok {
-		if gen, j, ok = d.cabeceraObj(d.buscarObj(n)); !ok {
+	num, gen, j, ok := d.cabeceraObj(int(e.off))
+	if !ok || num != n { // no hay ningún objeto, o hay otro
+		if _, gen, j, ok = d.cabeceraObj(d.buscarObj(n)); !ok {
 			return nil
 		}
 	}
@@ -646,8 +678,7 @@ func (d *Doc) leerDirecto(n int, sinStms bool) any {
 		s.Ref = Ref{n, 0}
 	}
 	if d.cif != nil && n != d.cif.num {
-		g, _ := Int(gen)
-		o = d.cif.objeto(o, n, g)
+		o = d.cif.objeto(o, n, gen)
 	}
 	return o
 }
@@ -806,8 +837,9 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 		return
 	}
 	st.datos = datos
-	st.offs = make([]int32, 0, cuantos)
-	st.nums = make([]int32, 0, cuantos)
+	cabida := min(cuantos, len(datos)/4+1) // cada uno, al menos "n p "
+	st.offs = make([]int32, 0, cabida)
+	st.nums = make([]int32, 0, cabida)
 	i := 0
 	for k := 0; k < cuantos; k++ {
 		if !hayN && SaltarBlancos(datos, i) >= first {
@@ -832,8 +864,15 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 			j2 = j3
 		}
 		i = j2
+		pos := first + nb
+		if nb < 0 || nb > len(datos) || pos > len(datos) {
+			pos = len(datos) // fuera: no hay objeto
+		}
+		if na < 0 || na > math.MaxInt32 {
+			na = 0
+		}
 		st.nums = append(st.nums, int32(na))
-		st.offs = append(st.offs, int32(first+nb))
+		st.offs = append(st.offs, int32(pos))
 	}
 }
 

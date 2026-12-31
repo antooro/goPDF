@@ -39,6 +39,46 @@ func leerEstadoCapas(d *pdf.Doc) *estadoCapas {
 			e.distintos[r] = true
 		}
 	}
+	if e.baseApagada { // /OFF se aplica después de /ON
+		for _, o := range d.Arr(def["OFF"]) {
+			if r, ok := o.(pdf.Ref); ok {
+				delete(e.distintos, r)
+			}
+		}
+	}
+	// /AS (8.11.4.4): lo que dice el /Usage de los grupos para cuando el documento se ve en pantalla.
+	for _, o := range d.Arr(def["AS"]) {
+		as := d.Dic(o)
+		if d.Nombre(as["Event"]) != "View" {
+			continue
+		}
+		vista := false
+		for _, c := range d.Arr(as["Category"]) {
+			vista = vista || d.Nombre(c) == "View"
+		}
+		if !vista {
+			continue
+		}
+		for _, o := range d.Arr(as["OCGs"]) {
+			r, ok := o.(pdf.Ref)
+			if !ok {
+				continue
+			}
+			var enciende bool
+			switch d.Nombre(d.Dic(d.Dic(d.Dic(r)["Usage"])["View"])["ViewState"]) {
+			case "ON":
+				enciende = true
+			case "OFF":
+			default:
+				continue
+			}
+			if enciende == e.baseApagada {
+				e.distintos[r] = true
+			} else {
+				delete(e.distintos, r)
+			}
+		}
+	}
 	return e
 }
 
@@ -114,16 +154,19 @@ func (it *Interprete) visibleOCProf(o any, prof int, quedan *int) bool {
 		case pdf.Array:
 			grupos = g
 		}
-		if len(grupos) == 0 {
-			return true
-		}
 		algunoOn, algunoOff := false, false
 		for _, g := range grupos {
+			if d.Dic(g) == nil {
+				continue // un grupo borrado no cuenta
+			}
 			if it.visibleOCProf(g, prof+1, quedan) {
 				algunoOn = true
 			} else {
 				algunoOff = true
 			}
+		}
+		if !algunoOn && !algunoOff {
+			return true
 		}
 		switch d.Nombre(dic["P"]) {
 		case "AllOn":

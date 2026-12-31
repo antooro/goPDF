@@ -68,9 +68,17 @@ func (d *Doc) leerCifrado() (*cifrado, error) {
 	}
 	V, _ := Int(d.Resolver(e["V"]))
 	R, _ := Int(d.Resolver(e["R"]))
-	bits, ok := Int(d.Resolver(e["Length"]))
-	if !ok || bits < 40 {
-		bits = 40
+	if V == 0 { // falta: la que toca a su revisión
+		V = map[int]int{2: 1, 3: 2, 4: 4, 5: 5, 6: 5}[R]
+	}
+	if R == 0 { // y al revés
+		R = map[int]int{1: 2, 2: 3, 3: 3, 4: 4, 5: 6}[V]
+	}
+	bits, _ := Int(d.Resolver(e["Length"]))
+	if bits < 40 {
+		if bits *= 8; bits < 40 || bits > 128 { // hay quien la da en octetos
+			bits = 40
+		}
 	}
 	meta := true
 	if b, ok := d.Resolver(e["EncryptMetadata"]).(bool); ok {
@@ -91,10 +99,11 @@ func (d *Doc) leerCifrado() (*cifrado, error) {
 			switch d.Nombre(d.Dic(v)["CFM"]) {
 			case "V2":
 				c.filtroCF[n] = cifRC4
-			case "AESV2":
+			case "AESV2", "AESV3": // cuál de los dos es lo dice el largo de la clave, que depende de V
 				c.filtroCF[n] = cifAES
-			case "AESV3":
-				c.filtroCF[n] = cifAES256
+				if V == 5 {
+					c.filtroCF[n] = cifAES256
+				}
 			}
 		}
 		// Sin el filtro, o con /Identity, no se cifra.
@@ -130,9 +139,9 @@ func (d *Doc) leerCifrado() (*cifrado, error) {
 	if len(O) < 32 {
 		return nil, errors.New("diccionario /Encrypt inválido")
 	}
-	n := min(bits/8, 16)
+	largos := []int{min(bits/8, 16), 16, 5}
 	if R < 3 {
-		n = 5
+		largos = []int{5}
 	}
 	P, _ := d.Num(e["P"])
 	var id []byte
@@ -140,28 +149,33 @@ func (d *Doc) leerCifrado() (*cifrado, error) {
 		s, _ := d.Resolver(a[0]).(String)
 		id = []byte(s)
 	}
-	// La contraseña vacía puede ser la del usuario o la del propietario, con la que se saca de /O la del usuario.
-	for _, usuario := range [][]byte{rellenoClave, usuarioDeO(O[:32], n, R)} {
-		h := md5.New()
-		h.Write(usuario)
-		h.Write(O[:32])
-		var p4 [4]byte
-		binary.LittleEndian.PutUint32(p4[:], uint32(int64(P)))
-		h.Write(p4[:])
-		h.Write(id)
-		if R >= 4 && !meta {
-			h.Write([]byte{0xFF, 0xFF, 0xFF, 0xFF})
+	for i, n := range largos { // si el /Length miente, el /U dirá cuál es el bueno
+		if i > 0 && n == largos[0] {
+			continue
 		}
-		k := h.Sum(nil)
-		if R >= 3 {
-			for range 50 {
-				s := md5.Sum(k[:n])
-				copy(k, s[:])
+		// La contraseña vacía puede ser la del usuario o la del propietario, con la que se saca de /O la del usuario.
+		for _, usuario := range [][]byte{rellenoClave, usuarioDeO(O[:32], n, R)} {
+			h := md5.New()
+			h.Write(usuario)
+			h.Write(O[:32])
+			var p4 [4]byte
+			binary.LittleEndian.PutUint32(p4[:], uint32(int64(P)))
+			h.Write(p4[:])
+			h.Write(id)
+			if R >= 4 && !meta {
+				h.Write([]byte{0xFF, 0xFF, 0xFF, 0xFF})
 			}
-		}
-		c.clave = k[:n]
-		if c.claveBuena(U, id, R) {
-			return c, nil
+			k := h.Sum(nil)
+			if R >= 3 {
+				for range 50 {
+					s := md5.Sum(k[:n])
+					copy(k, s[:])
+				}
+			}
+			c.clave = k[:n]
+			if c.claveBuena(U, id, R) {
+				return c, nil
+			}
 		}
 	}
 	return c, errContrasena

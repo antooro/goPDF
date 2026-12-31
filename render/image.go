@@ -1276,9 +1276,14 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			desde = ini + k + 2 // en un JPEG, después de su marca de fin
 		}
 	}
+	sinEI := -1 // dónde acaban los datos, para cuando falta el EI
 	if filtro == nil {
 		// Sin filtro se sabe cuánto ocupan, y dentro puede haber cualquier cosa, también un «EI».
-		if k := ini + it.largoEnLinea(dic); k >= ini && k <= len(b) {
+		k := ini + it.largoEnLinea(dic)
+		if k >= ini {
+			sinEI = min(k, len(b))
+		}
+		if k >= ini && k <= len(b) {
 			if e := pdf.SaltarBlancos(b, k); e+1 < len(b) && b[e] == 'E' && b[e+1] == 'I' && (e+2 == len(b) || !pdf.EsRegular(b[e+2])) {
 				desde = e
 				fin = e
@@ -1292,11 +1297,16 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 		// Los datos comprimidos dicen dónde acaban, y dentro también puede haber un «EI».
 		if n := it.largoEnLinea(dic); n >= 0 {
 			if k := pdf.FinFlate(b[ini:], 2*n+1<<16); k > 0 {
+				sinEI = ini + k
 				if e := pdf.SaltarBlancos(b, ini+k); e+1 < len(b) && b[e] == 'E' && b[e+1] == 'I' && (e+2 == len(b) || !pdf.EsRegular(b[e+2])) {
 					desde, fin = e, e
 				}
 			}
 		}
+	}
+	// Si ya se ha buscado un EI hasta el final de este contenido y no estaba, tampoco está más adelante.
+	if len(b) > 0 && it.sinEI == &b[len(b)-1] {
+		desde = len(b)
 	}
 	for k := desde; fin < 0 && k+1 < len(b); k++ {
 		if b[k] == 'E' && b[k+1] == 'I' && (k == desde || pdf.EsBlanco(b[k-1])) && (k+2 >= len(b) || pdf.EsBlanco(b[k+2])) && esContenido(b[k+2:]) {
@@ -1310,8 +1320,15 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			fin = k
 		}
 	}
+	sigue := fin + 2
 	if fin < 0 {
-		return len(b)
+		if len(b) > 0 {
+			it.sinEI = &b[len(b)-1]
+		}
+		if sinEI < 0 {
+			return len(b)
+		}
+		fin, sigue = sinEI, sinEI
 	}
 	datos := b[ini:fin]
 	// Filtros abreviados.
@@ -1342,7 +1359,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			it.dibujarImagen(img, ctm, ctm, lim, pix)
 		}
 	}
-	return fin + 2
+	return sigue
 }
 
 // esContenido: lo que sigue a un EI parece contenido y no los datos de la imagen, donde EI puede salir por azar.
