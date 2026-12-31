@@ -212,7 +212,8 @@ func compartirRecorte(rc *Recorte) {
 func (ip *interPar) desdeInstantanea(s *instantanea, dest *Lienzo) *Interprete {
 	it := ip.it
 	h := &Interprete{doc: it.doc, dest: dest, recursos: it.recursos, padre: it.padre, c: it.c, prof: it.prof, activos: it.activos, trabajo: it.trabajo, vistos: it.vistos, pisados: it.pisados, fundido: it.fundido, pagina: it.pagina, borde: it.borde,
-		baseFija: it.baseFija, sobre: it.sobre, destPadre: it.destPadre, enBandas: it.enBandas, alDoble: it.alDoble, soloForma: it.soloForma, soloAlfa: it.soloAlfa, puntos: it.puntos, enTrozos: true}
+		baseFija: it.baseFija, sobre: it.sobre, destPadre: it.destPadre, enBandas: it.enBandas, alDoble: it.alDoble, soloForma: it.soloForma, soloAlfa: it.soloAlfa, puntos: it.puntos, enTrozos: true,
+		colorFijo: it.colorFijo, enGlifo: it.enGlifo, enTiras: it.enTiras, enCopia: it.enCopia, unaSola: it.unaSola}
 	h.gs = s.gs
 	h.pila = append([]Estado(nil), s.pila...)
 	h.marcas = append([]bool(nil), s.marcas...)
@@ -455,6 +456,7 @@ func (ip *interPar) cortar() ([64]operando, int) {
 	if previo != nil && previo.pend != nil {
 		it.pend = previo.pend
 		if previo.pendActual {
+			it.sinMarco() // como lo dejó el relleno que se aplazó (ver aplazarRelleno)
 			it.pend.rc = it.gs.Rec
 		}
 	}
@@ -486,7 +488,7 @@ func (it *Interprete) recuperarRecortes() {
 		}
 		c := copias[rc]
 		if c == nil {
-			c = &Recorte{R: rc.R, tr: rc.tr, marco: rc.marco, hecho: rc.hecho, dentro: rc.dentro, dueño: it, compartido: true, padre: rc}
+			c = &Recorte{R: rc.R, tr: rc.tr, marco: rc.marco, hecho: rc.hecho, dentro: rc.dentro, dueño: it, compartido: true, padre: rc, recto: rc.recto, q: rc.q}
 			if rc.tr == nil && rc.marco == nil {
 				c.Cov = rc.Cov
 			}

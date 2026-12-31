@@ -136,7 +136,7 @@ func (it *Interprete) pintarDiminuto(p []float64, col *Color, alfa float32) bool
 	if it.dest.encolarPoligono(IRect{x0, y0, x1, y1}, p, Solida{col.r, col.g, col.b}, alfa) {
 		return true
 	}
-	var cel [ladoDiminuto * ladoDiminuto]float32
+	var cel [(ladoDiminuto + 1) * (ladoDiminuto + 1)]float32 // sin alinear, toca uno más por lado
 	var ta, tb [96]float64
 	w := x1 - x0
 	for cy := y0; cy < y1; cy++ {
@@ -189,7 +189,7 @@ func (it *Interprete) diminutoEnBorde(r IRect, p []float64, col Solida, alfa flo
 	if lim.Vacio() || alfa <= 0 {
 		return true
 	}
-	var cel [ladoDiminuto * ladoDiminuto]float32
+	var cel [(ladoDiminuto + 1) * (ladoDiminuto + 1)]float32 // sin alinear, toca uno más por lado
 	var ta, tb [96]float64
 	if lim.W()*lim.H() > len(cel) {
 		return false

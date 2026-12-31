@@ -646,8 +646,12 @@ func (rc *Recorte) cobertura() *Cobertura {
 	// Un recorte compartido puede pedirse desde varios hilos (ver interpar.go).
 	rc.muCov.Lock()
 	defer rc.muCov.Unlock()
+	if rc.Cov == nil && rc.origen != nil {
+		rc.Cov = rc.origen.cobertura()
+	}
 	if rc.Cov == nil && rc.tr != nil {
-		rc.Cov = rc.tramos().cobertura(rc.R)
+		t := rc.tramos() // antes que R, que se ajusta
+		rc.Cov = t.cobertura(rc.R)
 		if rc.Cov == nil {
 			rc.Cov = &Cobertura{R: IRect{}}
 		} else if it := rc.dueño; it != nil && it.covs != nil {
@@ -660,7 +664,7 @@ func (rc *Recorte) cobertura() *Cobertura {
 		rc.Cov = rc.hecho.cobertura()
 	}
 	if rc.Cov != nil && rc.Cov.fb == nil {
-		rc.Cov.fb = &fondoBorde{padre: rc.padre, vecino: rc.vecino, lado: rc.lado}
+		rc.Cov.fb = &fondoBorde{padre: rc.padre, vecino: rc.vecino, lado: rc.lado, recto: rc.recto}
 		if v := rc.vecino; v != nil {
 			rc.Cov.fb.antes = v.fb.antes + 1
 		}
@@ -669,9 +673,14 @@ func (rc *Recorte) cobertura() *Cobertura {
 	return rc.Cov
 }
 
-// esRect: el recorte es exactamente el rectángulo R.
+// pintado: ya se ha podido pintar con él, sin contar lo aplazado.
+func (rc *Recorte) pintado() bool {
+	return rc.lista.Load() != nil || rc.origen != nil && rc.origen.lista.Load() != nil
+}
+
+// esRect: el recorte es exactamente el rectángulo R. (Cov, lo último: en uno de varios hilos otro la puede estar poniendo.)
 func (rc *Recorte) esRect() bool {
-	return rc == nil || (rc.tr == nil && rc.Cov == nil && rc.marco == nil)
+	return rc == nil || (rc.tr == nil && rc.marco == nil && rc.Cov == nil)
 }
 
 // recortarTramos interseca el recorte con el trazado actual usando intervalos. Devuelve falso si el
@@ -696,6 +705,7 @@ func (it *Interprete) recortarTramos(parImpar bool) bool {
 		var pp *pinturaPend
 		if p := it.pend; p != nil && p.rc == rc {
 			pp = p
+			p.estrechar()
 		}
 		rc.aplazar(it.tr.Aplanar(it.gs.CTM, tolAplanado), lim, parImpar, pp)
 		return true
@@ -716,6 +726,7 @@ func (it *Interprete) recortarTramos(parImpar bool) bool {
 	var quitado func(sy int, x0, x1 float64)
 	if p := it.pend; p != nil && p.rc == rc && rc != nil {
 		if propio {
+			p.estrechar()
 			quitado = func(sy int, x0, x1 float64) { sumarTramo(p.acc, p.r, sy, x0, x1, p.color) }
 		} else {
 			it.vaciarPend()
@@ -740,7 +751,14 @@ type pinturaPend struct {
 	color [3]float32
 	r     IRect
 	acc   []float32
+
+	padre      *Recorte   // el de rc al pintarla
+	estrechado bool       // el recorte se ha estrechado desde que se aplazó
+	fuera      [3]float32 // y el color de lo que quedó fuera la última vez
 }
+
+// estrechar: rc se va a estrechar, y lo que se pierda se suma con el color de ahora.
+func (p *pinturaPend) estrechar() { p.estrechado, p.fuera = true, p.color }
 
 // rellenoAplazable: relleno opaco y liso que cubre todo un recorte de intervalos.
 func (it *Interprete) rellenoAplazable() bool {
@@ -820,16 +838,32 @@ func (it *Interprete) vaciarPend() {
 			sumarTramo(p.acc, p.r, sy, f[i], f[i+1], p.color)
 		}
 	}
-	// El borde, solo si se va a pintar más con el recorte (o ya se ha pintado con él o con uno de fuera).
+	// El borde, solo si se va a pintar más con el recorte (o ya se ha pintado con él o con uno de fuera). Con uno de varios
+	// hilos no se sabe: puede seguir en otro trozo.
 	var rec *Cobertura
-	if p.rc == it.gs.Rec || p.rc.padre != nil || p.rc.lista.Load() != nil {
+	if p.rc.multihilo || p.rc.padre != nil || p.rc.pintado() || it.sigueEn(p.rc) {
 		rec = p.rc.cobertura()
 	}
+	p.padre = p.rc.padre
 	it.dest.directo(func(d *Lienzo) { p.componer(d, rec) })
 	if it.dest.grab == nil { // si no, se pinta más tarde
 		poolPix.guardar(p.acc)
 		p.acc = nil
 	}
+}
+
+// sigueEn: el recorte rc es el de ahora o el de una q abierta. (Con muchas se miran las últimas.)
+func (it *Interprete) sigueEn(rc *Recorte) bool {
+	es := func(r *Recorte) bool { return r == rc || r != nil && r.copia == rc }
+	if es(it.gs.Rec) {
+		return true
+	}
+	for i := len(it.pila) - 1; i >= max(0, len(it.pila)-32); i-- {
+		if es(it.pila[i].Rec) {
+			return true
+		}
+	}
+	return false
 }
 
 // componer pinta en d lo acumulado.
@@ -847,6 +881,10 @@ func (p *pinturaPend) componer(d *Lienzo, rec *Cobertura) {
 			a := p.acc[4*(y-r.Y0)*r.W() : 4*(y-r.Y0+1)*r.W()]
 			o := d.P[4*((y-d.R.Y0)*d.R.W()+(r.X0-d.R.X0)):]
 			arreglos = arreglos[:0]
+			if p.estrechado && rec != nil && rec.fb != nil && d.bordes {
+				p.componerEstrechado(rec, y, o, a)
+				continue
+			}
 			if !rb.Vacio() && y >= rb.Y0 && y < rb.Y1 {
 				cv = cv[:0]
 				for x := rb.X0; x < rb.X1; x++ {
@@ -858,6 +896,59 @@ func (p *pinturaPend) componer(d *Lienzo, rec *Cobertura) {
 			sumarArreglos(arreglos)
 		}
 	})
+}
+
+// componerEstrechado compone en o la fila y de lo acumulado, a, como toca en los bordes (ver bordes.go) aunque los de
+// antes de estrecharse el recorte ya no estén: allí a cubre ko, y el fondo se busca en los recortes de fuera. En el borde
+// de rec deja como fondo lo que había al estrecharlo: sale de cambiar, en lo que cubre, el color de ahora por el que se
+// quedó fuera.
+func (p *pinturaPend) componerEstrechado(rec *Cobertura, y int, o, a []float32) {
+	if p.padre != nil {
+		t := fondoBorde{padre: p.padre}
+		for q := 0; q < len(a); q += 4 {
+			if ko := a[q+3]; ko > 1e-3 && ko < 1-1e-3 {
+				d := (*[4]float32)(o[q:])
+				*d = t.fondoInicial(*d, ko, p.r.X0+q/4, y)
+			}
+		}
+	}
+	if y < rec.R.Y0 || y >= rec.R.Y1 {
+		componerPremul(o, a)
+		return
+	}
+	f := rec.bordes()
+	fila := y - rec.R.Y0
+	i, z := int(f.ini[fila]), int(f.ini[fila+1])
+	dx := 4 * (rec.R.X0 - p.r.X0)
+	en := func(j int) int { return dx + 4*int(f.x[j]) }
+	for i < z && en(i) < 0 {
+		i++
+	}
+	for z > i && en(z-1) >= len(a) {
+		z--
+	}
+	for j := i; j < z; j++ {
+		copy(f.b[j][:], o[en(j):])
+	}
+	componerPremul(o, a)
+	ks := rec.A[fila*rec.R.W():]
+	for j := i; j < z; j++ {
+		q := en(j)
+		k, ko := ks[f.x[j]], a[q+3]
+		if ko <= 0 {
+			continue
+		}
+		b := &f.b[j]
+		v := min(k/ko, 1) // como en fondoInicial
+		for c := range b {
+			d := o[q+c]
+			if c < 3 {
+				d += k * (p.fuera[c] - p.color[c])
+			}
+			b[c] = ((1-v)*d + max(v-k, 0)*b[c]) / (1 - k)
+		}
+		f.visto[j] = true
+	}
 }
 
 // divAbajo divide redondeando hacia menos infinito (también con negativos).

@@ -44,6 +44,7 @@ func (t *Trazado) Reset() {
 	t.Ops = t.Ops[:0]
 	t.P = t.P[:0]
 	t.hay = false
+	t.cx, t.cy, t.sx, t.sy = 0, 0, 0, 0
 	t.pre = 0
 	t.quitarPre = false
 	t.nl = 0
@@ -103,9 +104,9 @@ func (t *Trazado) Mover(x, y float64) {
 	t.hay = true
 }
 
+// Linea y Curva, sin punto actual, no hacen nada: la norma lo pide antes (8.5.2.1), y así lo tratan todos.
 func (t *Trazado) Linea(x, y float64) {
 	if !t.hay {
-		t.Mover(x, y)
 		return
 	}
 	if t.ligero {
@@ -121,7 +122,7 @@ func (t *Trazado) Linea(x, y float64) {
 
 func (t *Trazado) Curva(x1, y1, x2, y2, x3, y3 float64) {
 	if !t.hay {
-		t.Mover(x1, y1)
+		return
 	}
 	if t.ligero {
 		t.nl++
@@ -288,7 +289,11 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 			x2, y2 := m.Aplicar(P[i+2], P[i+3])
 			x3, y3 := m.Aplicar(P[i+4], P[i+5])
 			i += 6
-			buf = aplanarCubica(buf, lx, ly, x1, y1, x2, y2, x3, y3, tol)
+			tope := 1000.0
+			if len(buf) > muchosPuntos {
+				tope = 100
+			}
+			buf = aplanarCubicaTope(buf, lx, ly, x1, y1, x2, y2, x3, y3, tol, tope)
 			lx, ly = x3, y3
 		case opCerrar:
 			if len(buf)-ini >= 2 {
@@ -307,6 +312,15 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 // las rectas de un círculo quedan siempre por dentro, y en miles de recortes encajados eso se acumula: los puntos van algo
 // hacia fuera, lo justo para que las rectas encierren la misma área que la curva.
 func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) []float64 {
+	return aplanarCubicaTope(cur, x0, y0, x1, y1, x2, y2, x3, y3, tol, 1000)
+}
+
+// muchosPuntos: con más números que estos en un trazado, a cada curva se le dan menos rectas. Solo lo pasan miles de curvas
+// de muchos miles de píxeles, que ocuparían varios GB.
+const muchosPuntos = 1 << 22
+
+// aplanarCubicaTope es aplanarCubica con tope rectas como mucho.
+func aplanarCubicaTope(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol, tope float64) []float64 {
 	if (x1 == x0 && y1 == y0 || x1 == x3 && y1 == y3) && (x2 == x3 && y2 == y3 || x2 == x0 && y2 == y0) {
 		return append(cur, x3, y3) // los puntos de control en los extremos: es el segmento
 	}
@@ -320,9 +334,7 @@ func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) [
 	if dd > 0 {
 		f := math.Sqrt(6 * dd / (8 * tol))
 		if f > 1 {
-			if f > 1000 {
-				f = 1000
-			}
+			f = min(f, tope)
 			n = int(math.Ceil(f))
 		}
 	}

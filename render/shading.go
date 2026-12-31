@@ -118,13 +118,13 @@ func (it *Interprete) pintarSombreado(sh *Sombreado, ctm Matriz, lim IRect, cov 
 		if f == nil {
 			return
 		}
-		it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+		it.dest.Componer(cov, lim, Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara, Forma: alfaEsForma})
 	case 4, 5, 6, 7:
 		l := it.mallaEnLienzo(sh, ctm, lim)
 		if l == nil {
 			return
 		}
-		if cov != nil && it.gs.Mascara == nil {
+		if cov != nil && it.gs.Mascara == nil && !it.dest.ko { // en exclusión el recorte es forma, y la máscara no
 			it.dest.ComponerLienzo(l, alfa, it.gs.Modo, cov, lim)
 			return
 		}

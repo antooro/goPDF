@@ -30,6 +30,7 @@ type Recorte struct {
 	// entonces una caja que lo contiene, no la ajustada. mu protege la aplicación de ops.
 	ops       []opRecorte
 	nPtos     int
+	holgada   IRect // la R de antes de aplicar ops, si era mayor: quien pregunta puede tener aún esa (ver lleno)
 	mu        sync.Mutex
 	muCov     sync.Mutex                  // para calcular Cov una sola vez
 	lista     atomic.Pointer[Cobertura]   // Cov, ya calculada
@@ -41,7 +42,8 @@ type Recorte struct {
 	hecho  *marcoHecho
 	dentro IRect
 	copia  *Recorte
-	recto  bool // es el rectángulo q (sin contar lo que se ve del lienzo)
+	origen *Recorte // el marco del que es copia, mientras no se estreche: comparten la cobertura, con lo pintado en su borde
+	recto  bool     // es el rectángulo q (sin contar lo que se ve del lienzo)
 	q      Rect
 	lado   IRect      // el que comparten, en píxeles
 	vecino *Cobertura // la del recorte con el que se pintó justo antes que con este (ver anotarRecorte)
@@ -168,6 +170,7 @@ type Interprete struct {
 	dest        *Lienzo
 	gs          Estado
 	pila        []Estado
+	cortes      [][]corteLinea // ver rellenoPisado
 	recursos    pdf.Dict
 	padre       *Interprete // el del contenido que usa este (un formulario, un patrón...); nil en la página
 	// Contenido marcado abierto (true si es una sección /OC oculta) y cuántas ocultas hay abiertas.
@@ -179,7 +182,7 @@ type Interprete struct {
 	activos   *activo       // ver entrar
 	trabajo   *atomic.Int64 // ver gastar
 	vistos    *sync.Map     // contenidos anidados que ya se han ejecutado
-	pisados   *atomic.Int64 // ver trazosolape.go
+	pisados   *cuentaPisados
 	fundido   *atomic.Int64 // ver patronConFondo
 	enTiras   bool          // ver bytesNivel
 	enGlifo   bool          // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
@@ -232,7 +235,8 @@ type Interprete struct {
 	// pintar. prefijo: las partes del trazado actual hechas en trozos anteriores, que se juntan con
 	// it.tr cuando hace falta su geometría.
 	soloEstado     bool
-	recorteCortado bool // se ha estrechado un recorte con recCortado
+	completos      map[*pdf.Stream]pdf.Dict // ver completar.go
+	recorteCortado bool                     // se ha estrechado un recorte con recCortado
 	// colorFijo: dentro de un glifo Type 3 que empieza con d1, o de un patrón sin color, los colores no cuentan.
 	colorFijo   bool
 	prefijo     []*parteTrazado
@@ -258,7 +262,7 @@ const profMax = 1024
 const profHonda = 5
 
 func nuevoInterprete(doc *pdf.Doc, dest *Lienzo, ctm Matriz, rec *Recorte, recursos pdf.Dict, c *Caches, pagina IRect) *Interprete {
-	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), vistos: new(sync.Map), pisados: new(atomic.Int64), fundido: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
+	it := &Interprete{doc: doc, dest: dest, recursos: recursos, c: c, pagina: pagina, trabajo: new(atomic.Int64), vistos: new(sync.Map), pisados: new(cuentaPisados), fundido: new(atomic.Int64), directas: map[*pdf.Stream]float64{}}
 	it.gs = estadoInicial(ctm, rec)
 	it.txt.tm, it.txt.tlm = Identidad, Identidad // hay quien escribe sin BT
 	// Como un q antes del contenido: una Q de más vuelve al estado inicial (y las siguientes no hacen nada).
@@ -990,8 +994,8 @@ const (
 
 func (it *Interprete) finTrazado() {
 	if it.recPend != 0 {
+		it.materializar()
 		if it.tr.hay { // sin trazado no se recorta nada
-			it.materializar()
 			it.recortar(it.recPend == 2)
 		}
 		it.recPend = 0
@@ -1001,8 +1005,18 @@ func (it *Interprete) finTrazado() {
 	it.reinicios++
 }
 
-// limite es la zona de dispositivo donde se puede pintar ahora mismo.
+// limite es la zona de dispositivo donde se puede pintar ahora mismo. Con intersecciones aplazadas en el recorte (ver
+// Recorte.ops) las aplica antes: su caja es solo aproximada, y al preguntarle por su forma se estrecha; lo que queda entre
+// las dos parecería libre de recorte.
 func (it *Interprete) limite() IRect {
+	if rc := it.gs.Rec; rc != nil && len(rc.ops) > 0 {
+		rc.tramos()
+	}
+	return it.limiteHolgado()
+}
+
+// limiteHolgado contiene a limite, sin aplicar nada: para descartar lo que cae fuera.
+func (it *Interprete) limiteHolgado() IRect {
 	r := it.dest.R
 	if it.gs.Rec != nil {
 		r = r.Interseca(it.gs.Rec.R)
@@ -1044,6 +1058,9 @@ func (it *Interprete) rellenarYTrazar(parImpar bool) {
 	if it.hueco != nil {
 		it.hueco.Soltar()
 		it.hueco = nil
+	}
+	if it.pend != nil {
+		it.vaciarPend() // el relleno se ha aplazado, y va debajo del trazo
 	}
 	it.trazar()
 }
@@ -1182,7 +1199,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if !parImpar && it.hueco == nil && it.rellenoDiminuto() {
 		return
 	}
-	lim := it.limite()
+	lim := it.limiteHolgado()
 	if lim.Vacio() {
 		return
 	}
@@ -1191,6 +1208,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if toca.Vacio() {
 		return
 	}
+	lim = it.limite()
 	if it.prof >= profHonda && (it.activos == nil || it.activos.repe) && !it.gastar(int64(toca.W()*toca.H()/32)) {
 		return
 	}
@@ -1233,12 +1251,16 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if tiempos {
 		t2 = time.Now()
 	}
+	pisado, enCola := solape == nil && !seSolapa && !simple(ps) && it.rellenoPisado(l, lim), modo
+	if pisado {
+		enCola |= modoPisado
+	}
 	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && !seSolapa && it.hueco == nil {
 		if it.liso.vale = conLiso; conLiso {
 			it.antesDeLiso(ps, lim, rec)
 			it.liso.vale = false
 		}
-		if it.dest.encolarLineas(l, lim, modo, col, it.gs.AlfaR, rec) {
+		if it.dest.encolarLineas(l, lim, enCola, col, it.gs.AlfaR, rec) {
 			it.trasLiso(ps, col)
 			return
 		}
@@ -1246,6 +1268,9 @@ func (it *Interprete) rellenar(parImpar bool) {
 		it.dest.vaciarCola()
 	}
 	cov := RasterizarModo(l, lim, modo)
+	if pisado && cov != nil {
+		corregirRegla(l.S, cov, parImpar)
+	}
 	if seSolapa && cov != nil {
 		corregirSolapes(ps, cov)
 	}
@@ -1684,7 +1709,11 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 	} else {
 		f = Solida{col.r, col.g, col.b}
 	}
-	it.dest.Componer(cov, cov.R, Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+	p := Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara, Forma: it.formaPatron(col.Patron)}
+	if it.soloForma && p.Forma == formaDondeToca {
+		p.Fuente = fuenteForma{f, p.Forma}
+	}
+	it.dest.Componer(cov, cov.R, p)
 }
 
 // recortar interseca el recorte con el trazado actual.
@@ -1694,7 +1723,7 @@ func (it *Interprete) recortar(parImpar bool) {
 		it.recorteCortado = true
 	}
 	it.gs.recCortado = false
-	lim := it.limite()
+	lim := it.limiteHolgado()
 	if lim.Vacio() {
 		it.gs.Rec = &Recorte{R: IRect{}}
 		return
@@ -1849,24 +1878,7 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 				gs.AlfaR = float32(recortar(f, 0, 1))
 			}
 		case "BM":
-			var n pdf.Name
-			switch b := d.Resolver(v).(type) {
-			case pdf.Name:
-				n = b
-			case pdf.Array:
-				// El primero que se conozca.
-				for _, x := range b {
-					n = d.Nombre(x)
-					if _, ok := nombresFusion[string(n)]; ok {
-						break
-					}
-				}
-			}
-			if m, ok := nombresFusion[string(n)]; ok {
-				gs.Modo = m
-			} else {
-				gs.Modo = FNormal
-			}
+			gs.Modo = modoFusion(d, v)
 		case "SMask":
 			if d.Nombre(v) == "None" {
 				gs.Mascara = nil

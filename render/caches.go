@@ -14,7 +14,9 @@ type Caches struct {
 	contenidos map[*pdf.Stream]*contenidoDec
 	funciones  map[any]Funcion
 	espacios   map[any]EspacioColor
-	usos       map[claveUso]valorUso // ver usos.go
+	usos       map[claveUso]valorUso         // ver usos.go
+	faltan     map[*pdf.Stream][]nombreUsado // ver completar.go
+	completos  map[claveCompletar]recursosCompletos
 	// SeDevuelve dice que quien llama a DibujarPagina le devuelve cada imagen con DevolverSalida cuando acaba con ella:
 	// la memoria sirve para la página siguiente, y no tiene que ser del montón de Go.
 	SeDevuelve bool
