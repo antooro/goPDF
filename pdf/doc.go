@@ -457,7 +457,8 @@ func finDatos(b []byte, i int) int {
 // entonces, si hay otro con ese número, vale más.
 func (d *Doc) objetosDelFichero(f func(num, pos int, corto bool)) {
 	b, tope := d.Datos, d.maxObjs()
-	ultimo := max(bytes.LastIndex(b, []byte("endobj")), bytes.LastIndex(b, []byte("endstream")))
+	// Solo el último puede estar cortado: lo está si detrás no acaba ninguno.
+	ultimo := bytes.LastIndex(b, []byte("obj"))
 	for i := 0; i < len(b); {
 		k := bytes.Index(b[i:], []byte("obj"))
 		if k < 0 {
@@ -498,7 +499,7 @@ func (d *Doc) objetosDelFichero(f func(num, pos int, corto bool)) {
 			}
 		}
 		if num > 0 && num <= tope {
-			f(num, j+1, ultimo >= 0 && k > ultimo && cortado(b[i:]))
+			f(num, j+1, k == ultimo && cortado(b[i:]))
 			i = finDatos(b, i)
 		}
 	}

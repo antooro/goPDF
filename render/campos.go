@@ -29,6 +29,7 @@ const (
 	maxTextoCampo  = 1 << 14
 	maxLineasCampo = 512
 	maxNivelCampo  = 32
+	maxCampos      = 1 << 20 // entre todos los de una página: caracteres y opciones
 )
 
 // heredadoCampo busca k en el campo y en sus padres.
@@ -137,8 +138,11 @@ func (l *letraCampo) deReserva(it *Interprete, base pdf.Name) {
 
 // codigos pasa una cadena de texto (PDFDocEncoding, UTF-16 o UTF-8, 7.9.2.2) a los códigos de la fuente. Los saltos de línea
 // quedan como \n.
-func (l *letraCampo) codigos(s pdf.String) []byte {
+func (l *letraCampo) codigos(it *Interprete, s pdf.String) []byte {
 	b := []byte(s[:min(len(s), maxTextoCampo)])
+	if it.gastoCampos += len(b); it.gastoCampos > maxCampos {
+		return nil
+	}
 	var rs []rune
 	switch {
 	case len(b) >= 2 && (b[0] == 0xFE && b[1] == 0xFF || b[0] == 0xFF && b[1] == 0xFE):
@@ -194,7 +198,7 @@ func (l *letraCampo) largo(s []byte) (w float64) {
 func (it *Interprete) aparienciaCampo(a pdf.Dict) *pdf.Stream {
 	d := it.doc
 	rect := d.Nums(a["Rect"])
-	if len(rect) < 4 {
+	if len(rect) < 4 || it.gastoCampos > maxCampos {
 		return nil
 	}
 	r := norm([4]float64(rect[:4]))
@@ -227,13 +231,13 @@ func (it *Interprete) aparienciaCampo(a pdf.Dict) *pdf.Stream {
 	case "Tx":
 		if v, _ := heredadoCampo(d, a, "V").(pdf.String); len(v) > 0 {
 			l = it.leerDA(a)
-			it.textoCampo(&b, a, &l, l.codigos(v), bits, w, h, borde)
+			it.textoCampo(&b, a, &l, l.codigos(it, v), bits, w, h, borde)
 		}
 	case "Ch":
 		if bits&campoCombo != 0 {
 			if v, _ := heredadoCampo(d, a, "V").(pdf.String); len(v) > 0 {
 				l = it.leerDA(a)
-				it.textoCampo(&b, a, &l, l.codigos(opcionCampo(d, heredadoCampo(d, a, "Opt"), v)), 0, w, h, borde)
+				it.textoCampo(&b, a, &l, l.codigos(it, it.opcionCampo(heredadoCampo(d, a, "Opt"), v)), 0, w, h, borde)
 			}
 		} else if o, _ := heredadoCampo(d, a, "Opt").(pdf.Array); len(o) > 0 {
 			l = it.leerDA(a)
@@ -262,7 +266,7 @@ func (it *Interprete) aparienciaCampo(a pdf.Dict) *pdf.Stream {
 			l.linea(&b, []byte(ca[:1]), 1, w, h, borde)
 		} else if ca != "" {
 			l = it.leerDA(a)
-			l.linea(&b, l.codigos(ca), 1, w, h, borde)
+			l.linea(&b, l.codigos(it, ca), 1, w, h, borde)
 		}
 	}
 	if b.Len() == vacio {
@@ -435,9 +439,13 @@ func (l *letraCampo) parrafo(b *bytes.Buffer, s []byte, q int, w, h, borde float
 }
 
 // opcionCampo da el texto que se ve de la opción de valor v: en /Opt cada una es una cadena o [valor texto].
-func opcionCampo(d *pdf.Doc, opt any, v pdf.String) pdf.String {
+func (it *Interprete) opcionCampo(opt any, v pdf.String) pdf.String {
+	d := it.doc
 	o, _ := opt.(pdf.Array)
 	for _, x := range o[:min(len(o), maxTextoCampo)] {
+		if it.gastoCampos++; it.gastoCampos > maxCampos {
+			break
+		}
 		if p := d.Arr(x); len(p) >= 2 {
 			if e, _ := d.Resolver(p[0]).(pdf.String); e == v {
 				t, _ := d.Resolver(p[1]).(pdf.String)
@@ -490,7 +498,7 @@ func (it *Interprete) listaCampo(b *bytes.Buffer, a pdf.Dict, l *letraCampo, opt
 			fmt.Fprintf(b, "0.6 0.75686 0.8549 rg %g %g %g %g re f\n", borde, max(y, borde), w-2*borde, y+alto-max(y, borde))
 		}
 		l.empezar(b, w, h, borde)
-		s := l.codigos(texto)
+		s := l.codigos(it, texto)
 		l.mostrar(b, s, aireCampo+borde, y+0.25*l.tam)
 		b.WriteString("ET Q\n")
 	}

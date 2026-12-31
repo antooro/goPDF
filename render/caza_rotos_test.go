@@ -196,6 +196,12 @@ func TestRotosCampos(t *testing.T) {
 
 // Campos disparatados: ni cuelgues ni cierres.
 func TestRotosCamposRaros(t *testing.T) {
+	t0 := time.Now()
+	dibujarRotos(t, "miles de campos", pdfRotos("/Annots["+strings.Repeat("5 0 R ", 30000)+"]", "", "",
+		"<</Type/Annot/Subtype/Widget/FT/Tx/Ff 4096/V 6 0 R/Rect[0 0 100 100]/DA(/Helv 3 Tf 0 g)>>", "("+strings.Repeat("Hola ", 9000)+")"))
+	if s := time.Since(t0); s > 5*time.Second {
+		t.Errorf("miles de campos: %v", s)
+	}
 	for _, a := range []string{"/Parent 5 0 R", "/FT/Tx/V(M)/DA(/F -1e300 Tf)", "/FT/Tx/V(M)/DA(/ Tf / /)", "/FT/Tx/Ff -1/MaxLen 2147483647/V(M)",
 		"/FT/Tx/Ff 4096/V(" + strings.Repeat("M ", 300000) + ")", "/FT/Tx/Ff 4096/DA(/F 0.0001 Tf)/V(" + strings.Repeat("M ", 300000) + ")",
 		"/FT/Ch/TI -5/I[-1 9999999999]/Opt[[] null 5 0 R (a)]", "/FT/Ch/Ff 131072/V(a)/Opt[[(a) null]]", "/FT/Btn/AS/Si/MK<</CA()/R 45/BC[1 2]/BG[]>>",

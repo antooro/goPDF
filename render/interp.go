@@ -198,10 +198,11 @@ type Interprete struct {
 	soloEstado     bool
 	recorteCortado bool // se ha estrechado un recorte con recCortado
 	// colorFijo: dentro de un glifo Type 3 que empieza con d1 (solo da la forma), los colores no cuentan.
-	colorFijo bool
-	sinEI     *byte // el último octeto del contenido en el que ya no queda ningún EI (ver imagenEnLinea)
-	prefijo   []*parteTrazado
-	reinicios int // trazados acabados (finTrazado)
+	colorFijo   bool
+	gastoCampos int   // ver maxCampos
+	sinEI       *byte // el último octeto del contenido en el que ya no queda ningún EI (ver imagenEnLinea)
+	prefijo     []*parteTrazado
+	reinicios   int // trazados acabados (finTrazado)
 }
 
 func (it *Interprete) base() Matriz {

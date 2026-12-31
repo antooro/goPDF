@@ -160,6 +160,9 @@ func (d *Doc) soloFlate(s *Stream) *Stream {
 	return &Stream{Dict: Dict{"Filter": Name("FlateDecode")}, Raw: b}
 }
 
+// topeFiltros: lo que se saca como mucho de un stream que no lleva solo un FlateDecode.
+const topeFiltros = 256 << 20
+
 func decodificar(s *Stream, d *Doc, tope int) ([]byte, error) {
 	if s == nil {
 		return nil, errors.New("stream nulo")
@@ -185,6 +188,8 @@ func decodificar(s *Stream, d *Doc, tope int) ([]byte, error) {
 	if br, ok := r.(*bytes.Reader); ok && br.Len() == len(s.Raw) {
 		return s.Raw, nil
 	}
+	// Varios filtros seguidos multiplican lo que crece cada uno.
+	tope = min(tope, max(topeFiltros, 100*len(s.Raw)))
 	var buf bytes.Buffer
 	buf.Grow(len(s.Raw) * 4)
 	_, err = io.Copy(&buf, io.LimitReader(r, int64(tope)))
