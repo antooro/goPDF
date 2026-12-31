@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"math"
 	"math/bits"
 	"os"
@@ -183,6 +184,7 @@ type memoriaRegla struct {
 	aux         []corteLinea
 	regla, neta []float32
 	tocados     []uint64 // un bit por columna
+	verticales  []ladoVertical
 }
 
 // corregirRegla corrige cov, de w x h píxeles desde (x0, y0), que es la cobertura de los segmentos segs con las áreas
@@ -190,6 +192,10 @@ type memoriaRegla struct {
 func (m *memoriaRegla) corregirRegla(segs []float64, cov []float32, x0, y0, w, h int, parImpar bool) {
 	if len(m.regla) < w+2 {
 		m.regla, m.neta, m.tocados = make([]float32, w+2), make([]float32, w+2), make([]uint64, (w+2+63)/64)
+	}
+	if soloVerticales(segs) {
+		m.corregirVerticales(segs, cov, x0, y0, w, h, parImpar)
+		return
 	}
 	if m.cortes == nil {
 		m.cortes = make([][]corteLinea, bandaLineas*lineasTrazo)
@@ -204,6 +210,113 @@ func (m *memoriaRegla) corregirRegla(segs []float64, cov []float32, x0, y0, w, h
 				m.corregirFila(c, cov[y*w:][:w], 1/escala, parImpar)
 			}
 		}
+	}
+}
+
+// ladoVertical es un lado vertical de un relleno en una banda: las líneas de medir que cruza y dónde.
+type ladoVertical struct {
+	x      corteLinea // como en los cortes: el sitio y, en el último bit, el sentido
+	ka, kb int32
+}
+
+// soloVerticales dice si los tramos son todos verticales o tumbados, y tan pocos que las vueltas caben en 16 bits.
+func soloVerticales(segs []float64) bool {
+	if len(segs)/4 >= 1<<15 {
+		return false
+	}
+	for ; len(segs) >= 4; segs = segs[4:] {
+		if segs[0] != segs[2] && segs[1] != segs[3] {
+			return false
+		}
+	}
+	return true
+}
+
+// Las vueltas de las lineasTrazo líneas de una fila van juntas, de 16 en 16 bits, con ceroVueltas sumado.
+const (
+	unoVueltas  = 0x0001000100010001
+	ceroVueltas = 0x8000 * unoVueltas
+)
+
+// tramoLineas[a][b] tiene un uno en las líneas de a a b.
+var tramoLineas = func() (t [lineasTrazo + 1][lineasTrazo + 1][2]uint64) {
+	for a := range t {
+		for b := a; b <= lineasTrazo; b++ {
+			for k := a; k < b; k++ {
+				t[a][b][k/4] |= 1 << (k % 4 * 16)
+			}
+		}
+	}
+	return t
+}()
+
+// corregirVerticales es corregirRegla para los rellenos de rectángulos derechos: todas las líneas de una fila cortan cada lado
+// en el mismo sitio, así que basta ordenar los lados una vez y llevar todas las líneas a la vez.
+func (m *memoriaRegla) corregirVerticales(segs []float64, cov []float32, x0, y0, w, h int, parImpar bool) {
+	escala := escalaCortes(w)
+	inv := 1 / escala
+	ox, xmax := float64(x0), float64(w)
+	for ya := 0; ya < h; ya += bandaLineas {
+		yb := min(ya+bandaLineas, h)
+		oy, total := float64(y0+ya), float64((yb-ya)*lineasTrazo)
+		l := m.verticales[:0]
+		for s := segs; len(s) >= 4; s = s[4:] {
+			lo, hi, d := (s[1]-oy)*lineasTrazo-0.5, (s[3]-oy)*lineasTrazo-0.5, corteLinea(1)
+			if hi < lo {
+				lo, hi, d = hi, lo, 0
+			}
+			ka, kb := int32(math.Ceil(max(0, min(lo, total)))), int32(math.Ceil(max(0, min(hi, total))))
+			if ka < kb {
+				l = append(l, ladoVertical{corteLinea(max(0, min(s[0]-ox, xmax))*float64(escala))<<1 | d, ka, kb})
+			}
+		}
+		m.verticales = l
+		slices.SortFunc(l, func(a, b ladoVertical) int { return cmp.Compare(a.x, b.x) })
+		for y := ya; y < yb; y++ {
+			m.filaVerticales(l, int32((y-ya)*lineasTrazo), inv, parImpar)
+			m.barrer(cov[y*w:][:w], parImpar)
+		}
+	}
+}
+
+// filaVerticales pone en regla y neta los lados l en la fila cuya primera línea es k0.
+func (m *memoriaRegla) filaVerticales(l []ladoVertical, k0 int32, inv float32, parImpar bool) {
+	v, dentro := [2]uint64{ceroVueltas, ceroVueltas}, [2]uint64{}
+	for i := range l {
+		e := &l[i]
+		a, b := max(e.ka-k0, 0), min(e.kb-k0, lineasTrazo)
+		if a >= b {
+			continue
+		}
+		x := float32(e.x>>1) * inv
+		c := int(x)
+		f := x - float32(c)
+		t, n := &tramoLineas[a][b], float32(b-a)
+		if e.x&1 != 0 {
+			v[0], v[1] = v[0]+t[0], v[1]+t[1]
+		} else {
+			v[0], v[1], n = v[0]-t[0], v[1]-t[1], -n
+		}
+		ne := (*[2]float32)(m.neta[c:])
+		ne[0] += n * (1 - f)
+		ne[1] += n * f
+		q := v
+		if !parImpar { // un uno donde no es cero
+			for j, z := range q {
+				z ^= ceroVueltas
+				q[j] = (z&^ceroVueltas + (ceroVueltas - unoVueltas) | z) >> 15
+			}
+		}
+		q[0], q[1] = q[0]&unoVueltas, q[1]&unoVueltas
+		if q != dentro {
+			u := float32(bits.OnesCount64(q[0]) + bits.OnesCount64(q[1]) - bits.OnesCount64(dentro[0]) - bits.OnesCount64(dentro[1]))
+			dentro = q
+			re := (*[2]float32)(m.regla[c:])
+			re[0] += u * (1 - f)
+			re[1] += u * f
+		}
+		m.tocados[c>>6] |= 1 << (c & 63)
+		m.tocados[(c+1)>>6] |= 1 << ((c + 1) & 63)
 	}
 }
 
@@ -254,13 +367,22 @@ func (m *memoriaRegla) corregirFila(c [][]corteLinea, cov []float32, inv float32
 			m.tocados[(i+1)>>6] |= 1 << ((i + 1) & 63)
 		}
 	}
+	m.barrer(cov, parImpar)
+}
+
+// barrer corrige la fila con lo que hay en regla y neta, y las deja a cero.
+func (m *memoriaRegla) barrer(cov []float32, parImpar bool) {
 	// Donde hay de más, lo cubierto es una parte de la suma, que en los lados tumbados es más exacta que estas líneas: d < 0
 	// y f, por cuánto se multiplica (parte es la suma). Si no (o si la suma pasa de un píxel y no se sabe cuánto era), se suma d.
 	regla, neta, d, parte, sig := float32(0), float32(0), float32(0), float32(0), 0
 	corregir := func(l []float32) {
 		f := float32(-1)
-		if d < 0 && parte < 1 && parte > 0 {
+		if d < 0 && parte < 1+1.0/1024 && parte > 0 {
 			f = regla / lineasTrazo / parte
+		}
+		if d < 0 && regla < lineasTrazo/1024. { // ahí no se cubre nada
+			clear(l)
+			return
 		}
 		for i, a := range l {
 			if d < 0 && f >= 0 && a < 1 {

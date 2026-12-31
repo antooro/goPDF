@@ -1565,8 +1565,11 @@ func (it *Interprete) trazoPunto() bool {
 	} else if gs.Estilo.Cap != 1 {
 		return true // solo pinta con remates redondos (ver trazarPoli)
 	}
-	if f := it.formaPunto; f != nil && f.ancho == gs.Estilo.Ancho && f.remate == gs.Estilo.Cap && f.ctm == [4]float64{gs.CTM[0], gs.CTM[1], gs.CTM[2], gs.CTM[3]} &&
-		len(gs.Estilo.Guiones) == 0 && it.diminutoPintable(&gs.Trazo) {
+	f := it.formaPunto
+	if f != nil && !(f.ancho == gs.Estilo.Ancho && f.remate == gs.Estilo.Cap && f.ctm == [4]float64{gs.CTM[0], gs.CTM[1], gs.CTM[2], gs.CTM[3]}) {
+		f = nil
+	}
+	if f != nil && len(gs.Estilo.Guiones) == 0 && it.diminutoPintable(&gs.Trazo) {
 		x, y := gs.CTM.Aplicar(px, py)
 		if it.pintarPunto(f, x, y) {
 			return true
@@ -1582,7 +1585,9 @@ func (it *Interprete) trazoPunto() bool {
 	for k := 0; k+1 < len(pts); k += 2 {
 		q[k], q[k+1] = gs.CTM.Aplicar(pts[k], pts[k+1])
 	}
-	it.formaPunto = nuevaFormaPunto(gs.CTM, gs.Estilo.Ancho, rd, gs.Estilo.Cap)
+	if f == nil { // si no, está fuera del recorte o en su borde
+		it.formaPunto = nuevaFormaPunto(gs.CTM, gs.Estilo.Ancho, rd, gs.Estilo.Cap)
+	}
 	return it.pintarDiminuto(q[:len(pts)], &gs.Trazo, gs.AlfaT)
 }
 
@@ -1616,6 +1621,9 @@ func (it *Interprete) pintarPunto(f *formaPunto, x, y float64) bool {
 	}
 	r := IRect{int(math.Floor(x - f.mx)), int(math.Floor(y - f.my)), int(math.Floor(x+f.mx)) + 1, int(math.Floor(y+f.my)) + 1}
 	lim := it.limite()
+	if r.X0 >= lim.X1 || r.Y0 >= lim.Y1 || r.X1 <= lim.X0 || r.Y1 <= lim.Y0 {
+		return true // no se ve
+	}
 	if r.X0 < lim.X0 || r.Y0 < lim.Y0 || r.X1 > lim.X1 || r.Y1 > lim.Y1 || !it.gs.Rec.libre(r) {
 		return false
 	}
