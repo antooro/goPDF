@@ -148,6 +148,17 @@ func TestTransparenciasColorBurnBlanco(t *testing.T) {
 	}
 }
 
+// Sobreexponer (ColorDodge) un fondo negro lo deja negro, aunque le quede algo del redondeo.
+func TestTransparenciasColorDodgeNegro(t *testing.T) {
+	if c := fundir([3]float32{1e-8, 0, 0.5}, [3]float32{1, 1, 1}, FColorDodge); c[0] > 0.01 || c[1] != 0 || c[2] != 1 {
+		t.Errorf("queda %v", c)
+	}
+	// Lo mismo con el matiz de un gris.
+	if c := fundir([3]float32{1, 1, 0.4}, [3]float32{0.7, 0.7000001, 0.7}, FHue); max(c[0], c[1], c[2])-min(c[0], c[1], c[2]) > 0.01 {
+		t.Errorf("matiz de un gris: queda %v", c)
+	}
+}
+
 // Dos copias seguidas de un grupo que hereda cosas distintas no son la misma.
 func TestTransparenciasCopiasConEstadoHeredado(t *testing.T) {
 	sep := func(c1 pdf.Array) pdf.Array {

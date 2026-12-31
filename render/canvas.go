@@ -519,7 +519,7 @@ func fundir(cb, cs [3]float32, modo Fusion) [3]float32 {
 		case FLighten:
 			v = max(b, s)
 		case FColorDodge:
-			if b == 0 {
+			if b <= 1e-6 { // el negro, aunque le quede algo del redondeo
 				v = 0
 			} else if s >= 1 {
 				v = 1
@@ -610,7 +610,7 @@ func setSat(c [3]float32, s float32) [3]float32 {
 		i0, i1 = i1, i0
 	}
 	var r [3]float32
-	if c[i2] > c[i0] {
+	if c[i2] > c[i0]+1e-5 { // un gris al que el redondeo ha dado algo de color sigue siendo gris
 		r[i1] = (c[i1] - c[i0]) * s / (c[i2] - c[i0])
 		r[i2] = s
 	}
