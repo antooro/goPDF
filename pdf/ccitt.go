@@ -144,7 +144,8 @@ type lectorCCITT struct {
 }
 
 // NuevoLectorCCITT decodifica los datos CCITT de r con los parámetros p (/DecodeParms). ancho y alto son
-// los de la imagen: cada fila sale con ceil(ancho/8) bytes, y salen alto filas (en blanco las que falten).
+// los de la imagen: salen los bytes de alto filas de ceil(ancho/8), en blanco los que falten. Si /Columns dice otro ancho, las filas
+// que salen son de ese, una tras otra, como de cualquier otro filtro (7.4.6).
 func NuevoLectorCCITT(r io.Reader, p Dict, d *Doc, ancho, alto int) (io.Reader, error) {
 	datos, err := io.ReadAll(r)
 	if err != nil && len(datos) == 0 {
@@ -177,11 +178,11 @@ func NuevoLectorCCITT(r io.Reader, p Dict, d *Doc, ancho, alto int) (io.Reader, 
 	if z.cols <= 0 || z.cols > maxColumnasCCITT {
 		return nil, errors.New("ccitt: /Columns fuera de rango")
 	}
-	if ancho <= 0 {
-		ancho = z.cols
+	z.salida = (z.cols + 7) / 8
+	if pide := (ancho + 7) / 8; alto > 0 && pide > 0 {
+		z.total = (alto*pide + z.salida - 1) / z.salida
 	}
-	z.salida = max((ancho+7)/8, 1)
-	z.fila = make([]byte, (max(ancho, z.cols)+7)/8)
+	z.fila = make([]byte, z.salida)
 	z.pend = z.fila[:0]
 	return z, nil
 }

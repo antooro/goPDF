@@ -385,3 +385,33 @@ func TestImagenesInterpolarMascaraAlReducir(t *testing.T) {
 		}
 	}
 }
+
+// Sin un espacio de color bien dicho no se sabe qué son las muestras, y con una máscara que no se entiende, qué parte se ve: no se
+// pinta nada.
+func TestImagenesQueNoSeEntienden(t *testing.T) {
+	const dibuja = "0 0 1 rg 0 0 100 100 re f 100 0 0 100 0 0 cm /I7 Do"
+	datos := bytes.Repeat([]byte{255, 0, 0}, 100)
+	mascara := func(dic string) string { return objImagen(dic, bytes.Repeat([]byte{255}, 100)) }
+	const gris = "/Width 10 /Height 10 /BitsPerComponent 8 /ColorSpace /DeviceGray"
+	for _, c := range []struct {
+		dic, mascara string
+		se           bool
+	}{
+		{"/ColorSpace /DeviceRGB", mascara(gris), true},
+		{"/ColorSpace [/DeviceRGB]", mascara(gris), true},
+		{"/ColorSpace /DeviceRGB /SMask 8 0 R", mascara(gris), true},
+		{"/ColorSpace /DeviceRGB /SMask null", mascara(gris), true},
+		{"", mascara(gris), false},
+		{"/ColorSpace /Nada", mascara(gris), false},
+		{"/ColorSpace []", mascara(gris), false},
+		{"/ColorSpace [/ICCBased 8 0 R]", mascara(gris), false},
+		{"/ColorSpace [/Separation /X]", mascara(gris), false},
+		{"/ColorSpace /DeviceRGB /SMask 8 0 R", mascara("/Width 0 /Height 10 /BitsPerComponent 8 /ColorSpace /DeviceGray"), false},
+		{"/ColorSpace /DeviceRGB /Mask 8 0 R", mascara("/Width 10 /Height 10 /ImageMask true /Filter /JBIG2Decode"), false},
+	} {
+		p := pintaImagenes(t, dibuja, objImagen("/Width 10 /Height 10 /BitsPerComponent 8 "+c.dic, datos), c.mascara)
+		if q := p(50, 50); (q == [3]int{255, 0, 0}) != c.se || !c.se && q != [3]int{0, 0, 255} {
+			t.Errorf("%s: %v", c.dic, q)
+		}
+	}
+}

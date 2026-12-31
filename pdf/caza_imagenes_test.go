@@ -77,3 +77,24 @@ func TestImagenesParametrosAbreviados(t *testing.T) {
 		t.Error("no se lee /DP")
 	}
 }
+
+// Si /Columns no es el ancho de la imagen, las filas que salen son de /Columns, una tras otra.
+func TestImagenesCCITTOtroAncho(t *testing.T) {
+	r := rand.New(rand.NewSource(5))
+	filas := make([][]byte, 6)
+	for y := range filas {
+		filas[y] = make([]byte, 40)
+		for x := range filas[y] {
+			filas[y][x] = byte(r.Intn(2))
+		}
+	}
+	b := codificar(filas, -1, false, false)
+	p := Dict{"K": -1, "Columns": 40}
+	bien := decodificarCCITT(t, b, p, 40, 6)
+	for _, m := range [][2]int{{80, 3}, {24, 10}, {16, 4}} {
+		n := m[0] / 8 * m[1]
+		if got := decodificarCCITT(t, b, p, m[0], m[1]); len(got) < n || !bytes.Equal(got[:n], bien[:n]) {
+			t.Errorf("de 40 a %v: %x y debe empezar por %x", m, got, bien[:n])
+		}
+	}
+}

@@ -507,6 +507,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	dec := d.Nums(get("Decode", "D"))
 	filtro, _ := d.UltimoFiltro(s)
+	if !esMascara && !prestada && (cso != nil || filtro != "JPXDecode") && !espacioValido(d, abreviaturaEspacio(cso), recursos, 0) {
+		return nil // sin un espacio de color no se sabe qué dicen las muestras, y nadie la pinta
+	}
 	var r io.Reader
 	var err error
 	var jp *imagenJPX
@@ -876,12 +879,14 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if jp != nil && jp.alfa != nil {
 		aplicarMascaraImagen(img, jp.mascara(), false)
 	} else if mascara != nil {
-		if m := mascara(); m != nil {
-			aplicarMascaraImagen(img, m, esStencil)
-			poolPix.guardar(m.px) // nadie más la tiene
-			if mate != nil {
-				img.quitarMate([3]float32{float32(mate[0]), float32(mate[1]), float32(mate[2])})
-			}
+		m := mascara()
+		if m == nil {
+			return nil // con una máscara que no se entiende no se sabe qué parte se ve
+		}
+		aplicarMascaraImagen(img, m, esStencil)
+		poolPix.guardar(m.px) // nadie más la tiene
+		if mate != nil {
+			img.quitarMate([3]float32{float32(mate[0]), float32(mate[1]), float32(mate[2])})
 		}
 	}
 	return img
