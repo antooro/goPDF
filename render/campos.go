@@ -168,11 +168,19 @@ func (l *letraCampo) deReserva(it *Interprete, base pdf.Name) {
 	if base == "" {
 		base = "Helvetica"
 	}
+	if v, ok := it.letrasCampo[string(base)]; ok { // la misma para todas: leerla cuesta más que escribir con ella
+		l.dic, l.f = v.dic, v.f
+		return
+	}
 	f := pdf.Dict{"Type": pdf.Name("Font"), "Subtype": pdf.Name("Type1"), "BaseFont": base}
 	if base != "ZapfDingbats" {
 		f["Encoding"] = pdf.Name("WinAnsiEncoding")
 	}
 	l.dic, l.f = f, it.c.fuente(it.doc, f)
+	if it.letrasCampo == nil {
+		it.letrasCampo = map[string]letraCampo{}
+	}
+	it.letrasCampo[string(base)] = *l
 }
 
 // codigos pasa una cadena de texto (PDFDocEncoding, UTF-16 o UTF-8, 7.9.2.2) a los códigos de la fuente. Los saltos de línea
