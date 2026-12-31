@@ -246,7 +246,7 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 	if cov != nil {
 		r = r.Interseca(cov.R)
 	}
-	if p.Mascara != nil {
+	if p.Mascara != nil && !c.ko {
 		r = r.Interseca(p.Mascara.R)
 	}
 	if r.Vacio() || p.Alfa <= 0 && !c.ko { // en un grupo de exclusión, lo transparente también borra
@@ -524,7 +524,7 @@ func fundir(cb, cs [3]float32, modo Fusion) [3]float32 {
 				v = min(1, b/(1-s))
 			}
 		case FColorBurn:
-			if b >= 1 {
+			if b >= 1-1e-6 { // el blanco, aunque se haya quedado corto al quitarle la opacidad
 				v = 1
 			} else if s <= 0 {
 				v = 0
@@ -629,6 +629,9 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 	g.vaciarCola()
 	r := c.R.Interseca(g.R).Interseca(lim)
 	if mascara != nil {
+		if c.ko && r.Interseca(mascara.R) != r {
+			mascara = mascara.hasta(r) // fuera de la máscara también se borra lo de debajo
+		}
 		r = r.Interseca(mascara.R)
 	}
 	if r.Vacio() {

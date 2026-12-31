@@ -975,6 +975,9 @@ func (it *Interprete) rellenarYTrazar(parImpar bool) {
 		it.hueco.Soltar()
 		it.hueco = nil
 	}
+	if it.pend != nil {
+		it.vaciarPend() // el relleno se ha aplazado, y va debajo del trazo
+	}
 	it.trazar()
 }
 

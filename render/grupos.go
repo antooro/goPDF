@@ -35,11 +35,21 @@ func (c *Lienzo) excluirFilas(cov *Cobertura, r IRect, p Pintura, ya, yb int) {
 				q *= s[3]
 			}
 			if p.Mascara != nil {
-				q *= p.Mascara.A[(y-p.Mascara.R.Y0)*p.Mascara.R.W()+(x-p.Mascara.R.X0)]
+				q *= p.Mascara.en(x, y)
 			}
 			c.excluir(x, y, [3]float32{s[0], s[1], s[2]}, min(f, 1), q, p.Modo)
 		}
 	}
+}
+
+// hasta da la máscara c en los píxeles r: fuera de los suyos no deja ver nada.
+func (c *Cobertura) hasta(r IRect) *Cobertura {
+	n := &Cobertura{R: r, A: make([]float32, r.W()*r.H())}
+	d := r.Interseca(c.R)
+	for y := d.Y0; y < d.Y1; y++ {
+		copy(n.A[(y-r.Y0)*r.W()+d.X0-r.X0:][:d.W()], c.A[(y-c.R.Y0)*c.R.W()+d.X0-c.R.X0:])
+	}
+	return n
 }
 
 // excluir pone en el píxel (x, y) el color cs con forma f y opacidad q sobre el fondo inicial del grupo.
