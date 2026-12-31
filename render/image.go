@@ -1193,17 +1193,23 @@ func aplicarMascaraImagen(img, m *imagenDec, esStencil bool, notaX, notaY int) {
 		// Cada píxel lleva la opacidad media de su trozo de máscara, no la de un punto; si la máscara se ve ampliada y pide
 		// /Interpolate, la que toca entre sus muestras.
 		funde := m.suave && !esStencil
-		trozo := func(c *cortesEje, o, hay, n int) (float64, float64) {
-			if !img.exacta && c.entero() { // quizá ampliado
-				return float64(o*n) / float64(hay), float64((o+1)*n) / float64(hay)
+		trozos := func(c *cortesEje, hay, n int) [][2]float64 {
+			t, entero := make([][2]float64, hay), !img.exacta && c.entero() // quizá ampliado
+			for o := range t {
+				if entero {
+					t[o] = [2]float64{float64(o*n) / float64(hay), float64((o+1)*n) / float64(hay)}
+				} else {
+					t[o][0], t[o][1] = c.fraccion(o, n)
+				}
 			}
-			return c.fraccion(o, n)
+			return t
 		}
+		us, vs := trozos(img.cx, img.w, m.w), trozos(img.cy, img.h, m.h)
 		for y := 0; y < img.h; y++ {
-			v0, v1 := trozo(img.cy, y, img.h, m.h)
+			v0, v1 := vs[y][0], vs[y][1]
 			for x := 0; x < img.w; x++ {
 				if o := &img.px[4*(y*img.w+x)+3]; *o > 0 {
-					u0, u1 := trozo(img.cx, x, img.w, m.w)
+					u0, u1 := us[x][0], us[x][1]
 					if funde && (u1-u0 < 0.999 || v1-v0 < 0.999) {
 						*o *= m.mediaEntre(canal, u0, u1, v0, v1)
 						continue
