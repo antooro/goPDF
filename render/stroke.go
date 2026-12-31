@@ -97,7 +97,7 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		return tinta
 	}
 	ps := t.Aplanar(plano, tol)
-	corto := len(ps) < minSegsSolape && len(t.P) < 2*minSegsSolape
+	corto := len(ps) < maxSegsCorto && len(t.P) < 2*maxSegsCorto
 	pisa := corto && puedePisarse(ps, hw)
 	if corto && conGuiones && !pisa {
 		pisa = guionesPegados(e, 2*hw)

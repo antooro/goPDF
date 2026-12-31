@@ -12,6 +12,8 @@ import (
 
 const (
 	minSegsSolape = 256     // segmentos: con menos, un trazo casi nunca se pisa tanto como para que se note
+	maxSegsCorto  = 2048    // con menos se corrige al pintarlo, si hace falta (ver modoTrazo)
+	maxCortesFila = 64      // de media; con más, tampoco
 	maxSegsSolape = 1 << 18 // y con más, medirlo cuesta demasiado
 	lineasTrazo   = 8       // por píxel
 	lineasMirar   = 32      // en todo el trazo, para saber si se pisa
@@ -50,15 +52,15 @@ func trazoPisado(l *Lineas) ([]Polilinea, bool) {
 
 // puedePisarse dice si alguna de las líneas ps, trazada con radio hw, puede pasar dos veces por el mismo sitio sin contar las
 // esquinas, que ya van bien (ver trazocontorno.go). Seguro que no si siempre avanza hacia el mismo lado, o si es un contorno
-// cerrado y convexo.
+// cerrado y convexo; y si tiene pocos tramos, se miran por parejas.
 func puedePisarse(ps []Polilinea, hw float64) bool {
 	var cajas [8]Rect
-	n := 0
+	n, tramos, todas := 0, 0, true
 	for _, p := range ps {
 		if len(p.P) < 4 {
 			continue
 		}
-		if n == len(cajas) || !avanza(p) && !(p.Cerrada && convexa(p.P)) {
+		if n == len(cajas) {
 			return true
 		}
 		c := Rect{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
@@ -73,8 +75,102 @@ func puedePisarse(ps []Polilinea, hw float64) bool {
 		}
 		cajas[n] = c
 		n++
+		if !avanza(p) && !(p.Cerrada && convexa(p.P)) {
+			if tramos += len(p.P) / 2; tramos > maxParejas {
+				return true
+			}
+			todas = false
+		}
+	}
+	if todas {
+		return false
+	}
+	for _, p := range ps {
+		if len(p.P) >= 4 && !avanza(p) && !(p.Cerrada && convexa(p.P)) && seAcerca(p, 2*hw) {
+			return true
+		}
 	}
 	return false
+}
+
+// maxParejas: tramos que se miran por parejas en un trazo. Con más, tarda lo que corregirlo.
+const maxParejas = 32
+
+// seAcerca dice si dos tramos de p están a menos de ancho uno de otro. No cuentan los que se siguen girando menos de un cuarto
+// de vuelta, que son la misma línea.
+func seAcerca(p Polilinea, ancho float64) bool {
+	var t [maxParejas + 1][4]float64
+	n := 0
+	poner := func(x0, y0, x1, y1 float64) {
+		if x0 != x1 || y0 != y1 {
+			t[n] = [4]float64{x0, y0, x1, y1}
+			n++
+		}
+	}
+	q := p.P
+	for i := 0; i+3 < len(q); i += 2 {
+		poner(q[i], q[i+1], q[i+2], q[i+3])
+	}
+	if p.Cerrada {
+		poner(q[len(q)-2], q[len(q)-1], q[0], q[1])
+	}
+	sigue := func(a, b *[4]float64) bool { return (a[2]-a[0])*(b[2]-b[0])+(a[3]-a[1])*(b[3]-b[1]) > 0 }
+	for i := range t[:n] {
+		a := &t[i]
+		// Los de al lado, por delante y, si da la vuelta, por detrás.
+		j, fin := i+1, n
+		for j < n && sigue(a, &t[j]) {
+			j++
+		}
+		if j == i+1 {
+			if j < n && vuelve(a, &t[j]) {
+				return true
+			}
+			j++
+		}
+		if p.Cerrada {
+			for k := i - 1 + n; k > i && k >= j && sigue(a, &t[k%n]); k-- {
+				if k < n {
+					fin = k
+				}
+			}
+			if i == 0 && fin == n {
+				if vuelve(&t[n-1], a) {
+					return true
+				}
+				fin = n - 1
+			}
+		}
+		x0, x1, y0, y1 := min(a[0], a[2])-ancho, max(a[0], a[2])+ancho, min(a[1], a[3])-ancho, max(a[1], a[3])+ancho
+		for ; j < fin; j++ {
+			b := &t[j]
+			if min(b[0], b[2]) < x1 && max(b[0], b[2]) > x0 && min(b[1], b[3]) < y1 && max(b[1], b[3]) > y0 && tramosCerca(a, b, ancho) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// vuelve: b, que empieza donde acaba a, regresa casi por encima.
+func vuelve(a, b *[4]float64) bool {
+	ax, ay, bx, by := a[2]-a[0], a[3]-a[1], b[2]-b[0], b[3]-b[1]
+	return ax*bx+ay*by < 0 && math.Abs(ax*by-ay*bx) < 1e-3*math.Hypot(ax, ay)*math.Hypot(bx, by)
+}
+
+// tramosCerca: los segmentos a y b se cruzan o distan menos de d.
+func tramosCerca(a, b *[4]float64, d float64) bool {
+	lado := func(s *[4]float64, x, y float64) float64 { return (s[2]-s[0])*(y-s[1]) - (s[3]-s[1])*(x-s[0]) }
+	if lado(a, b[0], b[1])*lado(a, b[2], b[3]) <= 0 && lado(b, a[0], a[1])*lado(b, a[2], a[3]) <= 0 {
+		return true
+	}
+	toca := func(s *[4]float64, x, y float64) bool {
+		dx, dy := s[2]-s[0], s[3]-s[1]
+		u := max(0, min(1, ((x-s[0])*dx+(y-s[1])*dy)/(dx*dx+dy*dy)))
+		ex, ey := x-s[0]-u*dx, y-s[1]-u*dy
+		return ex*ex+ey*ey < d*d
+	}
+	return toca(a, b[0], b[1]) || toca(a, b[2], b[3]) || toca(b, a[0], a[1]) || toca(b, a[2], a[3])
 }
 
 func avanza(p Polilinea) bool {
@@ -141,25 +237,33 @@ func guionesPegados(e Estilo, ancho float64) bool {
 }
 
 // modoTrazo es la regla con que se pinta un trazo corto, ya en l.
-func (it *Interprete) modoTrazo(l *Lineas) int {
+func (it *Interprete) modoTrazo(l *Lineas, lim IRect) int {
 	n := len(l.S) / 4
-	if !l.pisa || sinSolapeTrazo || n >= minSegsSolape || len(l.Trozos) > 0 {
+	if !l.pisa || sinSolapeTrazo || n >= maxSegsCorto || len(l.Trozos) > 0 {
 		return modoNoNulo
 	}
-	if it.pisados != nil {
-		if it.pisados.Load() > maxSegsPagina {
-			return modoNoNulo
-		}
-		it.pisados.Add(int64(n))
+	// Aquí no vale un tope por página como el de los trazos grandes: con el contenido repartido en hilos, lo que se corrige
+	// dependería de quién llegue antes. Los muy apretados cuestan más y quedan llenos de todas formas.
+	filas := 0.0
+	for i := 0; i+3 < len(l.S); i += 4 {
+		y0, y1 := min(l.S[i+1], l.S[i+3]), max(l.S[i+1], l.S[i+3])
+		filas += max(0, min(y1, float64(lim.Y1))-max(y0, float64(lim.Y0)))
+	}
+	if r := cajaLineas(l).Interseca(lim); filas > maxCortesFila*float64(max(1, r.H())) {
+		return modoNoNulo
 	}
 	return modoPisado
 }
 
 // coberturaPisada es lo que cubre un trazo corto que se pinta con ese modo.
-func coberturaPisada(l *Lineas, lim IRect, modo int) *Cobertura {
+func (it *Interprete) coberturaPisada(l *Lineas, lim IRect, modo int) *Cobertura {
 	cov := RasterizarModo(l, lim, modo)
 	if modo == modoPisado && cov != nil {
-		quitarPisado([]Polilinea{{P: l.S, Sueltas: true}}, cov)
+		if len(cov.A) < 1<<14 {
+			it.pisadoMem.quitar(l.S, cov.R, cov.A)
+		} else {
+			quitarPisado([]Polilinea{{P: l.S, Sueltas: true}}, cov)
+		}
 	}
 	return cov
 }
@@ -257,6 +361,17 @@ func corregirPisado(ps []Polilinea, cov *Cobertura, hondo bool) {
 	})
 }
 
+// pasaDeUna dice si la línea c, ya ordenada, da más de una vuelta en algún sitio.
+func pasaDeUna(c []corteLinea) bool {
+	v := int32(0)
+	for _, e := range c {
+		if v += int32(e&1)*2 - 1; v > 1 || v < -1 {
+			return true
+		}
+	}
+	return false
+}
+
 // corregirFilas corrige las filas de fa a fb de A, la cobertura de r. Lo demás es memoria de trabajo; devuelve aux, que puede
 // haber crecido.
 func corregirFilas(ps []Polilinea, r IRect, fa, fb int, escala float32, cortes [][]corteLinea, aux []corteLinea, union, suma, A []float32, hondo bool) []corteLinea {
@@ -265,13 +380,25 @@ func corregirFilas(ps []Polilinea, r IRect, fa, fb int, escala float32, cortes [
 		yb := min(ya+bandaLineas, fb)
 		cortarLineas(ps, r, ya, (yb-ya)*lineasTrazo, lineasTrazo, escala, cortes)
 		for y := ya; y < yb; y++ {
-			clear(union)
-			clear(suma)
-			for _, c := range cortes[(y-ya)*lineasTrazo : (y-ya+1)*lineasTrazo] {
+			lineas := cortes[(y-ya)*lineasTrazo : (y-ya+1)*lineasTrazo]
+			doble := hondo
+			for k, c := range lineas {
 				if len(aux) < len(c) {
 					aux = make([]corteLinea, 2*len(c))
 				}
-				unirLinea(ordenarCortes(c, aux), escala, union, suma)
+				lineas[k] = ordenarCortes(c, aux)
+				if len(c) >= 512 && &lineas[k][0] == &aux[0] { // la ordenada se queda aux: hace falta otro
+					aux = nil
+				}
+				doble = doble || pasaDeUna(lineas[k])
+			}
+			if !doble {
+				continue // nada pisado en toda la fila
+			}
+			clear(union)
+			clear(suma)
+			for _, c := range lineas {
+				unirLinea(c, escala, union, suma)
 			}
 			if hondo {
 				for x := range w {
@@ -279,10 +406,14 @@ func corregirFilas(ps []Polilinea, r IRect, fa, fb int, escala float32, cortes [
 				}
 				continue
 			}
-			for x, a := range A[y*w:][:w] {
-				u, s := union[x]/lineasTrazo, suma[x]/lineasTrazo
-				if a > 0 && s-u > 1.0/1024 {
-					A[y*w+x] = max(0, min(a, a-min(s, 1)+u))
+			fila, us, ss := A[y*w:][:w], union[:w], suma[:w]
+			for x, u := range us {
+				s := ss[x]
+				if u == lineasTrazo || s-u <= lineasTrazo/1024.0 { // lleno o sin pisar
+					continue
+				}
+				if a := fila[x]; a > 0 {
+					fila[x] = max(0, min(a, a-min(s/lineasTrazo, 1)+u/lineasTrazo))
 				}
 			}
 		}

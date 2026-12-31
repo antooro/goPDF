@@ -2,6 +2,7 @@ package render
 
 import (
 	"math"
+	"math/rand"
 	"testing"
 )
 
@@ -12,9 +13,9 @@ func cobLineas(t *testing.T, tr *Trazado, m Matriz, e Estilo) []float64 {
 	l := NuevasLineas()
 	tinta := Trazar(tr, m, e, l, lim)
 	it := &Interprete{}
-	modo := it.modoTrazo(l)
+	modo := it.modoTrazo(l, lim)
 	a := make([]float64, 60*60)
-	if cov := coberturaPisada(l, lim, modo); cov != nil {
+	if cov := it.coberturaPisada(l, lim, modo); cov != nil {
 		for y := cov.R.Y0; y < cov.R.Y1; y++ {
 			for x := cov.R.X0; x < cov.R.X1; x++ {
 				a[y*60+x] = float64(cov.A[(y-cov.R.Y0)*cov.R.W()+x-cov.R.X0]) * tinta
@@ -175,4 +176,62 @@ func TestLineasValoresNoValidos(t *testing.T) {
 	igualesLineas(t, "remate 5", "6 w 1 J 5 J"+v, "6 w 1 J"+v)
 	igualesLineas(t, "remate -1", "6 w 2 J -1 J"+v, "6 w 2 J"+v)
 	igualesLineas(t, "unión 3", "6 w 1 j 3 j"+v, "6 w 1 j"+v)
+}
+
+// Las letras trazadas siguen las mismas reglas: guiones más finos que un píxel y lo que se pisa.
+func TestLineasLetras(t *testing.T) {
+	letra := func(p *Trazado, e Estilo) []float64 {
+		it := nuevoInterprete(nil, NuevoLienzo(IRect{0, 0, 60, 60}), Identidad, nil, nil, NuevasCaches(), IRect{0, 0, 60, 60})
+		it.gs.Estilo = e
+		a := make([]float64, 60*60)
+		cov := it.trazoLetra(p, Identidad, IRect{0, 0, 60, 60})
+		for i := range a {
+			if x, y := i%60, i/60; cov != nil && x >= cov.R.X0 && x < cov.R.X1 && y >= cov.R.Y0 && y < cov.R.Y1 {
+				a[i] = float64(cov.A[(y-cov.R.Y0)*cov.R.W()+x-cov.R.X0])
+			}
+		}
+		return a
+	}
+	a := letra(caminoLineas(10, 30, 50, 30), Estilo{Ancho: 6, Inglete: 10, Guiones: []float64{0.02, 0.02}})
+	if v := a[30*60+30]; math.Abs(v-0.5) > 0.05 {
+		t.Errorf("guiones de 0,02: cubre %.2f y debe ser 0,5", v)
+	}
+	a = letra(caminoLineas(10, 20.5, 50, 20.5, 10, 20.5), Estilo{Ancho: 0.4, Inglete: 10})
+	compararLineas(t, "letra ida y vuelta", a, exactaLineas(func(x, y float64) bool { return x > 10 && x < 50 && y > 20.3 && y < 20.7 }))
+}
+
+// Si puedePisarse dice que no, corregir lo pisado no cambia nada: se prueba con caminos al azar.
+func TestLineasPuedePisarse(t *testing.T) {
+	r := rand.New(rand.NewSource(4))
+	lim := IRect{0, 0, 60, 60}
+	no := 0
+	for i := range 4000 {
+		var p []float64
+		for range 2 + r.Intn(8) {
+			p = append(p, 5+r.Float64()*50, 5+r.Float64()*50)
+		}
+		tr := caminoLineas(p...)
+		if i%2 == 0 {
+			tr.Cerrar()
+		}
+		l := NuevasLineas()
+		Trazar(tr, Identidad, Estilo{Ancho: 0.3 + 3*r.Float64(), Inglete: 4, Join: i % 3, Cap: i / 3 % 3}, l, lim)
+		if l.pisa {
+			continue
+		}
+		no++
+		it := &Interprete{}
+		a, b := it.coberturaPisada(l, lim, modoNoNulo), it.coberturaPisada(l, lim, modoPisado)
+		if a == nil || b == nil {
+			continue
+		}
+		for k := range a.A {
+			if d := a.A[k] - b.A[k]; d > 0.2 {
+				t.Fatalf("camino %d: %v se pisa (%.2f de más) y no se ha visto", i, p, d)
+			}
+		}
+	}
+	if no < 200 {
+		t.Errorf("solo %d caminos sin pisarse: la prueba no mide nada", no)
+	}
 }

@@ -179,8 +179,9 @@ type Interprete struct {
 	trabajo   *atomic.Int64 // ver gastar
 	vistos    *sync.Map     // contenidos anidados que ya se han ejecutado
 	pisados   *atomic.Int64 // ver trazosolape.go
-	enTiras   bool          // ver bytesNivel
-	enGlifo   bool          // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
+	pisadoMem trabajoPisado
+	enTiras   bool // ver bytesNivel
+	enGlifo   bool // dentro de un glifo Type 3: sus mapas de bits no se ajustan a píxeles enteros
 	c         *Caches
 	txt       textoActivo
 	guardadas letrasGuardadas // ver letraspisadas.go
@@ -1101,7 +1102,7 @@ func (it *Interprete) coberturaTrazo() *Cobertura {
 	}
 	l := it.lineas.Reiniciar()
 	tinta := float32(Trazar(&it.tr, it.gs.CTM, it.gs.Estilo, l, lim))
-	cov := coberturaPisada(l, lim, it.modoTrazo(l))
+	cov := it.coberturaPisada(l, lim, it.modoTrazo(l, lim))
 	if cov != nil && tinta < 1 {
 		for i := range cov.A {
 			cov.A[i] *= tinta
@@ -1441,10 +1442,10 @@ func (it *Interprete) trazar() {
 	}
 	hondo := it.trazoHondo(l)
 	pisado, sePisa := []Polilinea(nil), hondo != nil
-	if !sePisa {
+	modo := it.modoTrazo(l, lim)
+	if !sePisa && modo != modoPisado {
 		pisado, sePisa = it.trazoPisado(l)
 	}
-	modo := it.modoTrazo(l)
 	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok && !sePisa {
 		if it.dest.encolarLineasT(l, lim, modo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec) {
 			return
@@ -1452,7 +1453,7 @@ func (it *Interprete) trazar() {
 	} else {
 		it.dest.vaciarCola()
 	}
-	cov := coberturaPisada(l, lim, modo)
+	cov := it.coberturaPisada(l, lim, modo)
 	if cov == nil {
 		return
 	}

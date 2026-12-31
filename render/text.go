@@ -1563,7 +1563,7 @@ func (it *Interprete) trazoLetra(tr *Trazado, m Matriz, lim IRect) *Cobertura {
 	}
 	l := NuevasLineas()
 	tinta := float32(Trazar(transformarTrazado(tr, m.Mul(inv)), it.gs.CTM, it.gs.Estilo, l, lim))
-	cov := coberturaPisada(l, lim, it.modoTrazo(l))
+	cov := it.coberturaPisada(l, lim, it.modoTrazo(l, lim))
 	if cov != nil && tinta < 1 { // guiones más finos que un píxel
 		for i := range cov.A {
 			cov.A[i] *= tinta
