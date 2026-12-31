@@ -1,7 +1,11 @@
 package render
 
 import (
+	"runtime"
 	"testing"
+	"time"
+
+	"gopdf/pdf"
 )
 
 const (
@@ -51,6 +55,8 @@ func TestPatronesCaza(t *testing.T) {
 		{"matriz singular", "", usarPat, []string{objFlujo(cabPat+"/Matrix [1 1 1 1 0 0]", celdaPat)}, []puntoRotos{{5, 95, blancoR}, {50, 50, blancoR}}},
 		// Un nombre que no está, o un patrón que no vale, deja el color que había.
 		{"patrón que falta", "", "/Pattern cs /P scn /Falta scn 0 0 100 100 re f", []string{objFlujo(cabPat, celdaPat)}, []puntoRotos{{5, 95, rojoR}, {15, 85, azulR}}},
+		{"patrón sin color al que le faltan componentes", "/ColorSpace << /C [/Pattern /DeviceRGB] >>", "/C cs 1 0 0 /P scn 0 1 /P scn 0 0 100 100 re f",
+			[]string{objFlujo("/PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 20 20] /XStep 20 /YStep 20", "0 0 10 10 re f")}, []puntoRotos{{5, 95, rojoR}, {15, 85, blancoR}}},
 		{"patrón sin sombreado", "", "/Pattern cs /P scn /Q scn 0 0 100 100 re f", []string{objFlujo(cabPat, celdaPat), "<< /PatternType 2 >>"}, []puntoRotos{{5, 95, rojoR}, {15, 85, azulR}}},
 		{"patrón de tipo 3", "", "/Pattern cs /P scn /Q scn 0 0 100 100 re f",
 			[]string{objFlujo(cabPat, celdaPat), objFlujo("/PatternType 3 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9", "0 1 0 rg 0 0 9 9 re f")},
@@ -77,5 +83,38 @@ func TestPatronesCazaPesoTeselas(t *testing.T) {
 	}
 	if n > maxPesoTeselas || len(c.teselas) == 0 {
 		t.Errorf("quedan %d MB en %d teselas", n>>20, len(c.teselas))
+	}
+}
+
+// Una celda muy sesgada se filtra con texeles de toda la tesela: una ampliación para todos los hilos, no una para cada uno.
+func TestPatronesCazaMemoriaSesgada(t *testing.T) {
+	b := pdfRotos(recursosPat(""), "", usarPat, objFlujo("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 .5 44] /XStep .5 /YStep 44 /Matrix [7.283 0 2.723 .0001 0 2]",
+		"1 0 0 rg 0 0 .3 44 re f 0 0 1 rg 0 0 .5 9 re f"))
+	var antes, tras runtime.MemStats
+	d, err := pdf.AbrirDatos(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := d.Pagina(1)
+	runtime.ReadMemStats(&antes)
+	DibujarPagina(d, p, 500, 500, NuevasCaches())
+	runtime.ReadMemStats(&tras)
+	if n := (tras.TotalAlloc - antes.TotalAlloc) >> 20; n > 400 {
+		t.Errorf("pide %d MB", n)
+	}
+}
+
+// Fundir las celdas con el fondo tiene un tope por página: patrones que se funden dentro de otros no la eternizan.
+func TestPatronesCazaTopeFundido(t *testing.T) {
+	gs := " /ExtGState << /G << /BM /Hue >> >>"
+	rec := func(n string) string { return "/Resources << /Pattern << /Q " + n + " 0 R >>" + gs + " >>" }
+	b := pdfRotos(recursosPat(""), "", usarPat+usarPat+usarPat,
+		objFlujo("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 60 60] /XStep 2 /YStep 2 "+rec("6"), "/G gs /Pattern cs /Q scn 0 0 60 60 re f"),
+		objFlujo("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 30 30] /XStep 3 /YStep 3 "+rec("7"), "/G gs /Pattern cs /Q scn 0 0 30 30 re f"),
+		objFlujo("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 5 /YStep 5 /Resources <<"+gs+" >>", "/G gs 1 0 0 rg 0 0 9 9 re f"))
+	ini := time.Now()
+	dibujarRotos(t, "hondos", b)
+	if s := time.Since(ini); s > 20*time.Second {
+		t.Error("tarda", s)
 	}
 }

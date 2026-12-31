@@ -26,6 +26,7 @@ const (
 	usoFundidos
 	usoNiveles
 	usoMascaras
+	usoPeso
 )
 
 func (c *Caches) uso(recursos pdf.Dict, que uint8, mirar func() int) int {
@@ -46,6 +47,29 @@ func (c *Caches) uso(recursos pdf.Dict, que uint8, mirar func() int) int {
 	}
 	c.usos[k] = valorUso{recursos, n}
 	c.mu.Unlock()
+	return n
+}
+
+// pesoDentro: octetos de los formularios y patrones que se pueden ejecutar desde esos recursos, más o menos. Un patrón pesa
+// más: hay que hacer su tesela, o sus celdas.
+func (it *Interprete) pesoDentro(recursos pdf.Dict) int {
+	return it.c.uso(recursos, usoPeso, func() int { return pesoDentro(it.doc, recursos, map[*pdf.Stream]bool{}) })
+}
+
+func pesoDentro(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) (n int) {
+	for _, k := range []pdf.Name{"XObject", "Pattern"} {
+		for _, v := range d.Dic(recursos[k]) {
+			s := d.Str(v)
+			if s == nil || vistos[s] || len(vistos) >= 1000 || d.Nombre(s.Dict["Subtype"]) == "Image" {
+				continue
+			}
+			vistos[s] = true
+			n += 4*len(s.Raw) + pesoDentro(d, d.Dic(s.Dict["Resources"]), vistos)
+			if k == "Pattern" {
+				n += 1 << 14
+			}
+		}
+	}
 	return n
 }
 

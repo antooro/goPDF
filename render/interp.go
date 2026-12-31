@@ -739,7 +739,6 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			if p == nil {
 				return // no está o no vale: sigue el color que había, como hacen los demás lectores
 			}
-			col.Patron = p
 			ops = ops[:len(ops)-1]
 			if pe.base != nil {
 				v := []float64{}
@@ -749,16 +748,15 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 					}
 				}
 				if len(v) < pe.base.N() {
-					if p := col.Patron; p != nil && p.Tipo != 2 {
-						if pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"])); pt == 2 {
-							col.Patron = nil // le falta el color
-						}
+					if pt, _ := pdf.Int(it.doc.Resolver(p.Dict["PaintType"])); p.Tipo == 2 || pt != 2 {
+						col.Patron = p // no le hace falta el color
 					}
 					return
 				}
 				col.C = v
 				col.r, col.g, col.b = conIntento(pe.base, gs.Intento).RGB(v)
 			}
+			col.Patron = p
 			return
 		}
 		// Búfer del intérprete, no de la pila: por la interfaz del espacio se escaparía, y serían 256 bytes

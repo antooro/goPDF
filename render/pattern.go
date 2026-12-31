@@ -889,25 +889,44 @@ func (f *fuenteTesela) filtrar() *tesela {
 		// Siempre en el mismo orden: el redondeo no puede depender del de un mapa.
 		slices.SortFunc(tomas, func(a, b toma) int { return a.dist - b.dist })
 		r := &tesela{w: t.w, h: t.h, px: make([]float32, len(t.px))}
+		// ampliar deja en amp las filas [y0, y0+n) con las de alrededor.
+		ampliar := func(amp []float32, y0, n int) {
+			for y := range n + 2*my {
+				fila := t.px[4*modEntero(int64(y0+y-my), t.h)*t.w:][:4*t.w]
+				o := amp[4*y*aw:][:4*aw]
+				for x := modEntero(int64(-mx), t.w); len(o) > 0; x = 0 {
+					o = o[copy(o, fila[4*x:]):]
+				}
+			}
+		}
+		// Por trozos que quepan en la caché, cada uno con sus filas de alrededor. Si con ellas ya es casi toda la tesela, una
+		// ampliación para todos: cada hilo con la suya serían gigas.
+		trozo := max(2*my, 32)
+		var entera []float32
+		if my > 32 && 8*my > t.h {
+			entera = tomarPix(4*aw*(t.h+2*my), false)
+			ampliar(entera, 0, t.h)
+		}
 		paralelo(0, t.h, t.w*t.h*len(tomas)/8, func(ya, yb int) {
-			// Por trozos que quepan en la caché, cada uno con sus filas de alrededor.
-			trozo := max(2*my, 32)
+			if entera != nil {
+				for y := ya; y < yb; y++ {
+					convolucionar(r.px[4*y*t.w:][:4*t.w], entera, 4*((y+my)*aw+mx), tomas)
+				}
+				return
+			}
 			amp := tomarPix(4*aw*(trozo+2*my), false)
 			for ; ya < yb; ya += trozo {
 				n := min(trozo, yb-ya)
-				for y := range n + 2*my {
-					fila := t.px[4*modEntero(int64(ya+y-my), t.h)*t.w:][:4*t.w]
-					o := amp[4*y*aw:][:4*aw]
-					for x := modEntero(int64(-mx), t.w); len(o) > 0; x = 0 {
-						o = o[copy(o, fila[4*x:]):]
-					}
-				}
+				ampliar(amp, ya, n)
 				for y := range n {
 					convolucionar(r.px[4*(ya+y)*t.w:][:4*t.w], amp, 4*((y+my)*aw+mx), tomas)
 				}
 			}
 			(&Lienzo{P: amp}).Liberar()
 		})
+		if entera != nil {
+			(&Lienzo{P: entera}).Liberar()
+		}
 		t.mu.Lock()
 		t.fina = r
 		t.mu.Unlock()
@@ -1252,9 +1271,12 @@ func (it *Interprete) patronConFondo(p *Patron, r IRect) bool {
 	}
 	// Lo que cuesta, en milmillonésimas de segundo.
 	k := float64(it.finuraConFondo())
+	if it.gs.Modo != FNormal {
+		k *= 1.5 // se dibuja dos veces
+	}
 	pix, veces := float64(r.W())*float64(r.H()), max(1, math.Abs((caja[2]-caja[0])*(caja[3]-caja[1]))/(xs*ys))
-	gasto := pix*k*k*20*veces + (pix/celda+1)*veces*(5e4+100*float64(len(it.c.contenido(it.doc, p.St))))
-	if it.fundido.Add(int64(min(gasto, maxFundido))) > maxFundido {
+	gasto := pix*k*k*40*veces + (pix/celda+1)*veces*(5e4+100*float64(len(it.c.contenido(it.doc, p.St))+it.pesoDentro(p.Recursos)))
+	if gasto > maxFundido || it.fundido.Add(int64(gasto)) > maxFundido {
 		it.salirDeBandas()
 		return false
 	}
@@ -1262,7 +1284,7 @@ func (it *Interprete) patronConFondo(p *Patron, r IRect) bool {
 }
 
 // maxFundido: lo que se gasta en una página, como mucho, en patrones que se funden con el fondo.
-const maxFundido = 1.5e9
+const maxFundido = 1e9
 
 // pintarPatronConFondo pinta p como el grupo no aislado que es, dentro de la cobertura.
 func (it *Interprete) pintarPatronConFondo(cov *Cobertura, p *Patron, col *Color, alfa float32) {
