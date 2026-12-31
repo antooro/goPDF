@@ -181,21 +181,25 @@ func gammaSRGB(v float64) float32 {
 }
 func (esCMYK) Inicial() []float64 { return []float64{0, 0, 0, 1} }
 
-// esLab: rango son los límites de a* y los de b*, y aRGB lleva de XYZ, con el blanco del espacio en (1, 1, 1), a sRGB lineal.
+// esLab: rango son los límites de L*, los de a* y los de b*, y aRGB lleva de XYZ, con el blanco del espacio en (1, 1, 1), a sRGB lineal.
 type esLab struct {
-	rango [4]float64
+	rango [6]float64
 	aRGB  [9]float64
 }
 
 func leerLab(d *pdf.Doc, p pdf.Dict) esLab {
-	e := esLab{rango: [4]float64{-100, 100, -100, 100}}
+	e := esLab{rango: [6]float64{0, 100, -100, 100, -100, 100}}
 	if r := d.Nums(p["Range"]); len(r) >= 4 {
-		e.rango = [4]float64{min(r[0], r[1]), max(r[0], r[1]), min(r[2], r[3]), max(r[2], r[3])}
+		copy(e.rango[2:], []float64{min(r[0], r[1]), max(r[0], r[1]), min(r[2], r[3]), max(r[2], r[3])})
 	}
 	w := [3]float64{0.9642, 1, 0.8249}
 	if v := d.Nums(p["WhitePoint"]); len(v) >= 3 && min(v[0], v[1], v[2]) > 0 {
 		copy(w[:], v)
 	}
+	return e.conBlanco(w)
+}
+
+func (e esLab) conBlanco(w [3]float64) esLab {
 	e.aRGB = blancoASRGB(w)
 	for i := range e.aRGB {
 		e.aRGB[i] *= w[i%3]
@@ -239,7 +243,7 @@ func por3(a, b [9]float64) (m [9]float64) {
 func (esLab) N() int { return 3 }
 func (e esLab) RGB(c []float64) (float32, float32, float32) {
 	// Lo que se sale del rango va al valor más cercano (8.6.5.4).
-	l, a, b := recortar(c[0], 0, 100), recortar(c[1], e.rango[0], e.rango[1]), recortar(c[2], e.rango[2], e.rango[3])
+	l, a, b := e.enRango(c[0], c[1], c[2])
 	fy := (l + 16) / 116
 	fx := fy + a/500
 	fz := fy - b/200
@@ -256,7 +260,13 @@ func (e esLab) RGB(c []float64) (float32, float32, float32) {
 
 // Inicial: ceros o, si no están en el rango, lo más cercano (8.6.8).
 func (e esLab) Inicial() []float64 {
-	return []float64{0, recortar(0, e.rango[0], e.rango[1]), recortar(0, e.rango[2], e.rango[3])}
+	l, a, b := e.enRango(0, 0, 0)
+	return []float64{l, a, b}
+}
+
+func (e *esLab) enRango(l, a, b float64) (float64, float64, float64) {
+	r := &e.rango
+	return recortar(l, r[0], r[1]), recortar(a, r[2], r[3]), recortar(b, r[4], r[5])
 }
 
 type esIndexado struct {
@@ -285,9 +295,9 @@ func (e *esIndexado) RGB(c []float64) (float32, float32, float32) {
 	if l, ok := e.base.(esLab); ok {
 		// Lab indexado: los bytes se escalan al rango.
 		r := &l.rango
-		comp[0] *= 100
-		comp[1] = r[0] + comp[1]*(r[1]-r[0])
-		comp[2] = r[2] + comp[2]*(r[3]-r[2])
+		for k := range 3 {
+			comp[k] = r[2*k] + comp[k]*(r[2*k+1]-r[2*k])
+		}
 	}
 	return e.base.RGB(comp[:n])
 }
@@ -512,9 +522,15 @@ func espacioValido(d *pdf.Doc, o any, recursos pdf.Dict, e EspacioColor) bool {
 	case "Separation", "DeviceN":
 		s, ok := e.(*esSeparacion)
 		return ok && (s.ninguno || s.f != nil && s.alt != nil && s.f.NumSalidas() >= s.alt.N())
+	case "ICCBased":
+		if len(a) < 2 || d.Str(a[1]) == nil {
+			return false
+		}
+		n, _ := pdf.Int(d.Resolver(d.Str(a[1]).Dict["N"]))
+		return n == 1 || n == 3 || n == 4
 	case "Indexed", "I":
 		return len(a) >= 4
-	case "DeviceGray", "G", "DeviceRGB", "RGB", "DeviceCMYK", "CMYK", "CalGray", "CalRGB", "CalCMYK", "Lab", "ICCBased", "Pattern":
+	case "DeviceGray", "G", "DeviceRGB", "RGB", "DeviceCMYK", "CMYK", "CalGray", "CalRGB", "CalCMYK", "Lab", "Pattern":
 		return true
 	}
 	return false

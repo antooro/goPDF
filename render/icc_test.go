@@ -111,7 +111,7 @@ func TestICCTabla(t *testing.T) {
 	for _, c := range []struct {
 		v []float64
 		q float32
-	}{{[]float64{0, 0, 0, 0}, 1}, {[]float64{1, 0, 0, 0}, 0}, {[]float64{0, 1, 0, 1}, 0}, {[]float64{0, 0, 0, 0.5}, 0.5}} {
+	}{{[]float64{0, 0, 0, 0}, 1}, {[]float64{1, 0, 0, 0}, 0}, {[]float64{0, 1, 0, 1}, 0}, {[]float64{0, 0, 0, 0.5}, 0.466}} {
 		if r, g, bl := e.RGB(c.v); absF(r-c.q) > 0.01 || absF(g-c.q) > 0.01 || absF(bl-c.q) > 0.01 {
 			t.Errorf("%v: sale %v %v %v y debe ser %v", c.v, r, g, bl, c.q)
 		}

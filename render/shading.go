@@ -39,7 +39,7 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 	}
 	t, _ := pdf.Int(d.Resolver(dic["ShadingType"]))
 	s := &Sombreado{Tipo: t, Dict: dic, St: st}
-	s.Esp = it.c.espacio(d, dic["ColorSpace"], it.recursos)
+	s.Esp = conIntento(it.c.espacio(d, dic["ColorSpace"], it.recursos), it.gs.Intento)
 	if s.Esp == nil || s.Esp.N() == 0 {
 		s.Esp = esRGB{}
 	}
@@ -506,6 +506,16 @@ func (g *fuenteGradiente) parametro(u, v float64) (float64, bool) {
 
 // ---------------------------------------------------------------- mallas
 
+// bitsValidos: las medidas que admite la norma en mallas y tablas, entre a y b (tablas 38 y 81 a 84). Con
+// otras los datos no se pueden interpretar.
+func bitsValidos(n, a, b int) bool {
+	switch n {
+	case 1, 2, 4, 8, 12, 16, 24, 32:
+		return a <= n && n <= b
+	}
+	return false
+}
+
 // lectorBits lee enteros de n bits de un stream de malla.
 type lectorBits struct {
 	b   []byte
@@ -568,7 +578,7 @@ func (it *Interprete) mallaEnLienzo(sh *Sombreado, ctm Matriz, lim IRect) *Lienz
 	if sh.St == nil {
 		return nil
 	}
-	k := mallaClave{sh.St, ctm, lim}
+	k := mallaClave{sh.St, ctm, lim, it.gs.Intento}
 	it.c.mu.Lock()
 	l, ok := it.c.mallas[k]
 	if ok && l != nil {
@@ -592,6 +602,8 @@ type mallaClave struct {
 	s   *pdf.Stream
 	ctm Matriz
 	lim IRect
+
+	intento uint8
 }
 
 func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Lienzo {
@@ -614,7 +626,10 @@ func (it *Interprete) mallaEnLienzoSin(sh *Sombreado, ctm Matriz, lim IRect) *Li
 	if sh.F != nil {
 		ncomp = 1
 	}
-	if len(dec) < 4+2*ncomp || bpc <= 0 || bpcomp <= 0 || ncomp > maxTintas || sh.Esp.N() > maxTintas || sh.F != nil && sh.F.NumSalidas() > maxTintas {
+	if !bitsValidos(bpc, 1, 32) || !bitsValidos(bpcomp, 1, 16) || sh.Tipo != 5 && !bitsValidos(bpf, 2, 8) {
+		return nil
+	}
+	if len(dec) < 4+2*ncomp || ncomp > maxTintas || sh.Esp.N() > maxTintas || sh.F != nil && sh.F.NumSalidas() > maxTintas {
 		return nil
 	}
 	maxC := math.Pow(2, float64(bpc)) - 1

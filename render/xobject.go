@@ -441,8 +441,8 @@ func (it *Interprete) estadoGrupo(ctm Matriz, rec *Recorte) Estado {
 func (it *Interprete) huellaHeredada() string {
 	g := it.gs
 	g.Estilo.fino = 0 // casi nunca importa, y separaría copias iguales
-	return fmt.Sprintf("%T%v%v%p|%T%v%v%p|%v|%p%v", g.Relleno.Esp, g.Relleno.C, [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b}, g.Relleno.Patron,
-		g.Trazo.Esp, g.Trazo.C, [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, g.Trazo.Patron, g.Estilo, g.Texto.Fuente, g.Texto.Tam)
+	return fmt.Sprintf("%T%v%v%p|%T%v%v%p|%v|%p%v|%d", g.Relleno.Esp, g.Relleno.C, [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b}, g.Relleno.Patron,
+		g.Trazo.Esp, g.Trazo.C, [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, g.Trazo.Patron, g.Estilo, g.Texto.Fuente, g.Texto.Tam, g.Intento)
 }
 
 // grupoRemuestreado dibuja un grupo aislado pequeño a partir de una copia hecha una sola vez a una escala

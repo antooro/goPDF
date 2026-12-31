@@ -236,7 +236,7 @@ func leerMuestreada(d *pdf.Doc, st *pdf.Stream, dom, rng []float64) Funcion {
 		return nil
 	}
 	bps, _ := pdf.Int(d.Resolver(dic["BitsPerSample"]))
-	if bps <= 0 || bps > 32 {
+	if !bitsValidos(bps, 1, 32) {
 		return nil
 	}
 	enc := d.Nums(dic["Encode"])

@@ -58,7 +58,7 @@ func codigoTrazado(n string) uint8 { return uint8(slices.Index(nombresOp, n)) }
 
 func init() {
 	for c, l := range map[claseOp][]string{
-		clNada:      {"Do", "sh", "i", "ri", "MP", "DP", "BX", "EX"},
+		clNada:      {"Do", "sh", "i", "MP", "DP", "BX", "EX"},
 		clTodo:      {"W", "W*", "BMC", "BDC", "EMC", "Tr", "d0", "d1"},
 		clTraza:     {"m", "l", "c", "v", "y", "h", "re"},
 		clAcaba:     {"b", "B", "b*", "B*", "f", "F", "f*", "n", "s", "S"},

@@ -784,7 +784,7 @@ func (it *Interprete) operadorNums(op uint8, v []float64) {
 	case numSC:
 		if col.Esp != nil {
 			if k := col.Esp.N(); k > 0 && n >= k {
-				col.fijar(col.Esp, v[n-k:])
+				it.fijarColor(col, v[n-k:])
 			}
 		}
 	case numF:

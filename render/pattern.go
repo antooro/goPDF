@@ -276,7 +276,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 			gs := estadoInicial(ctm, nil)
 			if pt == 2 {
 				gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(col.r), float64(col.g), float64(col.b)}}
-				gs.Relleno.actualizar()
+				gs.Relleno.actualizar(it.gs.Intento)
 				gs.Trazo = gs.Relleno
 			}
 			h := it.subinterprete(l, gs, p.Recursos)
@@ -1091,7 +1091,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 			gs := estadoInicial(ctm, rec)
 			if pt == 2 {
 				gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(col.r), float64(col.g), float64(col.b)}}
-				gs.Relleno.actualizar()
+				gs.Relleno.actualizar(it.gs.Intento)
 				gs.Trazo = gs.Relleno
 			}
 			h := it.subinterprete(dest, gs, p.Recursos)
