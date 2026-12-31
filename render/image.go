@@ -91,13 +91,18 @@ func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix, ven IRect
 	if mk == nil {
 		mk = d.Str(s.Dict["Mask"])
 	}
-	if mk != nil && g.rx == 1 && g.ry == 1 {
+	if mk != nil && (g.rx == 1 || g.ry == 1) {
 		mw, _ := pdf.Int(d.Resolver(mk.Dict["Width"]))
 		mh, _ := pdf.Int(d.Resolver(mk.Dict["Height"]))
-		if mw > w || mh > h {
+		funde := d.Resolver(mk.Dict["Interpolate"]) == true || d.Resolver(s.Dict["Interpolate"]) == true
+		if g.rx > 1 || g.ry > 1 {
+			if funde { // el eje sin reducir puede verse ampliado
+				g.mx, g.my = potenciaDeDos(fw), potenciaDeDos(fh)
+			}
+		} else if mw > w || mh > h {
 			// Potencias de dos, para que los usos de tamaño parecido compartan la imagen en la caché.
 			g.mx, g.my = potenciaDeDos(fw), potenciaDeDos(fh)
-		} else if d.Resolver(mk.Dict["Interpolate"]) == true || d.Resolver(s.Dict["Interpolate"]) == true {
+		} else if funde {
 			g.mx, g.my = potenciaDeDos(max(fw, float64(w/2+1))), potenciaDeDos(max(fh, float64(h/2+1))) // sin reducir la máscara más que ella
 		}
 	}
@@ -888,9 +893,15 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if m == nil {
 			return nil // con una máscara que no se entiende no se sabe qué parte se ve
 		}
-		if (m.suave && !esStencil) != img.suave && !img.exacta && g.mx > 0 && cx.entero() && cy.entero() {
-			// Una se ve como cuadros y la otra cambia poco a poco dentro de cada uno.
-			mw, mh := img.w*max(g.mx/img.w, 1), img.h*max(g.my/img.h, 1)
+		if (m.suave && !esStencil) != img.suave && !img.exacta && g.mx > 0 && (cx.entero() || cy.entero()) {
+			// Una se ve como cuadros y la otra cambia poco a poco dentro de cada uno. Un eje reducido se queda como está.
+			mw, mh := img.w, img.h
+			if cx.entero() {
+				mw *= max(g.mx/img.w, 1)
+			}
+			if cy.entero() {
+				mh *= max(g.my/img.h, 1)
+			}
 			if mw > maxMuestrasFundidas/mh {
 				k := math.Sqrt(maxMuestrasFundidas / float64(mw) / float64(mh))
 				mw, mh = img.w*max(int(float64(mw/img.w)*k), 1), img.h*max(int(float64(mh/img.h)*k), 1)

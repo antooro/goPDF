@@ -507,3 +507,13 @@ func TestImagenesMascaraFundidaEnUnEje(t *testing.T) {
 		}
 	}
 }
+
+// Una imagen sin /Interpolate reducida en un eje, con una máscara que sí lo pide: la máscara se funde también en el otro eje.
+func TestImagenesMascaraFundidaEnElEjeLibre(t *testing.T) {
+	p := pintaImagenes(t, "80 0 0 60 10 10 cm /I7 Do",
+		objImagen("/Width 2 /Height 500 /BitsPerComponent 8 /ColorSpace /DeviceGray /SMask 8 0 R", make([]byte, 1000)),
+		objImagen("/Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Interpolate true", []byte{0, 255, 0, 255}))
+	if a, b, c := p(40, 60)[0], p(50, 60)[0], p(60, 60)[0]; a < b+30 || b < c+30 || b < 100 || b > 155 {
+		t.Errorf("salen %d, %d y %d, y debe ir poco a poco", a, b, c)
+	}
+}
