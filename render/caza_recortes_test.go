@@ -183,3 +183,19 @@ type cruceRecortes struct {
 	x float64
 	v int
 }
+
+// Miles de curvas de millones de píxeles no se llevan toda la memoria: hay un tope de rectas por trazado.
+func TestRecortesCurvasGigantes(t *testing.T) {
+	var tr Trazado
+	for range 20000 {
+		tr.Mover(-1e7, 3)
+		tr.Curva(1e7, 9e6, -9e6, -1e7, 1e7, 50)
+	}
+	n := 0
+	for _, p := range tr.Aplanar(Identidad, tolAplanado) {
+		n += len(p.P) / 2
+	}
+	if n > 12<<20 {
+		t.Errorf("%d puntos", n)
+	}
+}

@@ -51,7 +51,9 @@ type arregloBorde struct {
 
 // comoMascara da la cobertura de un recorte para pintar con ella tal cual.
 func (rec *Cobertura) comoMascara() *Cobertura {
-	return &Cobertura{R: rec.R, A: rec.A, Fil: rec.Fil, retenida: rec.retenida, rec: rec}
+	c := &Cobertura{R: rec.R, A: rec.A, Fil: rec.Fil, rec: rec}
+	c.retenida.Store(rec.retenida.Load())
+	return c
 }
 
 func (rec *Cobertura) bordes() *fondoBorde {

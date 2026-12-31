@@ -678,9 +678,9 @@ func (rc *Recorte) pintado() bool {
 	return rc.lista.Load() != nil || rc.origen != nil && rc.origen.lista.Load() != nil
 }
 
-// esRect: el recorte es exactamente el rectángulo R.
+// esRect: el recorte es exactamente el rectángulo R. (Cov, lo último: en uno de varios hilos otro la puede estar poniendo.)
 func (rc *Recorte) esRect() bool {
-	return rc == nil || (rc.tr == nil && rc.Cov == nil && rc.marco == nil)
+	return rc == nil || (rc.tr == nil && rc.marco == nil && rc.Cov == nil)
 }
 
 // recortarTramos interseca el recorte con el trazado actual usando intervalos. Devuelve falso si el
