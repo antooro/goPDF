@@ -28,17 +28,12 @@ type recursosCompletos struct {
 
 // completar da los recursos con los que se ejecuta s, que usa it: los suyos, con lo que les falte y tenga quien lo usa.
 func (it *Interprete) completar(s *pdf.Stream, contenido []byte, recursos pdf.Dict) pdf.Dict {
-	it.c.mu.Lock()
-	faltan, ok := it.c.faltan[s]
-	it.c.mu.Unlock()
-	if !ok {
+	var faltan []nombreUsado
+	if v, ok := it.c.faltan.Load(s); ok {
+		faltan = v.([]nombreUsado)
+	} else {
 		faltan = nombresQueFaltan(it.doc, contenido, recursos)
-		it.c.mu.Lock()
-		if it.c.faltan == nil {
-			it.c.faltan = map[*pdf.Stream][]nombreUsado{}
-		}
-		it.c.faltan[s] = faltan
-		it.c.mu.Unlock()
+		it.c.faltan.Store(s, faltan)
 	}
 	if len(faltan) == 0 {
 		return recursos
@@ -103,9 +98,16 @@ func (it *Interprete) completar(s *pdf.Stream, contenido []byte, recursos pdf.Di
 	return todos
 }
 
+// nadaFalta dice si ya se sabe que s lo trae todo.
+func (it *Interprete) nadaFalta(s *pdf.Stream) bool {
+	v, ok := it.c.faltan.Load(s)
+	return ok && len(v.([]nombreUsado)) == 0
+}
+
 // nombresQueFaltan da los que b usa y no están en recursos.
 func nombresQueFaltan(d *pdf.Doc, b []byte, recursos pdf.Dict) (l []nombreUsado) {
-	vistos := map[string]bool{}
+	vistos := map[nombreUsado]bool{}
+	clases := map[pdf.Name]pdf.Dict{}
 	for i := 0; i < len(b); {
 		k := bytes.IndexByte(b[i:], '/')
 		if k < 0 {
@@ -144,12 +146,17 @@ func nombresQueFaltan(d *pdf.Doc, b []byte, recursos pdf.Dict) (l []nombreUsado)
 				continue
 			}
 		}
-		if vistos[string(copia)+string(b[op:j])] {
+		dic, ok := clases[clase]
+		if !ok {
+			dic = d.Dic(recursos[clase])
+			clases[clase] = dic
+		}
+		if dic[pdf.Name(copia)] != nil {
 			continue
 		}
-		vistos[string(copia)+string(b[op:j])] = true
-		if n := pdf.Name(copia); d.Dic(recursos[clase])[n] == nil {
-			l = append(l, nombreUsado{clase, n})
+		if u := (nombreUsado{clase, pdf.Name(copia)}); !vistos[u] {
+			vistos[u] = true
+			l = append(l, u)
 		}
 	}
 	return l

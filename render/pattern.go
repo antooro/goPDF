@@ -38,7 +38,7 @@ func (it *Interprete) patron(nombre pdf.Name) *Patron {
 		p.M = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
 	}
 	p.Recursos = d.Dic(dic["Resources"])
-	if p.Tipo == 1 && st != nil {
+	if p.Tipo == 1 && st != nil && !it.nadaFalta(st) {
 		p.Recursos = it.completar(st, it.c.contenido(d, st), p.Recursos)
 	}
 	if p.Recursos == nil {
