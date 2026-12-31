@@ -350,3 +350,23 @@ func TestLineasIngleteTrasCurva(t *testing.T) {
 	compararLineas(t, "curva y línea", cobLineas(t, tr, Identidad, fino), quiero)
 	compararLineas(t, "línea y curva", cobLineas(t, al, Identidad, fino), quiero)
 }
+
+// Guiones cuyos remates tapan los huecos: es la línea entera, sin que los bordes se saturen por pisarse muchos.
+func TestLineasGuionesTapados(t *testing.T) {
+	linea := caminoLineas(13.4, 25.2, 46, 27)
+	for _, c := range []struct {
+		cap int
+		g   []float64
+		que string
+	}{{2, []float64{0, 0.53}, "puntos cuadrados"}, {2, []float64{0.3, 0.3}, "guiones cuadrados"}, {1, []float64{0, 0.4}, "puntos redondos"}} {
+		a := cobLineas(t, linea, Identidad, Estilo{Ancho: 12, Cap: c.cap, Inglete: 10, Guiones: c.g})
+		b := cobLineas(t, linea, Identidad, Estilo{Ancho: 12, Cap: c.cap, Inglete: 10})
+		for y := range 60 {
+			for x := range 43 { // la punta depende de dónde caiga el último
+				if d := math.Abs(float64(a[y*60+x]) - float64(b[y*60+x])); d > 0.03 {
+					t.Fatalf("%s: en %d,%d cubre %.2f y debe ser %.2f", c.que, x, y, a[y*60+x], b[y*60+x])
+				}
+			}
+		}
+	}
+}

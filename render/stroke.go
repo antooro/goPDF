@@ -115,8 +115,15 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 			m := hw * max(2, e.Inglete)
 			ver = &Rect{v.X0 - m, v.Y0 - m, v.X1 + m, v.Y1 + m}
 		}
+		// Huecos que los remates tapan enteros, o casi (los redondos: menos de 0,02 píxeles de festón).
+		tapa := 0.0
+		if e.Cap == 2 && !pelo {
+			tapa = 2 * hw
+		} else if e.Cap == 1 && !pelo {
+			tapa = min(2*hw, math.Sqrt(8*hw*0.02/esc))
+		}
 		enteras := ps
-		ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, ver)
+		ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, tapa, hw, ver)
 		pisa = pisa || corto && (guionesPegados(e, 2*hw) || guionesEnEsquina(enteras, ps, 2*hw))
 	}
 	if pelo {
@@ -405,8 +412,10 @@ func tramoVisible(x0, y0, x1, y1 float64, r *Rect) (float64, float64) {
 	return a, b
 }
 
-// aplicarGuiones corta las polilíneas en guiones. Los que caen lejos de ver (si no es nil) no se hacen.
-func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate int, ver *Rect) []Polilinea {
+// aplicarGuiones corta las polilíneas en guiones. Los que caen lejos de ver (si no es nil) no se hacen, y los separados
+// por un hueco de hasta tapa en una misma recta, van en uno: decenas de remates pisados saturarían
+// los bordes. Salvo que los remates (de largo medio) que se quitan salgan de ella más que los que quedan.
+func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate int, tapa, medio float64, ver *Rect) []Polilinea {
 	var out []Polilinea
 	n := len(g)
 	if n%2 == 1 {
@@ -432,6 +441,7 @@ func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate int
 		restante := g[k] - f
 		on := k%2 == 0
 		var cur []float64
+		finSeg, finPos := -1, 0.0 // dónde acabó el último guion
 		if on {
 			cur = append(cur, pts[0], pts[1])
 		}
@@ -467,6 +477,12 @@ func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate int
 					cur = append(cur, x, y)
 					out = append(out, Polilinea{P: cur})
 					cur = nil
+					finSeg, finPos = i, pos
+				} else if finSeg == i && pos-finPos <= tapa && (pos >= medio || len(out[len(out)-1].P) == 4) &&
+					(finPos+medio <= lseg || pos+g[(k+1)%n] <= lseg) {
+					u := len(out) - 1
+					cur = out[u].P[:len(out[u].P)-2]
+					out = out[:u]
 				} else {
 					cur = append(cur[:0], x, y)
 				}
