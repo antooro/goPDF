@@ -471,3 +471,22 @@ func TestImagenesMascaraFinaDeMedidaImpar(t *testing.T) {
 		}
 	}
 }
+
+// Una imagen del doble de los píxeles, con una máscara igual y /Interpolate: el color de lo que no se ve no tiñe.
+func TestImagenesFundidaAlDoble(t *testing.T) {
+	color, mascara := make([]byte, 0, 3*128*128), make([]byte, 0, 128*128)
+	for y := range 128 {
+		for x := range 128 {
+			if (x+y)%2 == 0 {
+				color, mascara = append(color, 255, 0, 0), append(mascara, 255)
+			} else {
+				color, mascara = append(color, 0, 0, 0), append(mascara, 0)
+			}
+		}
+	}
+	p := pintaImagenes(t, "64 0 0 64 10 10 cm /I7 Do", objImagen("/Width 128 /Height 128 /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 8 0 R", color),
+		objImagen("/Width 128 /Height 128 /BitsPerComponent 8 /ColorSpace /DeviceGray /Interpolate true", mascara))
+	if c := p(40, 60); c[0] < 250 {
+		t.Errorf("sale teñido: %v", c)
+	}
+}

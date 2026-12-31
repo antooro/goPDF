@@ -92,8 +92,14 @@ func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix, ven IRect
 		mk = d.Str(s.Dict["Mask"])
 	}
 	if mk != nil && g.rx == 1 && g.ry == 1 {
-		// Potencias de dos, para que los usos de tamaño parecido compartan la imagen en la caché.
-		g.mx, g.my = potenciaDeDos(fw), potenciaDeDos(fh)
+		mw, _ := pdf.Int(d.Resolver(mk.Dict["Width"]))
+		mh, _ := pdf.Int(d.Resolver(mk.Dict["Height"]))
+		if mw > w || mh > h {
+			// Potencias de dos, para que los usos de tamaño parecido compartan la imagen en la caché.
+			g.mx, g.my = potenciaDeDos(fw), potenciaDeDos(fh)
+		} else if d.Resolver(mk.Dict["Interpolate"]) == true || d.Resolver(s.Dict["Interpolate"]) == true {
+			g.mx, g.my = potenciaDeDos(max(fw, float64(w/2+1))), potenciaDeDos(max(fh, float64(h/2+1))) // sin reducir la máscara más que ella
+		}
 	}
 	if inv, ok := exacta.Inversa(); ok {
 		if ge, ok := rejillaExacta(w, h, exacta, inv, pix, ladoExacta); ok {
@@ -1102,8 +1108,8 @@ func aplicarMascaraImagen(img, m *imagenDec, esStencil bool, notaX, notaY int) {
 	libreX, libreY := img.cx.entero(), img.cy.entero()
 	if !img.exacta && !m.exacta && (libreX && m.w != img.w || libreY && m.h != img.h) {
 		// Si la máscara es más fina que la imagen, se pasa la imagen a su resolución para no perder el contorno. Si son
-		// pequeñas, a la primera en la que caben justas las muestras de las dos, que se verán grandes; pero no a más de las que se
-		// notan, que habría que volver a reducir. Un eje reducido se queda como está.
+		// pequeñas, a la primera en la que caben justas las muestras de las dos, que se verán grandes; pero no si una ya es tan fina
+		// como los píxeles, que habría que volver a reducir. Un eje reducido se queda como está.
 		medidas := func(f func(a, b, nota int) int) (w, h int) {
 			if w, h = img.w, img.h; libreX {
 				w = f(w, m.w, notaX)
@@ -1114,10 +1120,10 @@ func aplicarMascaraImagen(img, m *imagenDec, esStencil bool, notaX, notaY int) {
 			return w, h
 		}
 		w, h := medidas(func(a, b, nota int) int {
-			if n := comunMultiplo(a, b); n <= nota || nota == 0 {
+			if n := max(a, b); nota > 0 && n > nota/2 {
 				return n
 			}
-			return max(a, b)
+			return comunMultiplo(a, b)
 		})
 		if w > maxMuestrasJustas/h {
 			w, h = medidas(func(a, b, _ int) int { return max(a, b) })
