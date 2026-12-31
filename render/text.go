@@ -205,6 +205,12 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 	}
 	sub := d.Nombre(fd["Subtype"])
 	base := string(d.Nombre(fd["BaseFont"]))
+	if sub == "Type0" && len(d.Arr(fd["DescendantFonts"])) == 0 {
+		enc := d.Resolver(fd["Encoding"])
+		if _, ok := enc.(pdf.Dict); ok || enc == pdf.Name("WinAnsiEncoding") || enc == pdf.Name("MacRomanEncoding") {
+			sub = "Type1" // dice ser compuesta, pero todo lo demás es de una simple
+		}
+	}
 	switch sub {
 	case "Type0":
 		f.tipo = 1
@@ -1134,10 +1140,8 @@ func (it *Interprete) operadorTexto(op string, ops []operando) {
 			ts.Ts = v[0]
 		}
 	case "Tr":
-		if v := num(1); v != nil {
-			if m := int(v[0]); m >= 0 && m <= 7 { // los demás no existen: se queda el que había
-				ts.Tr = m
-			}
+		if v := num(1); v != nil && v[0] >= 0 && v[0] < 8 {
+			ts.Tr = int(v[0])
 		}
 	case "Tf":
 		if len(ops) >= 2 && ops[len(ops)-2].t == tNombre {

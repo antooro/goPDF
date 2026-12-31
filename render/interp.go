@@ -108,6 +108,7 @@ type Estado struct {
 	recPropio bool // en la pila: el recorte no estaba compartido antes de este q
 	// recCortado: el recorte solo está compartido por haber empezado un trozo (ver interpar.go).
 	recCortado bool
+	sinGuardar int // los q que no han cabido en la pila (ver maxPila): a cada uno le toca su Q
 	CTM        Matriz
 	Rec        *Recorte
 	Relleno    Color
@@ -232,9 +233,12 @@ type Interprete struct {
 	soloEstado     bool
 	recorteCortado bool // se ha estrechado un recorte con recCortado
 	// colorFijo: dentro de un glifo Type 3 que empieza con d1, o de un patrón sin color, los colores no cuentan.
-	colorFijo bool
-	prefijo   []*parteTrazado
-	reinicios int // trazados acabados (finTrazado)
+	colorFijo   bool
+	prefijo     []*parteTrazado
+	reinicios   int                   // trazados acabados (finTrazado)
+	gastoCampos int                   // ver maxCampos
+	letrasCampo map[string]letraCampo // ver ampliar
+	sinEI       *byte                 // el último octeto del contenido en el que ya no queda ningún EI (ver imagenEnLinea)
 }
 
 func (it *Interprete) base() Matriz {
@@ -808,20 +812,20 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 			it.tr.Mover(v[0], v[1])
 		}
 	case "l":
-		if v := a(2); v != nil {
+		if v := a(2); v != nil && it.tr.hay { // sin punto actual no hay línea
 			it.tr.Linea(v[0], v[1])
 		}
 	case "c":
-		if v := a(6); v != nil {
+		if v := a(6); v != nil && it.tr.hay {
 			it.tr.Curva(v[0], v[1], v[2], v[3], v[4], v[5])
 		}
 	case "v":
-		if v := a(4); v != nil {
+		if v := a(4); v != nil && it.tr.hay {
 			x, y, _ := it.tr.Actual()
 			it.tr.Curva(x, y, v[0], v[1], v[2], v[3])
 		}
 	case "y":
-		if v := a(4); v != nil {
+		if v := a(4); v != nil && it.tr.hay {
 			it.tr.Curva(v[0], v[1], v[2], v[3], v[2], v[3])
 		}
 	case "h":
@@ -869,14 +873,18 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 		if marcado {
 			gs.Rec.compartido = true
 		}
-		if len(it.pila) < 4096 {
+		if len(it.pila) < maxPila && (!it.enTrozos || len(it.pila) < maxPilaTrozos) {
 			it.pila = append(it.pila, *gs)
 			it.pila[len(it.pila)-1].recPropio = marcado || gs.recCortado
 			gs.recCortado = false
 			// (Los guiones se comparten: nadie cambia una lista ya puesta, d y gs ponen otra.)
+		} else {
+			gs.sinGuardar++
 		}
 	case "Q":
-		if len(it.pila) > 0 {
+		if gs.sinGuardar > 0 {
+			gs.sinGuardar--
+		} else if len(it.pila) > 0 {
 			it.gs = it.pila[len(it.pila)-1]
 			it.pila = it.pila[:len(it.pila)-1]
 			// El recorte solo era de dos por este q: vuelve a ser de uno.
@@ -899,15 +907,15 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 			gs.Estilo.Ancho = math.Abs(v[0])
 		}
 	case "J":
-		if v := a(1); v != nil {
+		if v := a(1); v != nil && ceroUnoDos(v[0]) {
 			gs.Estilo.Cap = int(v[0])
 		}
 	case "j":
-		if v := a(1); v != nil {
+		if v := a(1); v != nil && ceroUnoDos(v[0]) {
 			gs.Estilo.Join = int(v[0])
 		}
 	case "M":
-		if v := a(1); v != nil {
+		if v := a(1); v != nil && v[0] >= 0 {
 			gs.Estilo.Inglete = v[0]
 		}
 	case "d":
@@ -922,7 +930,7 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 			for _, x := range arr {
 				f, _ := pdf.Num(x)
 				if f < 0 {
-					f = 0
+					return // no puede ser: el operador no vale
 				}
 				if f != 0 {
 					todosCero = false
@@ -962,7 +970,7 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	case "BT", "ET", "Tc", "Tw", "Tz", "TL", "Tf", "Tr", "Ts", "Td", "TD", "Tm", "T*", "Tj", "TJ", "'", "\"":
 		it.operadorTexto(string(op), ops)
 	case "d0", "d1":
-		it.colorFijo = string(op) == "d1"
+		it.colorFijo = string(op) == "d1" && it.enGlifo // fuera de un glifo no dice nada
 		it.operadorTexto(string(op), ops)
 	// ------------------------------------------------ contenido marcado
 	case "BMC", "BDC", "EMC":
@@ -970,10 +978,19 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 	}
 }
 
+// maxPila: estados guardados como mucho; maxPilaTrozos, en un contenido que se interpreta por trozos, donde cada uno se lleva
+// una copia.
+const (
+	maxPila       = 1 << 18
+	maxPilaTrozos = 1 << 13
+)
+
 func (it *Interprete) finTrazado() {
 	if it.recPend != 0 {
-		it.materializar()
-		it.recortar(it.recPend == 2)
+		if it.tr.hay { // sin trazado no se recorta nada
+			it.materializar()
+			it.recortar(it.recPend == 2)
+		}
 		it.recPend = 0
 	}
 	it.tr.Reset()
@@ -1794,21 +1811,24 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 				gs.Estilo.Ancho = math.Abs(f)
 			}
 		case "LC":
-			if f, ok := d.Num(v); ok {
+			if f, ok := d.Num(v); ok && ceroUnoDos(f) {
 				gs.Estilo.Cap = int(f)
 			}
 		case "LJ":
-			if f, ok := d.Num(v); ok {
+			if f, ok := d.Num(v); ok && ceroUnoDos(f) {
 				gs.Estilo.Join = int(f)
 			}
 		case "ML":
-			if f, ok := d.Num(v); ok {
+			if f, ok := d.Num(v); ok && f >= 0 {
 				gs.Estilo.Inglete = f
 			}
 		case "D":
 			arr := d.Arr(v)
 			if len(arr) == 2 {
 				g := d.Nums(arr[0])
+				if slices.ContainsFunc(g, func(x float64) bool { return x < 0 }) {
+					continue
+				}
 				f, _ := d.Num(arr[1])
 				gs.Estilo.Guiones = g
 				gs.Estilo.Fase = f
@@ -2040,3 +2060,6 @@ func unaVuelta(p []float64) bool {
 	}
 	return math.Abs(math.Abs(total)-2*math.Pi) < 1e-6
 }
+
+// ceroUnoDos: los únicos remates y uniones que hay (8.4.3.3 y 8.4.3.4). Con otro valor se queda el que había.
+func ceroUnoDos(v float64) bool { return v == 0 || v == 1 || v == 2 }

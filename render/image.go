@@ -636,6 +636,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		l.n = (w*n*bpc + 7) / 8
 		r, enMemoria, bitsJB = l, nil, nil
 	}
+	if w <= 0 || h <= 0 { // un JPEG o JPEG 2000 que dice medir cero
+		return nil
+	}
 	pal, indexado := esp.(*esIndexado)
 	if sep, ok := esp.(*esSeparacion); !esMascara && (ok && sep.ninguno || indexado && sinColor(pal.base)) {
 		return nil // la separación /None no deja nada (8.6.6.4)
@@ -1299,6 +1302,9 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			i += 2
 			break
 		}
+		if i >= len(b) {
+			break
+		}
 		if b[i] != '/' {
 			i++
 			continue
@@ -1316,7 +1322,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 	} else if i < len(b) && pdf.EsBlanco(b[i]) {
 		i++
 	}
-	ini := i
+	ini := min(i, len(b))
 	// Fin: "EI" rodeado de blancos.
 	fin := -1
 	desde := ini
@@ -1332,6 +1338,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			desde = ini + k + 2 // en un JPEG, después de su marca de fin
 		}
 	}
+	sinEI := -1 // dónde acaban los datos, para cuando falta el EI
 	// acabaEn: los datos ocupan k octetos si tras ellos está el EI. Dentro puede haber cualquier cosa, también un «EI».
 	acabaEn := func(k int) bool {
 		if k < 0 || k > len(b)-ini {
@@ -1352,8 +1359,9 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 	if !ok || !acabaEn(largo) {
 		n = it.largoEnLinea(dic)
 	}
-	if filtro == nil && fin < 0 {
-		acabaEn(n) // sin filtro se sabe cuánto ocupan
+	if filtro == nil && fin < 0 && n >= 0 {
+		sinEI = min(ini+n, len(b)) // sin filtro se sabe cuánto ocupan
+		acabaEn(n)
 	}
 	parms := dic["DP"]
 	if parms == nil {
@@ -1368,7 +1376,14 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 	if f, _ := abreviaturaFiltro(filtro).(pdf.Name); f != "" && n >= 0 && fin < 0 {
 		// Los datos codificados dicen dónde acaban.
 		p, _ := parms.(pdf.Dict)
-		acabaEn(pdf.FinFiltro(f, p, b[ini:], 2*n+1<<16))
+		if k := pdf.FinFiltro(f, p, b[ini:], 2*n+1<<16); k > 0 {
+			sinEI = ini + k
+			acabaEn(k)
+		}
+	}
+	// Si ya se ha buscado un EI hasta el final de este contenido y no estaba, tampoco está más adelante.
+	if fin < 0 && len(b) > 0 && it.sinEI == &b[len(b)-1] {
+		desde = len(b)
 	}
 	for k := desde; fin < 0 && k+1 < len(b); k++ {
 		if b[k] == 'E' && b[k+1] == 'I' && (k == desde || pdf.EsBlanco(b[k-1])) && (k+2 >= len(b) || pdf.EsBlanco(b[k+2])) && esContenido(b[k+2:]) {
@@ -1382,8 +1397,15 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			fin = k
 		}
 	}
+	sigue := fin + 2
 	if fin < 0 {
-		return len(b)
+		if len(b) > 0 {
+			it.sinEI = &b[len(b)-1]
+		}
+		if sinEI < 0 {
+			return len(b)
+		}
+		fin, sigue = sinEI, sinEI
 	}
 	datos := b[ini:fin]
 	// Filtros abreviados.
@@ -1414,7 +1436,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			it.dibujarImagen(img, ctm, ctm, lim, pix)
 		}
 	}
-	return fin + 2
+	return sigue
 }
 
 // esContenido: lo que sigue a un EI parece contenido y no los datos de la imagen, donde EI puede salir por azar.

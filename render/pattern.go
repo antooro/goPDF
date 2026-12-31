@@ -115,7 +115,18 @@ func (it *Interprete) fuentePatron(p *Patron, col *Color, r IRect) Fuente {
 	sx := math.Hypot(D[0], D[1]) * xs
 	sy := math.Hypot(D[2], D[3]) * ys
 	if celdaEnorme(sx, sy) {
-		return nil // demasiado grande: se dibuja celda a celda
+		zona := r
+		if it.enBandas != nil {
+			zona = it.pagina // todas las bandas tienen que hacer lo mismo
+		}
+		if !demasiadasCeldas(D, caja, xs, ys, zona) || !(sx*sy < 1e300) {
+			return nil // demasiado grande: se dibuja celda a celda
+		}
+		// Larguísima y muy sesgada: asoman miles. Va con una tesela de menos detalle por ese lado.
+		sx, sy = min(sx, 2048), min(sy, 2048)
+		if a := sx * sy; a > 1<<21 {
+			sx, sy = sx*math.Sqrt((1<<21)/a), sy*math.Sqrt((1<<21)/a)
+		}
 	}
 	t := it.teselaPatron(p, D, col, bx0, by0, xs, ys, sx, sy)
 	if t == nil {
@@ -336,7 +347,7 @@ func (it *Interprete) mejorDirecto(p *Patron, r IRect) bool {
 	xs, _ := it.doc.Num(p.Dict["XStep"])
 	ys, _ := it.doc.Num(p.Dict["YStep"])
 	sx, sy := math.Hypot(D[0], D[1])*math.Abs(xs), math.Hypot(D[2], D[3])*math.Abs(ys)
-	if !celdaDirecta(D, sx, sy) {
+	if !celdaDirecta(D, sx, sy) || demasiadasCeldas(D, it.doc.Nums(p.Dict["BBox"]), math.Abs(xs), math.Abs(ys), it.pagina) {
 		return false
 	}
 	celdas := float64(r.W()) * float64(r.H()) / (sx * sy)
@@ -735,6 +746,10 @@ func (f *fuenteTesela) filaFina(y, x0, x1 int, out []float32) {
 	W, H := float64(t.w), float64(t.h)
 	du, dv := m[0]/f.xs*W/float64(n), m[1]/f.ys*H/float64(n)
 	eu, ev := m[2]/f.xs*W/float64(n), m[3]/f.ys*H/float64(n)
+	// Con una matriz muy sesgada de una muestra a otra pasan muchas teselas; como se repite, basta con lo que sobra.
+	if max(math.Abs(du), math.Abs(eu)) >= W || max(math.Abs(dv), math.Abs(ev)) >= H {
+		du, dv, eu, ev = math.Remainder(du, W), math.Remainder(dv, H), math.Remainder(eu, W), math.Remainder(ev, H)
+	}
 	c, medio := 0.5/float64(n), 0.5
 	if f.filtrada != nil {
 		if n%2 == 0 {
@@ -780,8 +795,20 @@ func (f *fuenteTesela) filtrar() *tesela {
 			medio = 0.5
 		}
 		// La tesela lleva un margen que la repite, para no mirar los bordes en cada muestra.
-		mg := int(math.Ceil(c*max(math.Abs(du)+math.Abs(eu), math.Abs(dv)+math.Abs(ev)))) + 3
-		aw := t.w + 2*mg
+		// Si pasa de una tesela, las muestras se llevan a la de al lado.
+		margen := func(d float64, n int) (int, bool) {
+			if !(d <= float64(n)) {
+				return n/2 + 3, true
+			}
+			return int(math.Ceil(d)) + 3, false
+		}
+		mx, lejosX := margen(c*(math.Abs(du)+math.Abs(eu)), t.w)
+		my, lejosY := margen(c*(math.Abs(dv)+math.Abs(ev)), t.h)
+		if !lejosX && !lejosY {
+			mx = max(mx, my)
+			my = mx
+		}
+		aw := t.w + 2*mx
 		// Todas las muestras, interpoladas, son una sola suma con pesos de los texeles de alrededor.
 		pesos := map[[2]int]float32{}
 		for k := range n * n {
@@ -789,6 +816,12 @@ func (f *fuenteTesela) filtrar() *tesela {
 			u, v := medio+ki*du+kj*eu, medio+ki*dv+kj*ev
 			fu, fv := math.Floor(u), math.Floor(v)
 			i, j, x, y := int(fu), int(fv), float32(u-fu), float32(v-fv)
+			if lejosX {
+				i = modEntero(int64(i)+int64(t.w/2), t.w) - t.w/2
+			}
+			if lejosY {
+				j = modEntero(int64(j)+int64(t.h/2), t.h) - t.h/2
+			}
 			q := 1 / float32(n*n)
 			pesos[[2]int{j, i}] += (1 - x) * (1 - y) * q
 			pesos[[2]int{j, i + 1}] += x * (1 - y) * q
@@ -826,19 +859,19 @@ func (f *fuenteTesela) filtrar() *tesela {
 		r := &tesela{w: t.w, h: t.h, px: make([]float32, len(t.px))}
 		paralelo(0, t.h, t.w*t.h*len(tomas)/8, func(ya, yb int) {
 			// Por trozos que quepan en la caché, cada uno con sus filas de alrededor.
-			trozo := max(2*mg, 32)
-			amp := tomarPix(4*aw*(trozo+2*mg), false)
+			trozo := max(2*my, 32)
+			amp := tomarPix(4*aw*(trozo+2*my), false)
 			for ; ya < yb; ya += trozo {
 				n := min(trozo, yb-ya)
-				for y := range n + 2*mg {
-					fila := t.px[4*modEntero(int64(ya+y-mg), t.h)*t.w:][:4*t.w]
+				for y := range n + 2*my {
+					fila := t.px[4*modEntero(int64(ya+y-my), t.h)*t.w:][:4*t.w]
 					o := amp[4*y*aw:][:4*aw]
-					for x := modEntero(int64(-mg), t.w); len(o) > 0; x = 0 {
+					for x := modEntero(int64(-mx), t.w); len(o) > 0; x = 0 {
 						o = o[copy(o, fila[4*x:]):]
 					}
 				}
 				for y := range n {
-					convolucionar(r.px[4*(ya+y)*t.w:][:4*t.w], amp, 4*((y+mg)*aw+mg), tomas)
+					convolucionar(r.px[4*(ya+y)*t.w:][:4*t.w], amp, 4*((y+my)*aw+mx), tomas)
 				}
 			}
 			(&Lienzo{P: amp}).Liberar()
@@ -1027,6 +1060,26 @@ func (l *Lienzo) unirJuntas(js []junta, fondo [][4]float32) {
 	}
 }
 
+// maxCeldasDirectas: celdas que se dibujan una a una como mucho.
+const maxCeldasDirectas = 4096
+
+// celdasVisibles da entre qué celdas, por cada eje, se puede ver algo en r. cb es la /BBox.
+func celdasVisibles(inv Matriz, cb Rect, xs, ys float64, r IRect) (i0, i1, j0, j1 float64) {
+	vis := Rect{float64(r.X0), float64(r.Y0), float64(r.X1), float64(r.Y1)}.Transformar(inv)
+	return math.Floor((vis.X0 - cb.X1) / xs), math.Ceil((vis.X1 - cb.X0) / xs), math.Floor((vis.Y0 - cb.Y1) / ys), math.Ceil((vis.Y1 - cb.Y0) / ys)
+}
+
+// demasiadasCeldas dice si en r asoman más de las que se dibujan una a una.
+func demasiadasCeldas(D Matriz, caja []float64, xs, ys float64, r IRect) bool {
+	inv, ok := D.Inversa()
+	if !ok || len(caja) < 4 {
+		return false
+	}
+	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
+	i0, i1, j0, j1 := celdasVisibles(inv, cb, xs, ys, r)
+	return (i1-i0)*(j1-j0) > maxCeldasDirectas
+}
+
 // pintarPatronDirecto dibuja un patrón de celdas enormes celda a celda, dentro de la cobertura.
 func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color, alfa float32) {
 	if p.Tipo != 1 || !it.entrar(p.St) {
@@ -1047,11 +1100,11 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	}
 	xs, ys = math.Abs(xs), math.Abs(ys)
 	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
-	// Zona visible en el espacio del patrón.
-	vis := Rect{float64(cov.R.X0), float64(cov.R.Y0), float64(cov.R.X1), float64(cov.R.Y1)}.Transformar(inv)
-	fi0, fi1 := math.Floor((vis.X0-cb.X1)/xs), math.Ceil((vis.X1-cb.X0)/xs)
-	fj0, fj1 := math.Floor((vis.Y0-cb.Y1)/ys), math.Ceil((vis.Y1-cb.Y0)/ys)
-	if !((fi1-fi0)*(fj1-fj0) <= 4096) || fi1 < fi0 || fj1 < fj0 {
+	fi0, fi1, fj0, fj1 := celdasVisibles(inv, cb, xs, ys, cov.R)
+	if !((fi1-fi0)*(fj1-fj0) <= maxCeldasDirectas) || fi1 < fi0 || fj1 < fj0 {
+		return
+	}
+	if max(-fi0, fi1, -fj0, fj1) > 1<<52 { // tan lejos del origen que contar celdas no avanza
 		return
 	}
 	i0, i1, j0, j1 := int(fi0), int(fi1), int(fj0), int(fj1)

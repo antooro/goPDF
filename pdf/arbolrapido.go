@@ -14,24 +14,11 @@ func (d *Doc) bytesObj(n int) ([]byte, int, bool) {
 	e := d.xref[n]
 	switch e.tipo {
 	case 1:
-		b := d.Datos
-		i := int(e.off)
-		if i < 0 || i >= len(b) {
+		num, _, j, ok := d.cabeceraObj(int(e.off))
+		if !ok || num != n {
 			return nil, 0, false
 		}
-		_, j, ok := LeerNumero(b, SaltarBlancos(b, i))
-		if !ok {
-			return nil, 0, false
-		}
-		_, j, ok = LeerNumero(b, SaltarBlancos(b, j))
-		if !ok {
-			return nil, 0, false
-		}
-		j = SaltarBlancos(b, j)
-		if j+3 > len(b) || string(b[j:j+3]) != "obj" {
-			return nil, 0, false
-		}
-		return b, j + 3, true
+		return d.Datos, j + 3, true
 	case 4:
 		return d.stmDir[e.off].datos, int(e.idx), true
 	case 2:
@@ -306,6 +293,9 @@ func leerInfoEn(b []byte, i int, info *infoNodo) bool {
 		}
 		j := saltarNombre(b, i)
 		clave := b[i+1 : j]
+		if bytes.IndexByte(clave, '#') >= 0 {
+			return false // escrita con #xx: que la lea el camino normal
+		}
 		v := SaltarBlancos(b, j)
 		fin := saltarValor(b, v)
 		if fin < 0 {
@@ -319,6 +309,8 @@ func leerInfoEn(b []byte, i int, info *infoNodo) bool {
 				info.tipo = 'P'
 			case "/Pages":
 				info.tipo = 'N'
+			default:
+				return false
 			}
 		case "Count":
 			cc, _, ok := leerEntero(b, v)
@@ -328,7 +320,7 @@ func leerInfoEn(b []byte, i int, info *infoNodo) bool {
 			}
 			info.count, info.hayCount = cc, true
 		case "Kids":
-			info.tieneKid = true
+			info.tieneKid, info.kids = true, info.kids[:0]
 			if b[v] != '[' {
 				return false
 			}
@@ -377,13 +369,13 @@ func (d *Doc) paginaRapida(n int) (*Pagina, bool) {
 	vistos := 0
 	for {
 		vistos++
-		if vistos > 50_000_000 {
+		if vistos > len(d.xref) { // cíclico
 			return nil, false
 		}
 		if info.heredado {
 			conAtributos = append(conAtributos, cur)
 		}
-		if !info.tieneKid || info.tipo == 'P' {
+		if !info.tieneKid {
 			if k != 0 {
 				return nil, false
 			}
@@ -397,7 +389,7 @@ func (d *Doc) paginaRapida(n int) (*Pagina, bool) {
 				return nil, false
 			}
 			cu := 1
-			if kid.tieneKid && kid.tipo != 'P' {
+			if kid.tieneKid {
 				if !kid.hayCount {
 					return nil, false
 				}
@@ -414,13 +406,10 @@ func (d *Doc) paginaRapida(n int) (*Pagina, bool) {
 			if !d.infoNodo(kn, &kid) {
 				return nil, false
 			}
-			esHoja := !kid.tieneKid
-			if kid.tipo == 'P' {
-				esHoja = true
-			} else if kid.tipo == 'N' {
-				esHoja = false
-			}
-			if esHoja {
+			if !kid.tieneKid {
+				if kid.tipo == 'N' {
+					return nil, false // un nodo sin hijos
+				}
 				if k == 0 {
 					sig = kn
 					break

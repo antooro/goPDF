@@ -86,7 +86,7 @@ func aparienciaPropia(d *pdf.Doc, a pdf.Dict) *pdf.Stream {
 	case "Highlight", "Underline", "StrikeOut", "Squiggly":
 		q := d.Nums(a["QuadPoints"])
 		if len(q) < 8 {
-			q = []float64{r[0], r[3], r[2], r[3], r[0], r[1], r[2], r[1]}
+			return nil // no se sabe qué marca; es obligatorio (12.5.6.10) y sin él nadie dibuja nada
 		}
 		if tipo == "Highlight" {
 			if !color("C", relleno) {

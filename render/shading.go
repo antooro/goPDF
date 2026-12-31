@@ -526,7 +526,7 @@ func (l *lectorBits) leer(n int) (uint64, bool) {
 	if n <= 0 {
 		return 0, true
 	}
-	if (l.pos+n+7)/8 > len(l.b) {
+	if n > 8*len(l.b)-l.pos {
 		return 0, false
 	}
 	if n == 8 && l.pos&7 == 0 {

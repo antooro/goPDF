@@ -80,7 +80,7 @@ func (d *Doc) Lector(s *Stream) (io.Reader, error) {
 		case "LZWDecode", "LZW":
 			early := 1
 			if p != nil {
-				if v, ok := Int(p["EarlyChange"]); ok {
+				if v, ok := Int(d.Resolver(p["EarlyChange"])); ok {
 					early = v
 				}
 			}
@@ -93,7 +93,11 @@ func (d *Doc) Lector(s *Stream) (io.Reader, error) {
 		case "ASCIIHexDecode", "AHx":
 			r = &hexReader{r: bufio.NewReader(r)}
 		case "ASCII85Decode", "A85":
-			r = &a85Reader{r: bufio.NewReader(r)}
+			br := bufio.NewReader(r)
+			if m, _ := br.Peek(2); string(m) == "<~" { // la marca con la que empieza en PostScript, que en PDF sobra
+				br.Discard(2)
+			}
+			r = &a85Reader{r: br}
 		case "RunLengthDecode", "RL":
 			r = &rlReader{r: bufio.NewReader(r)}
 		case "Crypt":
@@ -156,6 +160,9 @@ func (d *Doc) soloFlate(s *Stream) *Stream {
 	return &Stream{Dict: Dict{"Filter": Name("FlateDecode")}, Raw: b}
 }
 
+// topeFiltros: lo que se saca como mucho de un stream que no lleva solo un FlateDecode.
+const topeFiltros = 256 << 20
+
 func decodificar(s *Stream, d *Doc, tope int) ([]byte, error) {
 	if s == nil {
 		return nil, errors.New("stream nulo")
@@ -181,6 +188,8 @@ func decodificar(s *Stream, d *Doc, tope int) ([]byte, error) {
 	if br, ok := r.(*bytes.Reader); ok && br.Len() == len(s.Raw) {
 		return s.Raw, nil
 	}
+	// Varios filtros seguidos multiplican lo que crece cada uno.
+	tope = min(tope, max(topeFiltros, 100*len(s.Raw)))
 	var buf bytes.Buffer
 	buf.Grow(len(s.Raw) * 4)
 	_, err = io.Copy(&buf, io.LimitReader(r, int64(tope)))
@@ -287,15 +296,19 @@ func (p *pngPred) Read(out []byte) (int, error) {
 			p.pend = p.pend[c:]
 			continue
 		}
-		if _, err := io.ReadFull(p.r, p.cur); err != nil {
+		leido, err := io.ReadFull(p.r, p.cur)
+		if leido < 2 { // ni una muestra
 			if n > 0 {
 				return n, nil
 			}
 			return 0, io.EOF
 		}
+		if err != nil { // la última fila puede quedarse corta
+			clear(p.cur[leido:])
+		}
 		desfiltrar(p.cur[0], p.sal, p.cur[1:], p.prev, p.bpp)
 		p.prev, p.sal = p.sal, p.prev
-		p.pend = p.prev
+		p.pend = p.prev[:leido-1]
 	}
 	return n, nil
 }
@@ -335,11 +348,13 @@ func (p *tiffPred) sumar() {
 
 func (p *tiffPred) Read(out []byte) (int, error) {
 	if len(p.pend) == 0 {
-		if _, err := io.ReadFull(p.r, p.fila); err != nil {
+		leido, _ := io.ReadFull(p.r, p.fila)
+		if leido == 0 {
 			return 0, io.EOF
 		}
+		clear(p.fila[leido:]) // la última fila puede quedarse corta
 		p.sumar()
-		p.pend = p.fila
+		p.pend = p.fila[:leido]
 	}
 	n := copy(out, p.pend)
 	p.pend = p.pend[n:]
@@ -453,10 +468,13 @@ func (l *rlReader) Read(out []byte) (int, error) {
 		}
 		if c < 128 {
 			b := make([]byte, int(c)+1)
-			io.ReadFull(l.r, b)
-			l.pend = b
+			n, _ := io.ReadFull(l.r, b)
+			l.pend = b[:n]
 		} else {
-			v, _ := l.r.ReadByte()
+			v, err := l.r.ReadByte()
+			if err != nil {
+				continue
+			}
 			l.pend = bytes.Repeat([]byte{v}, 257-int(c))
 		}
 	}
