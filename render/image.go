@@ -654,7 +654,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 			dmin[c], dmax[c] = 0, 1
 			if l, ok := esp.(esLab); ok {
 				if dmax[c] = 100; c > 0 {
-					dmin[c], dmax[c] = l.rangos()[2*c-2], l.rangos()[2*c-1]
+					dmin[c], dmax[c] = l.rango[2*c-2], l.rango[2*c-1]
 				}
 			}
 		}

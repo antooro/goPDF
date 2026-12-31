@@ -321,7 +321,7 @@ func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 				}
 			}
 		}
-		return LeerEspacio(d, o, recursos)
+		return espacioBase(d, o, recursos, 0)
 	case pdf.Ref:
 		var k any = v
 		if s := soloSustitutos(d, recursos); s != nil {
@@ -333,13 +333,13 @@ func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 		if hay {
 			return e
 		}
-		e = LeerEspacio(d, o, recursos)
+		e = espacioBase(d, o, recursos, 0)
 		c.mu.Lock()
 		c.espacios[k] = e
 		c.mu.Unlock()
 		return e
 	}
-	return LeerEspacio(d, o, recursos)
+	return espacioBase(d, o, recursos, 0)
 }
 
 const minSalidaPartida = 4 << 20 // octetos

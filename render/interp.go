@@ -196,7 +196,7 @@ type Interprete struct {
 	// it.tr cuando hace falta su geometría.
 	soloEstado     bool
 	recorteCortado bool // se ha estrechado un recorte con recCortado
-	// colorFijo: dentro de un glifo Type 3 que empieza con d1 (solo da la forma), los colores no cuentan.
+	// colorFijo: dentro de un glifo Type 3 que empieza con d1, o de un patrón sin color, los colores no cuentan.
 	colorFijo bool
 	prefijo   []*parteTrazado
 	reinicios int // trazados acabados (finTrazado)
@@ -669,6 +669,9 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 					o = ops[len(ops)-1].o
 				}
 				esp := it.c.espacio(it.doc, o, it.recursos)
+				if !espacioValido(it.doc, o, it.recursos, esp) {
+					return
+				}
 				col = Color{Esp: esp, C: esp.Inicial()}
 				if ops[len(ops)-1].t == tNombre {
 					u.nombre = append(u.nombre[:0], ops[len(ops)-1].s...)
@@ -688,9 +691,13 @@ func (it *Interprete) operadorColor(op string, ops []operando) {
 			col = &gs.Trazo
 		}
 		if len(ops) > 0 && ops[len(ops)-1].t == tNombre {
+			pe, ok := col.Esp.(esPatron)
+			if !ok {
+				return // solo hay patrones en el espacio /Pattern
+			}
 			col.Patron = it.patron(pdf.Name(ops[len(ops)-1].s))
 			ops = ops[:len(ops)-1]
-			if pe, ok := col.Esp.(esPatron); ok && pe.base != nil {
+			if pe.base != nil {
 				v := []float64{}
 				for _, o := range ops {
 					if o.t == tNum {

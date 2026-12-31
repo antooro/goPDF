@@ -280,6 +280,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 				gs.Trazo = gs.Relleno
 			}
 			h := it.subinterprete(l, gs, p.Recursos)
+			h.colorFijo = pt == 2
 			h.baseFija = &ctm
 			h.enCopia = true
 			h.recortarCaja(caja)
@@ -1094,6 +1095,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 				gs.Trazo = gs.Relleno
 			}
 			h := it.subinterprete(dest, gs, p.Recursos)
+			h.colorFijo = pt == 2
 			h.baseFija = &ctm
 			h.recortarCaja(caja)
 			if h.limite().Vacio() {
