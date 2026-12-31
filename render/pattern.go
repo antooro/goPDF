@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"gopdf/pdf"
 )
@@ -324,6 +325,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 		i0, i1 = celdasCerca(i0, i1, bx0/xs)
 		j0, j1 = celdasCerca(j0, j1, by0/ys)
 	}
+	fundido := fundidoCopia()
 	for i := i0; i < i1; i++ {
 		for j := j0; j < j1; j++ {
 			ctm := Matriz{1, 0, 0, 1, i * xs, j * ys}.Mul(T)
@@ -336,7 +338,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 			h := it.subinterprete(l, gs, p.Recursos)
 			h.colorFijo = pt == 2
 			h.baseFija = &ctm
-			h.enCopia = true
+			h.enCopia, h.fundido = true, fundido
 			h.colorFijo = pt == 2 // solo da la forma (8.7.3.3)
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)
@@ -1032,12 +1034,15 @@ func (l *Lineas) caja(r Rect, m Matriz) {
 	}
 }
 
-// junta es la parte c de un píxel de l que toca a una celda, y dentro el píxel más cercano de la celda sin borde, o -1 si cae
-// fuera de lo que se pinta.
+// junta es la parte c de un píxel de l que toca a una celda, y dentro el píxel más cercano de la celda sin borde, o un
+// número negativo si cae fuera de lo que se pinta.
 type junta struct {
 	pix, dentro int32
 	c           float32
 }
+
+// otraFila en junta.dentro: cae por encima o por debajo de lo que se pinta, y en una banda puede ser de la de al lado.
+const otraFila = -2
 
 // juntasCelda añade los píxeles de zona que cruza el borde de la celda caja (en el espacio de m).
 func juntasCelda(js []junta, l *Lienzo, zona IRect, caja Rect, m, inv Matriz) []junta {
@@ -1089,6 +1094,8 @@ func juntasCelda(js []junta, l *Lienzo, zona IRect, caja Rect, m, inv Matriz) []
 		dentro := int32(-1)
 		if i >= zona.X0 && i < zona.X1 && j >= zona.Y0 && j < zona.Y1 {
 			dentro = int32((j-l.R.Y0)*w + i - l.R.X0)
+		} else if j < zona.Y0 || j >= zona.Y1 {
+			dentro = otraFila
 		}
 		js = append(js, junta{int32((y-l.R.Y0)*w + x - l.R.X0), dentro, c})
 	}
@@ -1213,6 +1220,9 @@ func (c *celdasSueltas) dibujar(it *Interprete, dest *Lienzo, rec *Recorte, r IR
 		slices.SortStableFunc(js, func(a, b junta) int { return int(a.pix) - int(b.pix) })
 		fondo = make([][4]float32, len(js))
 		for i, e := range js {
+			if e.dentro == otraFila {
+				it.salirDeBandas()
+			}
 			fondo[i] = [4]float32(dest.P[4*int(e.pix):])
 		}
 	}
@@ -1274,7 +1284,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 // patronConFondo: las celdas tienen modos de fusión, y se funden también con lo que hay debajo de lo que se pinta: un patrón
 // es un grupo no aislado (11.6.7). Si son demasiadas se quedan en una tesela, que solo se funde consigo misma.
 func (it *Interprete) patronConFondo(p *Patron, r IRect) bool {
-	if p.Tipo != 1 || it.soloAlfa || it.soloForma || it.dest.ko || !it.usaFusion(p.Recursos) {
+	if p.Tipo != 1 || r.Vacio() || it.soloAlfa || it.soloForma || it.dest.ko || !it.usaFusion(p.Recursos) {
 		return false
 	}
 	xs, _ := it.doc.Num(p.Dict["XStep"])
@@ -1292,7 +1302,7 @@ func (it *Interprete) patronConFondo(p *Patron, r IRect) bool {
 	}
 	pix, veces := float64(r.W())*float64(r.H()), max(1, math.Abs((caja[2]-caja[0])*(caja[3]-caja[1]))/(xs*ys))
 	gasto := pix*k*k*40*veces + (pix/celda+1)*veces*(5e4+100*float64(len(it.c.contenido(it.doc, p.St))+it.pesoDentro(p.Recursos)))
-	if gasto > maxFundido || it.fundido.Add(int64(gasto)) > maxFundido {
+	if !it.fundido.gastar(gasto) {
 		it.salirDeBandas()
 		return false
 	}
@@ -1300,7 +1310,38 @@ func (it *Interprete) patronConFondo(p *Patron, r IRect) bool {
 }
 
 // maxFundido: lo que se gasta en una página, como mucho, en patrones que se funden con el fondo.
-const maxFundido = 1e9
+var maxFundido = 1e9
+
+// cuentaFundido: lo gastado en ellos. Lo que se pinta no puede depender de qué hilo llega antes: cada banda tiene su parte y,
+// si se pasa, se dibuja la página entera; cada trozo de un contenido lleva su cuenta, y si con lo de los anteriores se pasa,
+// se repite en su orden (ver interpar.go); y cada copia para las cachés tiene la suya, que la hace quien antes la necesita.
+type cuentaFundido struct {
+	n     atomic.Int64
+	tope  float64
+	antes *cuentaFundido // en un trozo, la de los que ya se han pintado: si con ella se pasa, se va a repetir seguro
+}
+
+func (c *cuentaFundido) gastar(ns float64) bool {
+	if !(ns <= c.tope) {
+		return false
+	}
+	n := c.n.Add(int64(ns))
+	if c.antes != nil {
+		n += c.antes.n.Load()
+	}
+	return float64(n) <= c.tope
+}
+
+// fundidoCopia es la cuenta para dibujar una copia.
+func fundidoCopia() *cuentaFundido { return &cuentaFundido{tope: maxFundido / 16} }
+
+// aplazaPatrones se llama antes de dejar para luego el dibujo de algo con esos recursos. En un trozo, los patrones que se
+// funden dentro no se contarían en su orden: ese trozo se repite.
+func (it *Interprete) aplazaPatrones(recursos pdf.Dict) {
+	if it.dest.grab != nil && it.patronesFundidos(recursos) {
+		it.fundido.n.Add(int64(2 * maxFundido))
+	}
+}
 
 // pintarPatronConFondo pinta p como el grupo no aislado que es, dentro de la cobertura.
 func (it *Interprete) pintarPatronConFondo(cov *Cobertura, p *Patron, col *Color, alfa float32) {

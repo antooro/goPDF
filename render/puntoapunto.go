@@ -219,7 +219,7 @@ func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recur
 		g.recursos = recursos
 		h := it.subinterprete(g, it.estadoGrupo(can, nil), recursos)
 		h.baseFija = &can
-		h.enCopia = true
+		h.enCopia, h.fundido = true, fundidoCopia()
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)
 		g.vaciarCola()

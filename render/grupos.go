@@ -84,6 +84,7 @@ func (it *Interprete) grupoSobreFondo(ctm Matriz, lim IRect, recursos pdf.Dict, 
 	h.baseFija = &ctm
 	alfa, masc := it.gs.AlfaR, it.gs.Mascara
 	masc.retener()
+	it.aplazaPatrones(recursos)
 	it.dest.directo(func(d *Lienzo) {
 		g := &Lienzo{R: lim, P: tomarPix(4*lim.W()*lim.H(), false)}
 		w := 4 * lim.W()
@@ -142,6 +143,7 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 	ha.soloAlfa = true
 	alfa, modo, masc := it.gs.AlfaR, it.gs.Modo, it.gs.Mascara
 	masc.retener()
+	it.aplazaPatrones(recursos)
 	it.dest.directo(func(d *Lienzo) {
 		g, a := NuevoLienzo(lim), NuevoLienzo(lim)
 		w := 4 * lim.W()

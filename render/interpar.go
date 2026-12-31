@@ -91,6 +91,8 @@ type trabajoTrozo struct {
 	listo chan struct{}
 	grab  *grabacion
 	fallo bool
+	// fundido: lo que ha gastado en patrones que se funden con el fondo. Si no es nada, el ensamblador no va a repetir el trozo.
+	fundido *cuentaFundido
 	// aprobado se cierra cuando la pasada de estado acaba de recorrer el trozo; antes no se ensambla. Si
 	// entonces está cortado, no se ensambla nunca (ver cortar).
 	aprobado chan struct{}
@@ -99,6 +101,7 @@ type trabajoTrozo struct {
 	// sigue la pasada de estado (ver cortar).
 	pend       *pinturaPend
 	dejarPend  bool
+	conFichas  bool // el ensamblador las tiene que soltar
 	pendActual bool // en el recorte con el que acabó
 	// suelta: el trozo ya no le hace falta a quien llama (son tres: la pasada de estado, el trabajador y
 	// el ensamblador; el último devuelve el búfer de fichas).
@@ -243,6 +246,8 @@ func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
 	defer tb.suelta()
 	grab := &Lienzo{R: ip.real.R, grab: &grabacion{}, ko: ip.real.ko}
 	h := ip.desdeInstantanea(tb.ini, grab)
+	h.fundido = &cuentaFundido{tope: ip.it.fundido.tope, antes: ip.it.fundido}
+	tb.fundido = h.fundido
 	h.tr.Ops, h.tr.P = mem.tr.Ops[:0], mem.tr.P[:0]
 	h.tr.bufP, h.tr.bufOut, h.tr.bufPPar = mem.tr.bufP, mem.tr.bufOut, mem.tr.bufPPar
 	h.lineas = mem.lineas
@@ -266,11 +271,15 @@ func (ip *interPar) interpretar(tb *trabajoTrozo, mem *memoriaTrozo) {
 			devolverCola(q)
 		}
 		tb.grab = grab.grab
-		tb.suelta() // el ensamblador ya no necesita las fichas
+		if tb.fundido.n.Load() == 0 {
+			tb.suelta() // el ensamblador ya no necesita las fichas
+		} else {
+			tb.conFichas = true
+		}
 	} else {
 		// No se pudo grabar: lo hará el ensamblador. La parte del trazado hace falta ya (otros trozos
 		// pueden estar esperándola): se recorre otra vez sin pintar, con la geometría.
-		tb.fallo = true
+		tb.fallo, tb.conFichas = true, true
 		h = ip.desdeInstantanea(tb.ini, &Lienzo{R: ip.real.R, grab: &grabacion{}, ko: ip.real.ko})
 		h.soloEstado = true
 		if !ejecutarProtegido(h, tb) {
@@ -333,7 +342,7 @@ func (ip *interPar) ensamblar() {
 		marcaIP(tb.k, "ensamblar")
 		if tb.cortado {
 			// Ni este ni los siguientes (no los hay: la pasada de estado no reparte más).
-			if tb.fallo {
+			if tb.conFichas {
 				tb.suelta()
 			}
 			continue
@@ -348,7 +357,7 @@ func (ip *interPar) ensamblar() {
 				ip.repetir(tb)
 			}()
 		}
-		if tb.fallo {
+		if tb.conFichas {
 			tb.suelta()
 		}
 	}
@@ -359,6 +368,13 @@ func (ip *interPar) ensamblar() {
 
 func (ip *interPar) repetir(tb *trabajoTrozo) {
 	d := ip.real
+	if n := tb.fundido.n.Load(); !tb.fallo && n > 0 {
+		if total := &ip.it.fundido.n; float64(total.Load()+n) > ip.it.fundido.tope {
+			tb.fallo = true // con lo de los trozos anteriores no caben todos
+		} else {
+			total.Add(n)
+		}
+	}
 	if tb.fallo {
 		h := ip.desdeInstantanea(tb.ini, d)
 		ops := tb.ini.ops

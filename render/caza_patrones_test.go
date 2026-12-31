@@ -1,7 +1,10 @@
 package render
 
 import (
+	"fmt"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,5 +119,54 @@ func TestPatronesCazaTopeFundido(t *testing.T) {
 	dibujarRotos(t, "hondos", b)
 	if s := time.Since(ini); s > 20*time.Second {
 		t.Error("tarda", s)
+	}
+}
+
+// Lo que se funde con el fondo, las juntas de sus celdas y el tope dan lo mismo por bandas, por trozos y de una vez.
+func TestPatronesCazaCaminos(t *testing.T) {
+	sin, kb, ub, ip, tm, tM, est, mf := sinBandas, bytesBanda, umbralLexPar, sinInterPar, trozoMin, trozoMax, maxEstimadoBandas, maxFundido
+	defer func() {
+		sinBandas, bytesBanda, umbralLexPar, sinInterPar, trozoMin, trozoMax, maxEstimadoBandas, maxFundido = sin, kb, ub, ip, tm, tM, est, mf
+	}()
+	trozoMin, trozoMax, maxEstimadoBandas, maxFundido = 100, 100, time.Minute, 2e8
+	gs := " /Resources << /ExtGState << /G << /BM /Multiply >> >> >>"
+	celda := func(m string, lado int) string {
+		return objFlujo(fmt.Sprintf("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 %d %d] /XStep %d /YStep %d /Matrix [%s]", lado, lado, lado, lado, m)+gs,
+			fmt.Sprintf("/G gs .2 .8 .5 rg 0 0 %d %d re f .9 .2 .1 rg 0 0 %d 4 re f 0 0 4 %d re f", lado, lado, lado, lado))
+	}
+	for _, n := range []int{3, 90} {
+		// En un trozo, el grupo se dibuja más tarde que lo que viene detrás: tiene que contar en su orden.
+		c := "1 1 .5 rg 0 0 100 60 re f /X Do "
+		for i := range n {
+			c += fmt.Sprintf("/Pattern cs /%s scn %d %d %d %d re f\n", []string{"P", "Q", "R"}[i%3], i*7%40, i*13%50, 20+i*5%40, 15+i*11%30)
+		}
+		b := pdfRotos("/Resources << /Pattern << /P 5 0 R /Q 6 0 R /R 7 0 R >> /XObject << /X 8 0 R >> >>", "", c, celda(".9 .31 -.31 .9 3 2", 9), celda("1.01 0 0 1.013 .3 .4", 7), celda("1 0 .2 1 0 0", 11),
+			objFlujo("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >> /Resources << /Pattern << /P 5 0 R >> /ExtGState << /G << /BM /Multiply >> >> >>",
+				strings.Repeat("/Pattern cs /P scn 40 50 50 45 re f\n", n/4)))
+		d, err := pdf.AbrirDatos(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, _ := d.Pagina(1)
+		dibujar := func() []byte { return slices.Clone(DibujarPagina(d, p, 900, 900, NuevasCaches())) }
+		sinBandas, sinInterPar = true, true
+		bien := dibujar()
+		for _, x := range []struct {
+			nombre  string
+			bandas  bool
+			kb, lex int
+		}{{"bandas", true, kb, ub}, {"bandas finas", true, 256 << 10, ub}, {"trozos", false, kb, 10}} {
+			sinBandas, bytesBanda, umbralLexPar, sinInterPar = !x.bandas, x.kb, x.lex, false
+			mal := 0
+			for i, v := range dibujar() {
+				if e := int(v) - int(bien[i]); e > 2 || e < -2 {
+					mal++
+				}
+			}
+			if mal > 0 {
+				t.Errorf("%d usos, %s: %d valores distintos", n, x.nombre, mal)
+			}
+			umbralLexPar = ub
+		}
 	}
 }

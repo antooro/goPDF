@@ -578,7 +578,7 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 		h.baseFija = &can
 		h.sobre = sb / real
 		h.gs.Estilo.fino = h.sobre
-		h.enCopia = true
+		h.enCopia, h.fundido = true, fundidoCopia()
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)
 		return g
@@ -768,7 +768,7 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 		gs := it.estadoGrupo(base, nil)
 		h := it.subinterprete(g, gs, recursos)
 		h.baseFija = &base
-		h.enCopia = true
+		h.enCopia, h.fundido = true, fundidoCopia()
 		h.recortarCaja(caja)
 		h.Ejecutar(contenido)
 		return g
