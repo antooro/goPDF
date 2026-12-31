@@ -1053,6 +1053,9 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	if !((fi1-fi0)*(fj1-fj0) <= 4096) || fi1 < fi0 || fj1 < fj0 {
 		return
 	}
+	if max(-fi0, fi1, -fj0, fj1) > 1<<52 { // tan lejos del origen que contar celdas no avanza
+		return
+	}
 	i0, i1, j0, j1 := int(fi0), int(fi1), int(fj0), int(fj1)
 	contenido := it.c.contenido(d, p.St)
 	pt, _ := pdf.Int(d.Resolver(p.Dict["PaintType"]))
