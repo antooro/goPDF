@@ -94,7 +94,7 @@ func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix, ven IRect
 	if mk != nil && g.rx == 1 && g.ry == 1 {
 		mw, _ := pdf.Int(d.Resolver(mk.Dict["Width"]))
 		mh, _ := pdf.Int(d.Resolver(mk.Dict["Height"]))
-		if mw > w || mh > h {
+		if mw > w || mh > h || d.Resolver(mk.Dict["Interpolate"]) == true || d.Resolver(s.Dict["Interpolate"]) == true {
 			// Potencias de dos, para que los usos de tamaño parecido compartan la imagen en la caché.
 			g.mx, g.my = potenciaDeDos(fw), potenciaDeDos(fh)
 		}
@@ -701,7 +701,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	if !esMascara && s != nil && (jp == nil || jp.alfa == nil) {
 		m := d.Str(dic["SMask"])
 		if m == nil {
-			m = d.Str(dic["Mask"])
+			if m = d.Str(dic["Mask"]); m != nil && esJPX(d, m) && d.Resolver(m.Dict["ImageMask"]) == true {
+				m = nil // no es legal: como si no estuviera
+			}
 		} else if mt := d.Nums(m.Dict["Matte"]); len(mt) == n {
 			r, g, b := esp.RGB(mt)
 			mate = []float64{float64(r), float64(g), float64(b)}
@@ -882,6 +884,17 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		m := mascara()
 		if m == nil {
 			return nil // con una máscara que no se entiende no se sabe qué parte se ve
+		}
+		if (m.suave && !esStencil) != img.suave && !img.exacta && g.mx > 0 && cx.entero() && cy.entero() {
+			// Una se ve como cuadros y la otra cambia poco a poco dentro de cada uno.
+			mw, mh := img.w*max(g.mx/img.w, 1), img.h*max(g.my/img.h, 1)
+			if mw > maxMuestrasFundidas/mh {
+				k := math.Sqrt(maxMuestrasFundidas / float64(mw) / float64(mh))
+				mw, mh = img.w*max(int(float64(mw/img.w)*k), 1), img.h*max(int(float64(mh/img.h)*k), 1)
+			}
+			if mw > img.w || mh > img.h {
+				img.ampliar(mw, mh)
+			}
 		}
 		aplicarMascaraImagen(img, m, esStencil)
 		poolPix.guardar(m.px) // nadie más la tiene
@@ -1161,6 +1174,9 @@ func aplicarMascaraImagen(img, m *imagenDec, esStencil bool) {
 
 // maxMuestrasJustas: las de una imagen y su máscara, como mucho, para casarlas sin redondeos.
 const maxMuestrasJustas = 1 << 18
+
+// maxMuestrasFundidas: a las que se amplía como mucho una imagen si solo ella o solo su máscara pide /Interpolate.
+const maxMuestrasFundidas = 1 << 19
 
 // maxMuestrasUnEje: a las que se amplía como mucho una imagen que en el otro eje está reducida.
 const maxMuestrasUnEje = 1 << 22

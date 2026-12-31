@@ -371,10 +371,10 @@ func TestImagenesPerfilLabYNinguna(t *testing.T) {
 	}
 }
 
-// Una máscara de dos muestras con /Interpolate es un degradado, también si la imagen se reduce, y donde vale poco asoma el color de
+// Una máscara de dos muestras con /Interpolate es un degradado, también si la imagen se reduce o si tiene tan pocas como ella, y donde vale poco asoma el color de
 // la imagen y no negro.
-func TestImagenesInterpolarMascaraAlReducir(t *testing.T) {
-	for _, g := range [][2]int{{700, 700}, {700, 10}, {150, 150}} {
+func TestImagenesMascaraFundida(t *testing.T) {
+	for _, g := range [][2]int{{700, 700}, {700, 10}, {150, 150}, {2, 1}, {1, 1}, {3, 5}} {
 		p := pintaImagenes(t, "100 0 0 100 0 0 cm /I7 Do",
 			objImagen(fmt.Sprintf("/Width %d /Height %d /BitsPerComponent 8 /ColorSpace /DeviceRGB /SMask 8 0 R", g[0], g[1]), bytes.Repeat([]byte{255, 0, 0}, g[0]*g[1])),
 			objImagen("/Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Interpolate true", []byte{0, 255}))
@@ -401,6 +401,7 @@ func TestImagenesQueNoSeEntienden(t *testing.T) {
 		{"/ColorSpace [/DeviceRGB]", mascara(gris), true},
 		{"/ColorSpace /DeviceRGB /SMask 8 0 R", mascara(gris), true},
 		{"/ColorSpace /DeviceRGB /SMask null", mascara(gris), true},
+		{"/ColorSpace /DeviceRGB /Mask 8 0 R", mascara("/Width 10 /Height 10 /ImageMask true /Filter /JPXDecode"), true},
 		{"", mascara(gris), false},
 		{"/ColorSpace /Nada", mascara(gris), false},
 		{"/ColorSpace []", mascara(gris), false},
@@ -413,5 +414,15 @@ func TestImagenesQueNoSeEntienden(t *testing.T) {
 		if q := p(50, 50); (q == [3]int{255, 0, 0}) != c.se || !c.se && q != [3]int{0, 0, 255} {
 			t.Errorf("%s: %v", c.dic, q)
 		}
+	}
+}
+
+// Al revés: si solo pide /Interpolate la imagen, el contorno de la máscara sigue siendo el suyo.
+func TestImagenesMascaraSinFundir(t *testing.T) {
+	p := pintaImagenes(t, "100 0 0 100 0 0 cm /I7 Do",
+		objImagen("/Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Interpolate true /Mask 8 0 R", []byte{255, 0, 0, 255, 0, 0}),
+		objImagen("/Width 2 /Height 1 /BitsPerComponent 1 /ImageMask true", []byte{0x40}))
+	if a, b := p(46, 50), p(54, 50); !casiIgual(a, [3]int{255, 0, 0}, 3) || !casiIgual(b, [3]int{255, 255, 255}, 3) {
+		t.Errorf("contorno: %v %v", a, b)
 	}
 }
