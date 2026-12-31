@@ -45,9 +45,12 @@ func (it *Interprete) anotacion(a pdf.Dict, giro int) {
 	if s == nil {
 		// Con /AP que no dice nada para su estado, no hay nada que dibujar.
 		if a["AP"] == nil {
-			if d.Nombre(a["Subtype"]) == "Widget" {
+			switch d.Nombre(a["Subtype"]) {
+			case "Widget":
 				s = it.aparienciaCampo(a)
-			} else {
+			case "FreeText":
+				s = it.aparienciaTexto(a)
+			default:
 				s = aparienciaPropia(d, a)
 			}
 			if s != nil {

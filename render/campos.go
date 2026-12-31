@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"unicode/utf16"
 
 	"gopdf/pdf"
@@ -363,7 +364,7 @@ func (it *Interprete) textoCampo(b *bytes.Buffer, a pdf.Dict, l *letraCampo, s [
 		s = bytes.Repeat([]byte("*"), len(s))
 	}
 	if bits&campoVariasLineas != 0 {
-		l.parrafo(b, s, q, w, h, borde)
+		l.parrafo(b, s, q, w, h, borde, 1)
 		return
 	}
 	s = bytes.ReplaceAll(s, []byte("\n"), []byte(" "))
@@ -386,8 +387,8 @@ func (it *Interprete) textoCampo(b *bytes.Buffer, a pdf.Dict, l *letraCampo, s [
 	b.WriteString("ET Q\n")
 }
 
-// parrafo reparte s en líneas que quepan a lo ancho.
-func (l *letraCampo) parrafo(b *bytes.Buffer, s []byte, q int, w, h, borde float64) {
+// parrafo reparte s en líneas que quepan a lo ancho. La base de la primera va a baja cuerpos de arriba.
+func (l *letraCampo) parrafo(b *bytes.Buffer, s []byte, q int, w, h, borde, baja float64) {
 	sitio := w - 2*(aireCampo+borde)
 	partir := func(tam float64) (lineas [][]byte) {
 		for _, p := range bytes.Split(s, []byte("\n")) {
@@ -427,7 +428,7 @@ func (l *letraCampo) parrafo(b *bytes.Buffer, s []byte, q int, w, h, borde float
 		lineas = partir(l.tam)
 	}
 	l.empezar(b, w, h, borde)
-	y := h - borde - aireCampo
+	y := h - borde - aireCampo + (1-baja)*l.tam
 	for _, t := range lineas {
 		if y -= l.tam; y < -l.tam {
 			break
@@ -502,4 +503,48 @@ func (it *Interprete) listaCampo(b *bytes.Buffer, a pdf.Dict, l *letraCampo, opt
 		l.mostrar(b, s, aireCampo+borde, y+0.25*l.tam)
 		b.WriteString("ET Q\n")
 	}
+}
+
+// aparienciaTexto escribe la apariencia de una anotación de texto libre (12.5.6.6): /Contents con lo que dice /DA, sobre un
+// fondo del color /C y con un recuadro del color de la letra.
+func (it *Interprete) aparienciaTexto(a pdf.Dict) *pdf.Stream {
+	d := it.doc
+	rect := d.Nums(a["Rect"])
+	if len(rect) < 4 || it.gastoCampos > maxCampos {
+		return nil
+	}
+	r := norm([4]float64(rect[:4]))
+	x0, y0, x1, y1 := r[0], r[1], r[2], r[3]
+	if rd := d.Nums(a["RD"]); len(rd) == 4 {
+		x0, y0, x1, y1 = x0+rd[0], y0+rd[1], x1-rd[2], y1-rd[3]
+	}
+	w, h := x1-x0, y1-y0
+	if !(w > 0 && h > 0) {
+		return nil
+	}
+	l := it.leerDA(a)
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "/G gs 1 0 0 1 %g %g cm\n", x0, y0)
+	if c := d.Nums(a["C"]); len(c) == 1 || len(c) == 3 || len(c) == 4 {
+		for _, v := range c {
+			fmt.Fprintf(&b, "%.5f ", recortar(v, 0, 1))
+		}
+		fmt.Fprintf(&b, "%s 0 0 %g %g re f\n", [5]string{1: "g", 3: "rg", 4: "k"}[len(c)], w, h)
+	}
+	ancho, guiones := bordeAnotacion(d, a)
+	if ancho > 0 && ancho < min(w, h) {
+		fmt.Fprintf(&b, "%s %g w %s %g %g %g %g re S\n", strings.ToUpper(l.color), ancho, guiones, ancho/2, ancho/2, w-ancho, h-ancho)
+	} else {
+		ancho = 0
+	}
+	if t, _ := d.Resolver(a["Contents"]).(pdf.String); len(t) > 0 {
+		q, _ := pdf.Int(d.Resolver(a["Q"]))
+		l.parrafo(&b, l.codigos(it, t), min(max(q, 0), 2), w, h, ancho, 0.8)
+	}
+	alfa := 1.0
+	if v, ok := d.Num(a["CA"]); ok {
+		alfa = recortar(v, 0, 1)
+	}
+	return &pdf.Stream{Raw: b.Bytes(), Dict: pdf.Dict{"Subtype": pdf.Name("Form"), "BBox": pdf.Array{r[0], r[1], r[2], r[3]},
+		"Resources": pdf.Dict{"Font": pdf.Dict{"F": l.dic}, "ExtGState": pdf.Dict{"G": pdf.Dict{"ca": alfa, "CA": alfa}}}}}
 }

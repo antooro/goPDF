@@ -190,6 +190,15 @@ func TestRotosCampos(t *testing.T) {
 			t.Errorf("%s: tinta %d a la izquierda y %d a la derecha", c.n, i, d)
 		}
 	}
+	texto := func(a string) []byte {
+		return dibujarRotos(t, a, pdfRotos("/Annots[5 0 R]", "", "", "<</Type/Annot/Subtype/FreeText/Rect[0 0 100 100]/DA(/Helv 30 Tf 0 g)/BS<</W 0>>"+a+">>"))
+	}
+	if i, d := tinta(texto("/Contents(MM)"), 0, 60), tinta(texto("/Contents(MM)/Q 2"), 60, 100); i < 50 || d < 50 {
+		t.Errorf("texto libre: tinta %d a la izquierda y %d a la derecha", i, d)
+	}
+	mirarRotos(t, "texto libre con fondo y recuadro", pdfRotos("/Annots[5 0 R]", "", "", "<</Type/Annot/Subtype/FreeText/Rect[20 20 80 80]/C[1 1 0]/DA(1 0 0 rg)/BS<</W 10>>>>"),
+		[]puntoRotos{{50, 50, amR}, {25, 50, rojoR}, {15, 50, blancoR}})
+	mirarRotos(t, "resaltado sin /QuadPoints", pdfRotos("/Annots[5 0 R]", "", "", "<</Type/Annot/Subtype/Highlight/Rect[0 0 100 100]/C[1 0 0]>>"), []puntoRotos{{50, 50, blancoR}})
 	mirarRotos(t, "fondo y borde", pdfRotos("/Annots[5 0 R]", "", "", "<</Type/Annot/Subtype/Widget/FT/Tx/Rect[20 20 80 80]/MK<</BG[1 1 0]/BC[1 0 0]>>/BS<</W 10>>>>"),
 		[]puntoRotos{{50, 50, amR}, {25, 50, rojoR}, {15, 50, blancoR}})
 }
