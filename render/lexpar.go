@@ -768,6 +768,9 @@ func (it *Interprete) operadorNums(op uint8, v []float64) {
 		col = &it.gs.Trazo
 	}
 	n := len(v)
+	if it.colorFijo && op&^numTrazo <= numSC {
+		return
+	}
 	switch op &^ numTrazo {
 	case numG:
 		if n >= 1 {

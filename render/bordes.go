@@ -5,6 +5,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 )
 
 // Bordes de los recortes.
@@ -51,7 +52,7 @@ type arregloBorde struct {
 
 // comoMascara da la cobertura de un recorte para pintar con ella tal cual.
 func (rec *Cobertura) comoMascara() *Cobertura {
-	return &Cobertura{R: rec.R, A: rec.A, Fil: rec.Fil, retenida: rec.retenida, rec: rec}
+	return &Cobertura{R: rec.R, A: rec.A, Fil: rec.Fil, retenida: atomic.LoadUint32(&rec.retenida), rec: rec}
 }
 
 func (rec *Cobertura) bordes() *fondoBorde {

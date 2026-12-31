@@ -7,14 +7,17 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+
+	"gopdf/pdf"
 )
 
 // Lienzo es un trozo de dispositivo con color RGBA premultiplicado en float32.
 type Lienzo struct {
-	usada // en las cachés de grupos y mallas
-	R     IRect
-	P     []float32
-	q     *colaFranjas // pintura pendiente (ver cola.go)
+	usada             // en las cachés de grupos y mallas
+	recursos pdf.Dict // en la de grupos, para que su dirección no la use otro (ver estadoHeredado)
+	R        IRect
+	P        []float32
+	q        *colaFranjas // pintura pendiente (ver cola.go)
 	// serie: llenar y pintar la cola en el hilo que llama (las bandas de una página ya van en paralelo,
 	// ver dibujarPorBandas: más hilos dentro de cada una solo compiten por los mismos núcleos).
 	serie bool
@@ -205,7 +208,32 @@ type Pintura struct {
 	Alfa    float32
 	Modo    Fusion
 	Mascara *Cobertura // máscara suave en coordenadas de dispositivo (nil: ninguna)
-	Forma   bool       // el alfa de la fuente es su forma y no su opacidad: solo importa en los grupos de exclusión
+	Forma   formaFuente
+}
+
+// formaFuente dice qué es la opacidad propia de una fuente. Solo importa en un grupo de exclusión, donde lo transparente
+// borra lo de debajo y lo que queda fuera de la forma no (11.6.4.2, ver grupos.go).
+type formaFuente uint8
+
+const (
+	opacidadSola   formaFuente = iota // toda la cobertura es forma: la /SMask de una imagen
+	alfaEsForma                       // un esténcil, una /Mask, un degradado que no se extiende
+	formaDondeToca                    // las dos cosas, sin separar: un patrón con partes a medio transparente
+)
+
+// fuenteForma es la forma de una fuente, sin su opacidad (ver Interprete.soloForma).
+type fuenteForma struct {
+	Fuente
+	que formaFuente
+}
+
+func (f fuenteForma) Fila(y, x0, x1 int, out []float32) {
+	f.Fuente.Fila(y, x0, x1, out)
+	for i := 3; i < len(out); i += 4 {
+		if f.que == opacidadSola || out[i] > 0 {
+			out[i] = 1
+		}
+	}
 }
 
 // Componer pinta la fuente donde dice la cobertura (nil = todo lim).
@@ -221,7 +249,7 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 	if cov != nil {
 		r = r.Interseca(cov.R)
 	}
-	if p.Mascara != nil {
+	if p.Mascara != nil && !c.ko {
 		r = r.Interseca(p.Mascara.R)
 	}
 	if r.Vacio() || p.Alfa <= 0 && !c.ko { // en un grupo de exclusión, lo transparente también borra
@@ -491,7 +519,7 @@ func fundir(cb, cs [3]float32, modo Fusion) [3]float32 {
 		case FLighten:
 			v = max(b, s)
 		case FColorDodge:
-			if b == 0 {
+			if b <= 1e-6 { // el negro, aunque le quede algo del redondeo
 				v = 0
 			} else if s >= 1 {
 				v = 1
@@ -499,7 +527,7 @@ func fundir(cb, cs [3]float32, modo Fusion) [3]float32 {
 				v = min(1, b/(1-s))
 			}
 		case FColorBurn:
-			if b >= 1 {
+			if b >= 1-1e-6 { // el blanco, aunque se haya quedado corto al quitarle la opacidad
 				v = 1
 			} else if s <= 0 {
 				v = 0
@@ -582,7 +610,7 @@ func setSat(c [3]float32, s float32) [3]float32 {
 		i0, i1 = i1, i0
 	}
 	var r [3]float32
-	if c[i2] > c[i0] {
+	if c[i2] > c[i0]+1e-5 { // un gris al que el redondeo ha dado algo de color sigue siendo gris
 		r[i1] = (c[i1] - c[i0]) * s / (c[i2] - c[i0])
 		r[i2] = s
 	}
@@ -604,6 +632,9 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 	g.vaciarCola()
 	r := c.R.Interseca(g.R).Interseca(lim)
 	if mascara != nil {
+		if c.ko && r.Interseca(mascara.R) != r {
+			mascara = mascara.hasta(r) // fuera de la máscara también se borra lo de debajo
+		}
 		r = r.Interseca(mascara.R)
 	}
 	if r.Vacio() {

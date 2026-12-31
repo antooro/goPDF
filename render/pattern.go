@@ -37,6 +37,9 @@ func (it *Interprete) patron(nombre pdf.Name) *Patron {
 		p.M = Matriz{v[0], v[1], v[2], v[3], v[4], v[5]}
 	}
 	p.Recursos = d.Dic(dic["Resources"])
+	if p.Tipo == 1 && st != nil {
+		p.Recursos = it.completar(st, it.c.contenido(d, st), p.Recursos)
+	}
 	if p.Recursos == nil {
 		p.Recursos = pdf.Dict{}
 	}
@@ -49,6 +52,14 @@ func (it *Interprete) patron(nombre pdf.Name) *Patron {
 		return nil
 	}
 	return p
+}
+
+// formaPatron: qué es la opacidad de lo que pinta p (nil, un color).
+func (it *Interprete) formaPatron(p *Patron) formaFuente {
+	if p != nil && p.Tipo == 1 && (it.dest.ko || it.soloForma) && (it.usaOpacidad(p.Recursos) || it.usaMascaras(p.Recursos)) {
+		return formaDondeToca
+	}
+	return alfaEsForma
 }
 
 // teselas cacheadas: un patrón dibujado una vez a la escala del dispositivo.
@@ -294,6 +305,7 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 			h.colorFijo = pt == 2
 			h.baseFija = &ctm
 			h.enCopia = true
+			h.colorFijo = pt == 2 // solo da la forma (8.7.3.3)
 			h.recortarCaja(caja)
 			h.Ejecutar(contenido)
 		}
@@ -1150,6 +1162,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 			h := it.subinterprete(dest, gs, p.Recursos)
 			h.colorFijo = pt == 2
 			h.baseFija = &ctm
+			h.colorFijo = pt == 2 // solo da la forma (8.7.3.3)
 			h.recortarCaja(caja)
 			if h.limite().Vacio() {
 				continue
@@ -1167,7 +1180,11 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	if it.dest.grab != nil {
 		dest.retenido = true
 	}
-	it.dest.Componer(cov, cov.R, Pintura{Fuente: &fuenteLienzo{dest}, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara})
+	pt2 := Pintura{Fuente: &fuenteLienzo{dest}, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara, Forma: it.formaPatron(p)}
+	if it.soloForma && pt2.Forma == formaDondeToca {
+		pt2.Fuente = fuenteForma{pt2.Fuente, pt2.Forma}
+	}
+	it.dest.Componer(cov, cov.R, pt2)
 	dest.Liberar()
 }
 

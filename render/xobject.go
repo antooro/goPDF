@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/binary"
 	"fmt"
 	"math"
 	"os"
@@ -34,6 +35,7 @@ func (it *Interprete) subinterprete(dest *Lienzo, gs Estado, recursos pdf.Dict) 
 	if gs.Rec != nil && !gs.Rec.compartido {
 		gs.Rec.compartido = true
 	}
+	gs.recCortado = false // lo de fuera sigue usando el recorte (y puede que dentro no haya ninguno)
 	it.vaciarPend()
 	h := &Interprete{doc: it.doc, dest: dest, gs: gs, recursos: recursos, padre: it, c: it.c, prof: it.prof + 1, pagina: it.pagina, baseFija: it.baseFija, sobre: it.sobre, destPadre: it.dest, enBandas: it.enBandas, enCopia: it.enCopia, alDoble: it.alDoble, unaSola: it.unaSola, directas: it.directas, colorFijo: it.colorFijo, puntos: it.puntos}
 	if dest == it.dest {
@@ -116,21 +118,22 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 		return
 	}
 	caja := d.Nums(s.Dict["BBox"])
-	lim := it.limite()
-	if len(caja) >= 4 {
-		r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
-		lim = lim.Interseca(r.Transformar(ctm).Pixeles())
+	if len(caja) < 4 {
+		return // es obligatoria, y los demás lectores no dibujan el formulario sin ella
 	}
+	r := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
+	lim := it.limite().Interseca(r.Transformar(ctm).Pixeles())
 	if lim.Vacio() {
 		return
 	}
+	contenido := it.c.contenido(d, s)
 	recursos := d.Dic(s.Dict["Resources"])
 	if recursos == nil {
 		recursos = it.recursos
 	}
+	recursos = it.completar(s, contenido, recursos)
 	grupo := d.Dic(s.Dict["Group"])
 	esGrupo := grupo != nil && d.Nombre(grupo["S"]) == "Transparency"
-	contenido := it.c.contenido(d, s)
 
 	// Un grupo que se compone en modo normal, opaco y sin máscara sobre un lienzo aún vacío da lo mismo
 	// que dibujarlo directamente (en un grupo no aislado el fondo también es transparente). Sin /K: en
@@ -183,7 +186,15 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	aislado = aislado || it.soloAlfa // el fondo no cambia la opacidad del grupo
 	// Cada nivel de grupos necesita su lienzo mientras se dibujan los de dentro: si no caben, se hace por tiras.
 	if n := lim.W() * lim.H(); !it.enTiras && n > 1<<16 {
-		if tiras := min((n*bytesNivel*(1+it.nivelesGrupos(recursos, 0))+maxNiveles-1)/maxNiveles, lim.H()/16); tiras > 1 {
+		bytes := n * bytesNivel * (1 + it.nivelesGrupos(recursos, 0))
+		if aislado && bytes > maxNiveles/4 && it.alDobleCabe(lim, recursos) {
+			bytes *= 4
+		}
+		tiras := 1
+		if bytes > maxNiveles { // y ya puestos, con holgura: los búferes se redondean hacia arriba y se recogen tarde
+			tiras = min((bytes+maxNiveles/4-1)/(maxNiveles/4), lim.H()/16)
+		}
+		if tiras > 1 {
 			it.enTiras = true
 			for k := range tiras {
 				l := IRect{lim.X0, lim.Y0 + k*lim.H()/tiras, lim.X1, lim.Y0 + (k+1)*lim.H()/tiras}
@@ -204,7 +215,7 @@ const (
 
 // grupoTransparente dibuja el grupo s aparte, en la zona lim, y lo compone.
 func (it *Interprete) grupoTransparente(s *pdf.Stream, ctm Matriz, lim IRect, recursos pdf.Dict, contenido []byte, caja []float64, excluye, aislado bool, extra func(h *Interprete)) {
-	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || it.usaOpacidad(recursos) || !aislado && it.usaFusion(recursos)) {
+	if extra == nil && it.dest.ko && (it.gs.AlfaR <= 0 || it.usaOpacidad(recursos) || it.usaMascaras(recursos) || !aislado && it.usaFusion(recursos)) {
 		it.grupoEnExclusion(ctm, lim, recursos, contenido, caja, excluye, aislado)
 		return
 	}
@@ -216,7 +227,8 @@ func (it *Interprete) grupoTransparente(s *pdf.Stream, ctm Matriz, lim IRect, re
 		it.grupoFundido(ctm, lim, recursos, contenido, caja, excluye)
 		return
 	}
-	repetible := !excluye && !it.soloAlfa && !(lim.W()*lim.H() <= 64 && hojaMinima(contenido)) && it.gs.Estilo.Ancho > 0 && !conPelo(contenido)
+	// En un grupo de exclusión el recorte es forma: no se puede juntar con la máscara (ver mascaraConRecorte).
+	repetible := !excluye && (!it.dest.ko || it.gs.Rec.esRect()) && !it.soloAlfa && !(lim.W()*lim.H() <= 64 && hojaMinima(contenido)) && it.gs.Estilo.Ancho > 0 && !conPelo(contenido)
 	if it.puntos > 0 {
 		if extra == nil && repetible && it.grupoPorPuntos(s, ctm, lim, recursos, contenido, caja) {
 			return
@@ -318,9 +330,15 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 	}
 	var bc [3]float32
 	if lum {
-		esp := it.c.espacio(d, d.Dic(g.Dict["Group"])["CS"], it.recursos)
-		if v := d.Nums(sm["BC"]); len(v) > 0 {
-			if esp != nil && len(v) >= esp.N() && esp.N() > 0 {
+		cs := d.Dic(g.Dict["Group"])["CS"]
+		esp := it.c.espacio(d, cs, it.recursos)
+		if cs == nil {
+			// El /BC va en el espacio del grupo: si no lo dice, los demás lectores no hacen caso del /BC.
+		} else if v := d.Nums(sm["BC"]); len(v) > 0 {
+			if esp != nil && esp.N() > 0 {
+				for len(v) < esp.N() {
+					v = append(v, 0) // los componentes que falten
+				}
 				bc[0], bc[1], bc[2] = esp.RGB(v)
 			}
 		} else if _, ok := esp.(esCMYK); ok && sinNada(it.c.contenido(d, g)) {
@@ -412,7 +430,7 @@ type grupoClave struct {
 	s          *pdf.Stream
 	a, b, c, d int64
 	fx, fy     int8
-	heredado   string
+	heredado   estadoHeredado
 	exacta     Matriz // ver claveExacta
 }
 
@@ -420,7 +438,7 @@ type grupoClave struct {
 type grupoRemClave struct {
 	s        *pdf.Stream
 	escala   int
-	heredado string
+	heredado estadoHeredado
 	exacta   Matriz // ver claveExacta
 }
 
@@ -437,12 +455,71 @@ func (it *Interprete) estadoGrupo(ctm Matriz, rec *Recorte) Estado {
 	return g
 }
 
-// huellaHeredada resume la parte del estado que un grupo hereda y puede usar sin fijarla.
-func (it *Interprete) huellaHeredada() string {
-	g := it.gs
-	g.Estilo.fino = 0 // casi nunca importa, y separaría copias iguales
-	return fmt.Sprintf("%T%v%v%p|%T%v%v%p|%v|%p%v|%d", g.Relleno.Esp, g.Relleno.C, [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b}, g.Relleno.Patron,
-		g.Trazo.Esp, g.Trazo.C, [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b}, g.Trazo.Patron, g.Estilo, g.Texto.Fuente, g.Texto.Tam, g.Intento)
+// estadoHeredado es la parte del estado que un grupo hereda y puede usar sin fijarla. Lleva los patrones y la fuente, y no
+// solo su dirección, para que mientras se guarde el grupo no la use otro.
+type estadoHeredado struct {
+	estilo         string
+	relleno, trazo [3]float32
+	espR, espT     string
+	patR, patT     *Patron
+	texto          EstadoTexto
+	sinTK          bool
+	colorFijo      bool
+	recursos       uintptr // si no son los suyos
+	intento        int
+}
+
+func (it *Interprete) huellaHeredada(s *pdf.Stream, recursos pdf.Dict) estadoHeredado {
+	g := &it.gs
+	e := g.Estilo
+	e.fino = 0 // casi nunca importa, y separaría copias iguales
+	h := estadoHeredado{relleno: [3]float32{g.Relleno.r, g.Relleno.g, g.Relleno.b}, trazo: [3]float32{g.Trazo.r, g.Trazo.g, g.Trazo.b},
+		espR: huellaEspacio(g.Relleno.Esp), espT: huellaEspacio(g.Trazo.Esp), patR: g.Relleno.Patron, patT: g.Trazo.Patron,
+		texto: g.Texto, sinTK: g.SinTK, colorFijo: it.colorFijo, intento: int(g.Intento)}
+	if e.Ancho != 1 || e.Cap != 0 || e.Join != 0 || e.Inglete != 10 || e.Guiones != nil || e.Fase != 0 {
+		h.estilo = fmt.Sprint(e)
+	}
+	if propios := it.doc.Dic(s.Dict["Resources"]); reflect.ValueOf(propios).Pointer() != reflect.ValueOf(recursos).Pointer() || propios == nil {
+		h.recursos = reflect.ValueOf(recursos).Pointer()
+	}
+	return h
+}
+
+// huellaEspacio distingue un espacio de color de otro por los colores que da: el mismo, escrito dentro de los recursos, se lee
+// de nuevo cada vez.
+func huellaEspacio(e EspacioColor) string {
+	switch e.(type) {
+	case esGray:
+		return "g"
+	case esRGB:
+		return "r"
+	case esCMYK:
+		return "k"
+	}
+	if p, ok := e.(esPatron); ok {
+		if p.base == nil {
+			return "p"
+		}
+		return "p" + huellaEspacio(p.base)
+	}
+	if e == nil || e.N() <= 0 {
+		return fmt.Sprintf("%T", e)
+	}
+	v := make([]float64, e.N())
+	b := fmt.Appendf(nil, "%T%d", e, e.N())
+	for k := range 6 {
+		for i := range v {
+			_, v[i] = math.Modf(0.21 + 0.37*float64(k) + 0.29*float64(i))
+			if k >= 4 {
+				v[i] *= 100 // los índices, y la L de Lab
+			}
+		}
+		r, g, a := e.RGB(v)
+		for _, x := range [3]float32{r, g, a} {
+			b = binary.LittleEndian.AppendUint32(b, math.Float32bits(x))
+		}
+	}
+	return string(b)
 }
 
 // grupoRemuestreado dibuja un grupo aislado pequeño a partir de una copia hecha una sola vez a una escala
@@ -491,10 +568,11 @@ func (it *Interprete) grupoRemuestreado(s *pdf.Stream, ctm Matriz, lim IRect, re
 		return false
 	}
 	W, H = max(W, 1), max(H, 1)
-	k := grupoRemClave{s, e, it.huellaHeredada(), it.claveExacta(Matriz{real})}
+	k := grupoRemClave{s, e, it.huellaHeredada(s, recursos), it.claveExacta(Matriz{real})}
 	can := Matriz{sb, 0, 0, -sb, -sb * r.X0, sb * r.Y1}
 	g := copiaBandas(it, it.c.gruposRem, k, func() *Lienzo {
 		g := NuevoLienzo(IRect{0, 0, W, H})
+		g.recursos = recursos
 		gs := it.estadoGrupo(can, nil)
 		h := it.subinterprete(g, gs, recursos)
 		h.baseFija = &can
@@ -678,7 +756,7 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 	// Desplazamiento fraccionario cuantizado a cuartos de píxel.
 	ox, oy := math.Floor(ctm[4]), math.Floor(ctm[5])
 	fx, fy := int8(math.Floor((ctm[4]-ox)*4)), int8(math.Floor((ctm[5]-oy)*4))
-	k := grupoClave{s, cuantizar(ctm[0]), cuantizar(ctm[1]), cuantizar(ctm[2]), cuantizar(ctm[3]), fx, fy, it.huellaHeredada(), it.claveExacta(Matriz{ctm[0], ctm[1], ctm[2], ctm[3], ctm[4] - ox, ctm[5] - oy})}
+	k := grupoClave{s, cuantizar(ctm[0]), cuantizar(ctm[1]), cuantizar(ctm[2]), cuantizar(ctm[3]), fx, fy, it.huellaHeredada(s, recursos), it.claveExacta(Matriz{ctm[0], ctm[1], ctm[2], ctm[3], ctm[4] - ox, ctm[5] - oy})}
 	g := copiaBandas(it, it.c.grupos, k, func() *Lienzo {
 		// Se dibuja en un origen canónico: la traslación entera se quita.
 		base := ctm
@@ -686,6 +764,7 @@ func (it *Interprete) grupoCacheado(s *pdf.Stream, ctm Matriz, lim IRect, recurs
 		base[5] = ctm[5] - oy
 		bdev := r.Transformar(base).Pixeles()
 		g := NuevoLienzo(bdev)
+		g.recursos = recursos
 		gs := it.estadoGrupo(base, nil)
 		h := it.subinterprete(g, gs, recursos)
 		h.baseFija = &base

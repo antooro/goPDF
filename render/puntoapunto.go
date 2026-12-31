@@ -94,7 +94,7 @@ func puntosPorPixel(d *pdf.Doc, recursos pdf.Dict, contenido func() []byte, pixe
 	if ladoPuntosFijo == 1 || !gruposFundidos(d, recursos, map[*pdf.Stream]bool{}) {
 		return 1
 	}
-	if !usaModo(d, recursos, map[*pdf.Stream]bool{}, func(n pdf.Name) bool { return nombresFusion[string(n)] != FNormal }) {
+	if !usaModo(d, recursos, map[*pdf.Stream]bool{}, func(m Fusion) bool { return m != FNormal }) {
 		return 1
 	}
 	f := copiasFundidas{c, d, map[*pdf.Stream][2]int{}}
@@ -213,9 +213,10 @@ func (it *Interprete) grupoPorPuntos(s *pdf.Stream, ctm Matriz, lim IRect, recur
 	sb := math.Pow(2, float64(e)/2)
 	W, H := max(1, int(math.Ceil((r.X1-r.X0)*sb))), max(1, int(math.Ceil((r.Y1-r.Y0)*sb)))
 	can := Matriz{sb, 0, 0, -sb, -sb * r.X0, sb * r.Y1}
-	k := grupoRemClave{s, e, it.huellaHeredada(), Matriz{0, float64(it.puntos)}}
+	k := grupoRemClave{s, e, it.huellaHeredada(s, recursos), Matriz{0, float64(it.puntos)}}
 	g := unaVez(it.c, it.c.gruposRem, k, func() *Lienzo {
 		g := NuevoLienzo(IRect{0, 0, W, H})
+		g.recursos = recursos
 		h := it.subinterprete(g, it.estadoGrupo(can, nil), recursos)
 		h.baseFija = &can
 		h.enCopia = true
