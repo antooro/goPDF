@@ -16,6 +16,7 @@ type Estilo struct {
 	Inglete   float64
 	Guiones   []float64
 	Fase      float64
+	puntas    int // esquinas y remates del trazo entero (ver repartirCuerdas)
 }
 
 // Trazar convierte el trazado en segmentos de relleno (regla no nula) en dispositivo. Devuelve también un
@@ -143,6 +144,7 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		}
 		ctm, esc = Identidad, 1
 	}
+	e.repartirCuerdas(ps)
 	if nh := runtime.NumCPU(); len(ps) >= 4096 && nh > 1 {
 		// Muchos subtrazados: cada hilo hace los contornos de un tramo seguido y luego se juntan en el
 		// mismo orden que en secuencia (el rasterizado sale idéntico).

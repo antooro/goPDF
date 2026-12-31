@@ -73,8 +73,8 @@ func (f *copiasFundidas) contar(contenido []byte, recursos pdf.Dict) (n, niveles
 
 // gruposFundidos dice si en esos recursos, o en los de sus formularios, hay algún grupo con otros fundidos dentro, y así
 // hasta nivelesPuntos.
-func gruposFundidos(d *pdf.Doc, recursos pdf.Dict, mirados map[*pdf.Stream]bool) bool {
-	for _, v := range d.Dic(recursos["XObject"]) {
+func gruposFundidos(d *pdf.Doc, recursos pdf.Dict, mirados map[*pdf.Stream]bool, dics recursosVistos) bool {
+	for _, v := range dics.nuevos(d.Dic(recursos["XObject"])) {
 		s := d.Str(v)
 		if s == nil || mirados[s] || len(mirados) >= maxMirarNiveles || d.Nombre(s.Dict["Subtype"]) != "Form" {
 			continue
@@ -82,7 +82,7 @@ func gruposFundidos(d *pdf.Doc, recursos pdf.Dict, mirados map[*pdf.Stream]bool)
 		mirados[s] = true
 		suyos := d.Dic(s.Dict["Resources"])
 		if d.Nombre(d.Dic(s.Dict["Group"])["S"]) == "Transparency" &&
-			nivelesFundidos(d, suyos, nivelesPuntos, map[*pdf.Stream]int{}) >= nivelesPuntos || gruposFundidos(d, suyos, mirados) {
+			nivelesFundidos(d, suyos, nivelesPuntos, map[*pdf.Stream]int{}) >= nivelesPuntos || gruposFundidos(d, suyos, mirados, dics) {
 			return true
 		}
 	}
@@ -91,7 +91,7 @@ func gruposFundidos(d *pdf.Doc, recursos pdf.Dict, mirados map[*pdf.Stream]bool)
 
 // puntosPorPixel da cuántos puntos de lado lleva cada píxel de la página; 1 si se dibuja como siempre.
 func puntosPorPixel(d *pdf.Doc, recursos pdf.Dict, contenido func() []byte, pixeles int, c *Caches) int {
-	if ladoPuntosFijo == 1 || !gruposFundidos(d, recursos, map[*pdf.Stream]bool{}) {
+	if ladoPuntosFijo == 1 || !gruposFundidos(d, recursos, map[*pdf.Stream]bool{}, recursosVistos{}) {
 		return 1
 	}
 	if !usaModo(d, recursos, map[*pdf.Stream]bool{}, func(m Fusion) bool { return m != FNormal }) {

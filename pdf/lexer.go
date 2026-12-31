@@ -460,13 +460,19 @@ func (p *parser) dic(prof int) (any, error) {
 			}
 		}
 		if fin < 0 {
-			e := bytes.Index(p.b[k:], []byte("endstream"))
-			resto := p.b[k:]
-			if e >= 0 {
-				resto = resto[:e]
+			// Si falta el endstream, no se sigue por los objetos de detrás: vale lo primero que haya. Se busca cada vez
+			// más lejos, que con miles de streams sin cerrar mirar siempre hasta el final del fichero no se acaba nunca.
+			e, o := -1, -1
+			for lejos := 1 << 12; e < 0 && o < 0; lejos *= 4 {
+				resto := p.b[k:min(len(p.b), k+lejos)]
+				if e = bytes.Index(resto, []byte("endstream")); e >= 0 {
+					resto = resto[:e]
+				}
+				if o = bytes.Index(resto, []byte("endobj")); len(p.b)-k <= lejos {
+					break
+				}
 			}
-			// Si falta el endstream, no se sigue por los objetos de detrás.
-			if o := bytes.Index(resto, []byte("endobj")); o >= 0 {
+			if o >= 0 {
 				fin = k + o
 				p.i = fin
 				for fin > k && (p.b[fin-1] == '\n' || p.b[fin-1] == '\r') {

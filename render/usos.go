@@ -60,13 +60,13 @@ func (it *Interprete) pesoDentro(recursos pdf.Dict) int {
 
 // patronesFundidos dice si desde esos recursos se puede llegar a un patrón de mosaico con modos de fusión.
 func (it *Interprete) patronesFundidos(recursos pdf.Dict) bool {
-	return it.c.uso(recursos, usoPatrones, func() int { return siEs(it.hayPatronesFundidos(recursos, map[*pdf.Stream]bool{})) }) != 0
+	return it.c.uso(recursos, usoPatrones, func() int { return siEs(it.hayPatronesFundidos(recursos, map[*pdf.Stream]bool{}, recursosVistos{})) }) != 0
 }
 
-func (it *Interprete) hayPatronesFundidos(recursos pdf.Dict, vistos map[*pdf.Stream]bool) bool {
+func (it *Interprete) hayPatronesFundidos(recursos pdf.Dict, vistos map[*pdf.Stream]bool, dics recursosVistos) bool {
 	d := it.doc
 	for _, k := range []pdf.Name{"XObject", "Pattern"} {
-		for _, v := range d.Dic(recursos[k]) {
+		for _, v := range dics.nuevos(d.Dic(recursos[k])) {
 			s := d.Str(v)
 			if s == nil || vistos[s] || d.Nombre(s.Dict["Subtype"]) == "Image" {
 				continue
@@ -76,7 +76,7 @@ func (it *Interprete) hayPatronesFundidos(recursos pdf.Dict, vistos map[*pdf.Str
 			}
 			vistos[s] = true
 			r := d.Dic(s.Dict["Resources"])
-			if k == "Pattern" && it.usaFusion(r) || it.hayPatronesFundidos(r, vistos) {
+			if k == "Pattern" && it.usaFusion(r) || it.hayPatronesFundidos(r, vistos, dics) {
 				return true
 			}
 		}
@@ -128,12 +128,14 @@ func (it *Interprete) usaOpacidad(recursos pdf.Dict) bool {
 
 // usaMascaras dice si alguna imagen de esos recursos, o de los de sus formularios, puede tener transparencia propia.
 func (it *Interprete) usaMascaras(recursos pdf.Dict) bool {
-	return it.c.uso(recursos, usoMascaras, func() int { return siEs(imagenesConMascara(it.doc, recursos, map[*pdf.Stream]bool{})) }) != 0
+	return it.c.uso(recursos, usoMascaras, func() int {
+		return siEs(imagenesConMascara(it.doc, recursos, map[*pdf.Stream]bool{}, recursosVistos{}))
+	}) != 0
 }
 
-func imagenesConMascara(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) bool {
+func imagenesConMascara(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, dics recursosVistos) bool {
 	for _, k := range []pdf.Name{"XObject", "Pattern"} {
-		for _, v := range d.Dic(recursos[k]) {
+		for _, v := range dics.nuevos(d.Dic(recursos[k])) {
 			s := d.Str(v)
 			if s == nil || vistos[s] {
 				continue
@@ -145,13 +147,13 @@ func imagenesConMascara(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bo
 			if s.Dict["SMask"] != nil || s.Dict["SMaskInData"] != nil {
 				return true
 			}
-			if r := d.Dic(s.Dict["Resources"]); r != nil && imagenesConMascara(d, r, vistos) {
+			if r := d.Dic(s.Dict["Resources"]); r != nil && imagenesConMascara(d, r, vistos, dics) {
 				return true
 			}
 		}
 	}
 	for _, r := range recursosType3(d, recursos, vistos) {
-		if imagenesConMascara(d, r, vistos) {
+		if imagenesConMascara(d, r, vistos, dics) {
 			return true
 		}
 	}
@@ -160,13 +162,15 @@ func imagenesConMascara(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bo
 
 // nivelesGrupos cuenta cuántos grupos de transparencia puede haber unos dentro de otros con esos recursos.
 func (it *Interprete) nivelesGrupos(recursos pdf.Dict, prof int) int {
-	return it.c.uso(recursos, usoNiveles, func() int {
+	d := it.doc
+	xs := d.Dic(recursos["XObject"]) // miles de formularios pueden compartirlo
+	return it.c.uso(xs, usoNiveles, func() int {
 		if prof >= profMax {
 			return 0
 		}
-		it.c.uso(recursos, usoNiveles, func() int { return 0 }) // mientras se mira: puede contenerse a sí mismo
-		d, n := it.doc, 0
-		for _, v := range d.Dic(recursos["XObject"]) {
+		it.c.uso(xs, usoNiveles, func() int { return 0 }) // mientras se mira: puede contenerse a sí mismo
+		n := 0
+		for _, v := range xs {
 			s := d.Str(v)
 			if s == nil || d.Nombre(s.Dict["Subtype"]) != "Form" {
 				continue

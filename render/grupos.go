@@ -1,6 +1,10 @@
 package render
 
-import "gopdf/pdf"
+import (
+	"reflect"
+
+	"gopdf/pdf"
+)
 
 // Grupos de transparencia no aislados y de exclusión (knockout), ISO 32000-1 11.4.
 
@@ -268,13 +272,31 @@ func modoFusion(d *pdf.Doc, o any) Fusion {
 
 // usaEstado busca un /ExtGState que cumpla vale en los recursos y en los de sus formularios y patrones.
 func usaEstado(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, vale func(pdf.Dict) bool) bool {
+	return usaEstadoEn(d, recursos, vistos, recursosVistos{}, vale)
+}
+
+// recursosVistos son los diccionarios de recursos (/XObject, /Pattern) ya recorridos: miles de formularios pueden compartir uno
+// que nombra a miles de ellos.
+type recursosVistos map[uintptr]bool
+
+// nuevos da lo que hay en r, o nada si ya se había recorrido.
+func (v recursosVistos) nuevos(r pdf.Dict) pdf.Dict {
+	k := reflect.ValueOf(r).Pointer()
+	if v[k] {
+		return nil
+	}
+	v[k] = true
+	return r
+}
+
+func usaEstadoEn(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, dics recursosVistos, vale func(pdf.Dict) bool) bool {
 	for _, v := range d.Dic(recursos["ExtGState"]) {
 		if e := d.Dic(v); e != nil && vale(e) {
 			return true
 		}
 	}
 	for _, k := range []pdf.Name{"XObject", "Pattern"} {
-		for _, v := range d.Dic(recursos[k]) {
+		for _, v := range dics.nuevos(d.Dic(recursos[k])) {
 			if len(vistos) >= maxVistos {
 				return true // no se sabe
 			}
@@ -283,13 +305,13 @@ func usaEstado(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, vale 
 				continue
 			}
 			vistos[s] = true
-			if r := d.Dic(s.Dict["Resources"]); r != nil && usaEstado(d, r, vistos, vale) {
+			if r := d.Dic(s.Dict["Resources"]); r != nil && usaEstadoEn(d, r, vistos, dics, vale) {
 				return true
 			}
 		}
 	}
 	for _, r := range recursosType3(d, recursos, vistos) {
-		if usaEstado(d, r, vistos, vale) {
+		if usaEstadoEn(d, r, vistos, dics, vale) {
 			return true
 		}
 	}

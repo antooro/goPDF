@@ -34,11 +34,12 @@ type plumaTrazo struct {
 	// Largo del tramo de antes y del de después de la esquina si ahí acaba la línea; si sigue, infinito.
 	cabo0, cabo1 float64
 	inglete      float64
-	alReves      bool // para que en píxeles el área salga siempre positiva, como en poligono
+	cuerdas      float64 // por media vuelta, como mucho
+	alReves      bool    // para que en píxeles el área salga siempre positiva, como en poligono
 }
 
 func nuevaPluma(l *Lineas, m Matriz, hw, esc float64, e *Estilo) plumaTrazo {
-	return plumaTrazo{l: l, m: m, hw: hw, esc: esc, join: e.Join, inglete: e.Inglete, alReves: m.Det() < 0}
+	return plumaTrazo{l: l, m: m, hw: hw, esc: esc, join: e.Join, inglete: e.Inglete, cuerdas: e.cuerdas(), alReves: m.Det() < 0}
 }
 
 // recta añade el lado del contorno de (x0, y0) a (x1, y1), en píxeles.
@@ -63,7 +64,7 @@ func (p *plumaTrazo) hasta(b *bordeTrazo, izquierdo bool, x, y float64) {
 
 // arco lleva un lado desde c+(ax, ay) hasta c+(bx, by) girando ang (con signo) alrededor de c.
 func (p *plumaTrazo) arco(b *bordeTrazo, izquierdo bool, cx, cy, ax, ay, bx, by, ang float64) {
-	n := pasosArco(math.Abs(ang), p.hw*p.esc)
+	n := pasosArco(math.Abs(ang), p.hw*p.esc, p.cuerdas)
 	if n > 1 {
 		// Los puntos, algo hacia fuera: las cuerdas encierran lo mismo que el arco.
 		s, c := math.Sincos(ang / float64(n))
@@ -76,13 +77,37 @@ func (p *plumaTrazo) arco(b *bordeTrazo, izquierdo bool, cx, cy, ax, ay, bx, by,
 	p.hasta(b, izquierdo, cx+bx, cy+by)
 }
 
-// pasosArco: en cuántas cuerdas se parte un arco de ang radianes y rd píxeles de radio.
-func pasosArco(ang, rd float64) int {
+// Cuerdas de un arco de media vuelta. Solo se llega a ellas con plumas de miles de píxeles; si además hay muchas esquinas o
+// remates, menos, para que entre todas no pasen de maxCuerdas.
+const (
+	maxCuerdasArco = 4096
+	minCuerdasArco = 256
+	maxCuerdas     = 1 << 22
+)
+
+// repartirCuerdas mira cuántas esquinas y puntas hay en ps.
+func (e *Estilo) repartirCuerdas(ps []Polilinea) {
+	n := 0
+	for _, p := range ps {
+		n += len(p.P)/2 + 2
+	}
+	e.puntas = n
+}
+
+func (e *Estilo) cuerdas() float64 {
+	return min(maxCuerdasArco, max(minCuerdasArco, maxCuerdas/float64(max(e.puntas, 1))))
+}
+
+// pasosArco: en cuántas cuerdas se parte un arco de ang radianes y rd píxeles de radio, si a media vuelta le tocan tope como
+// mucho.
+func pasosArco(ang, rd, tope float64) int {
 	paso := math.Pi / 4
 	if rd > tolArco*4 {
 		paso = min(paso, 2*math.Sqrt(2*tolArco/rd))
 	}
-	return int(min(math.Ceil(ang/paso-1e-9), 4096))
+	// El tope es de cuerdas por media vuelta, y no por arco: una curva enorme tiene miles de esquinas, cada una con el suyo.
+	paso = max(paso, math.Pi/tope)
+	return int(min(math.Ceil(ang/paso-1e-9), 2*tope))
 }
 
 // circulo añade el círculo entero de centro (cx, cy).

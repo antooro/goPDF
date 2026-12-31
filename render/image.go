@@ -1402,9 +1402,10 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 		}
 	}
 	if f, _ := abreviaturaFiltro(filtro).(pdf.Name); f != "" && n >= 0 && fin < 0 {
-		// Los datos codificados dicen dónde acaban.
+		// Los datos codificados dicen dónde acaban. Se admiten de más, según la imagen: con miles de un punto y sin marca de
+		// fin, mirar siempre lejos no se acaba nunca.
 		p, _ := parms.(pdf.Dict)
-		if k := pdf.FinFiltro(f, p, b[ini:], 2*n+1<<16); k > 0 {
+		if k := pdf.FinFiltro(f, p, b[ini:], 2*n+min(64*n+1<<10, 1<<16)); k > 0 {
 			sinEI = ini + k
 			acabaEn(k)
 		}

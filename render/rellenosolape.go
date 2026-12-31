@@ -231,33 +231,37 @@ func (m *memoriaRegla) ordenar(c [][]corteLinea) bool {
 // siguiente, lo cubierto y las vueltas: solo se mira donde cruza algún lado, que hasta el siguiente todo queda igual.
 func (m *memoriaRegla) corregirFila(c [][]corteLinea, cov []float32, inv float32, parImpar bool) {
 	for _, l := range c {
-		v := 0
-		dentro := false
+		v, dentro := 0, 0
 		for _, e := range l {
 			x := float32(e>>1) * inv
 			i := int(x)
 			f := x - float32(i)
 			d := int(e&1)*2 - 1
 			v += d
-			m.neta[i] += float32(d) * (1 - f)
-			m.neta[i+1] += float32(d) * f
-			if q := v != 0 && !(parImpar && v&1 == 0); q != dentro {
-				dentro = q
-				u := float32(-1)
-				if q {
-					u = 1
-				}
-				m.regla[i] += u * (1 - f)
-				m.regla[i+1] += u * f
+			q := v & 1
+			if !parImpar {
+				q = int(uint64(int64(v|-v)) >> 63) // 1 si v no es 0
 			}
+			// Sin saltos: si no cambia, se suma 0.
+			u := float32(q - dentro)
+			dentro = q
+			ne, re := (*[2]float32)(m.neta[i:]), (*[2]float32)(m.regla[i:])
+			ne[0] += float32(d) * (1 - f)
+			ne[1] += float32(d) * f
+			re[0] += u * (1 - f)
+			re[1] += u * f
 			m.tocados[i>>6] |= 1 << (i & 63)
 			m.tocados[(i+1)>>6] |= 1 << ((i + 1) & 63)
 		}
 	}
 	// Donde hay de más, lo cubierto es una parte de la suma, que en los lados tumbados es más exacta que estas líneas: d < 0
-	// y f, por cuánto se multiplica. Si no (o si la suma pasa de un píxel y no se sabe cuánto era), se suma d.
-	regla, neta, d, f, sig := float32(0), float32(0), float32(0), float32(0), 0
+	// y f, por cuánto se multiplica (parte es la suma). Si no (o si la suma pasa de un píxel y no se sabe cuánto era), se suma d.
+	regla, neta, d, parte, sig := float32(0), float32(0), float32(0), float32(0), 0
 	corregir := func(l []float32) {
+		f := float32(-1)
+		if d < 0 && parte < 1 && parte > 0 {
+			f = regla / lineasTrazo / parte
+		}
 		for i, a := range l {
 			if d < 0 && f >= 0 && a < 1 {
 				l[i] = a * f
@@ -281,10 +285,7 @@ func (m *memoriaRegla) corregirFila(c [][]corteLinea, cov []float32, inv float32
 			if s < 0 {
 				s = -s
 			}
-			f = -1
-			if s < 1 && s > 0 {
-				f = regla / lineasTrazo / s
-			}
+			parte = s
 			if parImpar {
 				if s -= 2 * float32(math.Floor(float64(s/2))); s > 1 {
 					s = 2 - s

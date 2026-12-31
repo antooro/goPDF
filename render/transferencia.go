@@ -158,16 +158,16 @@ func (t *transferencia) pasar(px []float32, p *parteTinta) {
 
 // usaTransferencias dice si con esos recursos, o con los de dentro, se puede poner alguna.
 func (it *Interprete) usaTransferencias(recursos pdf.Dict) bool {
-	return it.c.uso(recursos, usoTransferencias, func() int { return siEs(hayTransferencias(it.doc, recursos, map[*pdf.Stream]bool{})) }) != 0
+	return it.c.uso(recursos, usoTransferencias, func() int { return siEs(hayTransferencias(it.doc, recursos, map[*pdf.Stream]bool{}, recursosVistos{})) }) != 0
 }
 
-func hayTransferencias(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) bool {
+func hayTransferencias(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, dics recursosVistos) bool {
 	for _, v := range d.Dic(recursos["ExtGState"]) {
 		if e := d.Dic(v); e["TR"] != nil || e["TR2"] != nil {
 			return true
 		}
 	}
-	for _, v := range d.Dic(recursos["XObject"]) {
+	for _, v := range dics.nuevos(d.Dic(recursos["XObject"])) {
 		s := d.Str(v)
 		if s == nil || vistos[s] || d.Nombre(s.Dict["Subtype"]) == "Image" {
 			continue
@@ -175,7 +175,7 @@ func hayTransferencias(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]boo
 		if len(vistos) >= maxVistos {
 			return true // no se sabe
 		}
-		if vistos[s] = true; hayTransferencias(d, d.Dic(s.Dict["Resources"]), vistos) {
+		if vistos[s] = true; hayTransferencias(d, d.Dic(s.Dict["Resources"]), vistos, dics) {
 			return true
 		}
 	}

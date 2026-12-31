@@ -541,7 +541,19 @@ func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
 // ordenarEnDos ordena c, de menos de 2·bitsDigito bits, por dígitos. aux tiene al menos su tamaño.
 func ordenarEnDos(c, aux []corteLinea) []corteLinea {
 	if len(c) <= 16 { // lo normal: a mano sale más barato que la llamada
-		for i := 1; i < len(c); i++ {
+		i := 1
+		if len(c) >= 4 { // los cuatro primeros, sin saltos que adivinar
+			q := (*[4]corteLinea)(c)
+			a, b := min(q[0], q[1]), max(q[0], q[1])
+			d, e := min(q[2], q[3]), max(q[2], q[3])
+			f, g := max(a, d), min(b, e)
+			q[0], q[1], q[2], q[3] = min(a, d), min(f, g), max(f, g), max(b, e)
+			i = 4
+		} else if len(c) == 2 {
+			c[0], c[1] = min(c[0], c[1]), max(c[0], c[1])
+			return c
+		}
+		for ; i < len(c); i++ {
 			v, j := c[i], i
 			for ; j > 0 && c[j-1] > v; j-- {
 				c[j] = c[j-1]
