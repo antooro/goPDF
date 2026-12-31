@@ -867,14 +867,19 @@ func codificacionExperta() [256]int {
 	return c
 }
 
-// charsetExperto: el charset predefinido Expert (CFF, apéndice C), desde el glifo 1.
-var charsetExperto = func() []uint16 {
-	s := []uint16{1}
-	for _, r := range [][2]uint16{{229, 238}, {13, 15}, {99, 99}, {239, 248}, {27, 28}, {249, 266}, {109, 110}, {267, 318}, {158, 158},
-		{155, 155}, {163, 163}, {319, 326}, {150, 150}, {164, 164}, {169, 169}, {327, 378}} {
+// charsetExperto y charsetExpertoParte: los charset predefinidos Expert y ExpertSubset (CFF, apéndice C), desde el glifo 1.
+var charsetExperto = charsetDe([][2]uint16{{1, 1}, {229, 238}, {13, 15}, {99, 99}, {239, 248}, {27, 28}, {249, 266}, {109, 110}, {267, 318},
+	{158, 158}, {155, 155}, {163, 163}, {319, 326}, {150, 150}, {164, 164}, {169, 169}, {327, 378}})
+
+var charsetExpertoParte = charsetDe([][2]uint16{{1, 1}, {231, 232}, {235, 238}, {13, 15}, {99, 99}, {239, 248}, {27, 28}, {249, 251},
+	{253, 266}, {109, 110}, {267, 270}, {272, 272}, {300, 302}, {305, 305}, {314, 315}, {158, 158}, {155, 155}, {163, 163}, {320, 326},
+	{150, 150}, {164, 164}, {169, 169}, {327, 346}})
+
+func charsetDe(rangos [][2]uint16) (s []uint16) {
+	for _, r := range rangos {
 		for v := r[0]; v <= r[1]; v++ {
 			s = append(s, v)
 		}
 	}
 	return s
-}()
+}

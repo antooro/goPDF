@@ -1239,6 +1239,9 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 	dic := pdf.Dict{}
 	for i < len(b) {
 		i = pdf.SaltarBlancos(b, i)
+		if i >= len(b) {
+			break
+		}
 		if i+1 < len(b) && b[i] == 'I' && b[i+1] == 'D' && (i+2 >= len(b) || !pdf.EsRegular(b[i+2])) {
 			i += 2
 			break

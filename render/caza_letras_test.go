@@ -61,9 +61,7 @@ func patronCaza(r rune) []float64 {
 	return res
 }
 
-// leerCaza dibuja la primera página, de 200 x 200 puntos, y dice qué glifo hay en cada una de las n casillas de la línea que
-// empieza en (10, 140). '#' es ninguno de los conocidos.
-func leerCaza(t *testing.T, datos []byte, n int) string {
+func dibujarCaza(t *testing.T, datos []byte) []byte {
 	t.Helper()
 	d, err := pdf.AbrirDatos(datos)
 	if err != nil {
@@ -73,7 +71,14 @@ func leerCaza(t *testing.T, datos []byte, n int) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	img := DibujarPagina(d, p, 400, 400, NuevasCaches())
+	return DibujarPagina(d, p, 400, 400, NuevasCaches())
+}
+
+// leerCaza dibuja la primera página, de 200 x 200 puntos, y dice qué glifo hay en cada una de las n casillas de la línea que
+// empieza en (10, 140). '#' es ninguno de los conocidos.
+func leerCaza(t *testing.T, datos []byte, n int) string {
+	t.Helper()
+	img := dibujarCaza(t, datos)
 	var sal strings.Builder
 	patrones := map[rune][]float64{}
 	for r := range formasCaza {
@@ -103,7 +108,8 @@ func leerCaza(t *testing.T, datos []byte, n int) string {
 	return sal.String()
 }
 
-func TestCazaLetras(t *testing.T) {
+func leerZipCaza(t *testing.T) map[string][]byte {
+	t.Helper()
 	b, err := os.Open("testdata/caza_letras.zip")
 	if err != nil {
 		t.Fatal(err)
@@ -124,6 +130,11 @@ func TestCazaLetras(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return ficheros
+}
+
+func TestCazaLetras(t *testing.T) {
+	ficheros := leerZipCaza(t)
 	for _, c := range casosCazaLetras {
 		if ficheros[c.nombre] == nil {
 			t.Errorf("%s: no está", c.nombre)
@@ -140,7 +151,7 @@ var casosCazaLetras = []struct{ nombre, letras, que string }{
 	{"t1_enc_propia", "HGF??´", "y los de una Type 1"},
 	{"t1_enc_array", "HGFE???", "Encoding con los nombres a la vista"},
 	{"t1_enc_radix", "HGF????", "números de Encoding en otra base"},
-	{"t1_mm", "#B", "OtherSubrs de las multiple master"},
+	{"cz_mm", "AB", "OtherSubrs de las multiple master"},
 	{"otf_cid_salteado", "ABCDE", "CID de una OpenType por el charset de su CFF"},
 	{"otf_fds", "A##D#", "OpenType con una matriz por FD"},
 	{"otf_matriz2", "##", "FontMatrix de una OpenType"},
@@ -153,10 +164,65 @@ var casosCazaLetras = []struct{ nombre, letras, que string }{
 	{"cm03_31_win_32", "ABCDEFG", "con la (0, 3) y la (3, 1), la (3, 1)"},
 	{"cm310_31_win_32", "HGFEDCB", "con la (3, 10) y la (3, 1), la (3, 1)"},
 	{"cm30_10_win_32", "HGFEDCB", "no simbólica con (3, 0) y (1, 0): la (1, 0)"},
-	{"cm10f2_4", "ABCDEFG", "cmap de formato 2"},
-	{"cm310f8_32", "ABCDEFG", "cmap de formato 8"},
-	{"cm310f10_32", "ABCDEFG", "cmap de formato 10"},
-	{"cm310f13_32", "ABCDEFG", "cmap de formato 13"},
+	{"cz_f2_4", "ABCDEFG", "cmap de formato 2"},
+	{"cz_f8_32", "ABCDEFG", "cmap de formato 8"},
+	{"cz_f10_32", "ABCDEFG", "cmap de formato 10"},
+	{"cz_f13_32", "ABCDEFG", "cmap de formato 13"},
+	{"cz_guion", "ABAB", "WinAnsi: 0xAD es el guion y 0xA0 el espacio"},
+	{"cz_experta", "AB???", "MacExpertEncoding"},
+	{"cz_subgrupo", "ABCDE", "CFF con el charset ExpertSubset"},
+	{"cz_estricta", "?ABC", "lo que /Encoding deja sin nombre no sale de la fuente"},
+	{"cm_sinespacio1", "ABC", "CMap sin codespacerange: los largos, de sus rangos"},
 	{"comp_puntos_esc", "#BC", "pieza escalada que se coloca casando puntos"},
 	{"upem16384", "ABCDEFG", "16384 unidades por em"},
+}
+
+// Casos en que no basta con reconocer glifos: la tinta media de un trozo de la página, en píxeles.
+var casosCazaTinta = []struct {
+	nombre, que string
+	caja        IRect
+	tinta       float64
+}{
+	{"tx_tr8", "un modo de Tr que no existe no cuenta", IRect{0, 0, 400, 400}, 0.135},
+	{"tx_tr7_espacio", "recortar con un espacio lo quita todo", IRect{0, 0, 400, 400}, 0},
+	{"men_matriz", "cuerpo menudo con una FontMatrix que lo agranda", IRect{0, 0, 400, 400}, 0.027},
+	{"cm_usecmap_v", "un CMap no hereda el /WMode del de /UseCMap", IRect{120, 0, 400, 100}, 0.19},
+	{"ni_macexp", "MacExpertEncoding en una estándar, que no tiene esas letras", IRect{0, 0, 400, 400}, 0},
+	{"cz_sin_nombre", "códigos sin nombre en StandardEncoding", IRect{0, 0, 400, 400}, 0},
+}
+
+func TestCazaLetrasTinta(t *testing.T) {
+	ficheros := leerZipCaza(t)
+	for _, c := range casosCazaTinta {
+		if ficheros[c.nombre] == nil {
+			t.Errorf("%s: no está", c.nombre)
+			continue
+		}
+		img := dibujarCaza(t, ficheros[c.nombre])
+		s, n := 0.0, len(img)/(400*400)
+		for y := c.caja.Y0; y < c.caja.Y1; y++ {
+			for x := c.caja.X0; x < c.caja.X1; x++ {
+				p := img[n*(y*400+x):]
+				s += 1 - (float64(p[0])+float64(p[1])+float64(p[2]))/765
+			}
+		}
+		s /= float64((c.caja.X1 - c.caja.X0) * (c.caja.Y1 - c.caja.Y0))
+		if s < c.tinta-0.01 || s > c.tinta+0.01 {
+			t.Errorf("%s (%s): tinta %.3f y es %.3f", c.nombre, c.que, s, c.tinta)
+		}
+	}
+}
+
+// Datos cortados que reventaban y se llevaban por delante el resto del texto.
+func TestCazaLetrasCortados(t *testing.T) {
+	c := &cmapsTT{tt: map[string][]byte{"head": make([]byte, 54), "hhea": make([]byte, 36), "hmtx": make([]byte, 4),
+		"loca": {0, 0, 0, 2}, "glyf": append([]byte{255, 255}, make([]byte, 30)...)}}
+	if g := c.sangria(0, 0); g != 0 {
+		t.Errorf("glifo de 4 bytes: sangría %d", g)
+	}
+	r := IRect{0, 0, 10, 10}
+	it := nuevoInterprete(&pdf.Doc{}, NuevoLienzo(r), Identidad, nil, nil, NuevasCaches(), r)
+	if b := []byte("BI /W 8 "); it.imagenEnLinea(b, 2) != len(b) {
+		t.Error("BI sin acabar")
+	}
 }

@@ -224,6 +224,10 @@ func leerCFFde(b []byte, upem int) (*programaFuente, error) {
 		for g := 1; g < ng && g <= len(charsetExperto); g++ {
 			sids[g] = int(charsetExperto[g-1])
 		}
+	case cso == 2: // ExpertSubset
+		for g := 1; g < ng && g <= len(charsetExpertoParte); g++ {
+			sids[g] = int(charsetExpertoParte[g-1])
+		}
 	case cso > 2 && cso < len(b):
 		formato := b[cso]
 		i := cso + 1

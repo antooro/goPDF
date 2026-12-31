@@ -83,8 +83,7 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	c := &cmap{}
 	var base *cmap
 	if u := s.Dict["UseCMap"]; u != nil && prof < 8 {
-		base = leerCMap(d, u, prof+1)
-		c.vertical = base.vertical
+		base = leerCMap(d, u, prof+1) // sin su /WMode: si no se dice, es 0
 	}
 	if v, ok := pdf.Int(d.Resolver(s.Dict["WMode"])); ok {
 		c.vertical = v == 1
@@ -93,6 +92,15 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	usa := c.leer(b)
 	if base == nil && usa != "" && prof < 8 {
 		base = leerCMap(d, pdf.Name(usa), prof+1)
+	}
+	if len(c.espacios) == 0 && base == nil { // no dice cómo de largos son los códigos: como los de sus rangos
+		var hay [5]bool
+		for _, r := range c.rangos {
+			if !hay[r.n] {
+				hay[r.n] = true
+				c.espacios = append(c.espacios, espacioCod{r.n, 0, uint32(1<<(8*r.n) - 1)})
+			}
+		}
 	}
 	c.rangos, c.sinLetra = sinSolapes(c.rangos), sinSolapes(c.sinLetra)
 	c.porLargo = indexarEspacios(c.espacios)

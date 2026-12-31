@@ -506,6 +506,17 @@ func metricaEstandar(base string) *[256]uint16 {
 	return &t
 }
 
+// anchoNotdef14: lo que avanza .notdef en una de las 14 estándar.
+func anchoNotdef14(base string) float64 {
+	switch {
+	case strings.HasPrefix(base, "Courier"):
+		return 600
+	case strings.HasPrefix(base, "Times"), base == "Symbol":
+		return 250
+	}
+	return 278
+}
+
 func leerAnchosSimples(d *pdf.Doc, fd pdf.Dict, out map[int]float64) {
 	first, _ := pdf.Int(d.Resolver(fd["FirstChar"]))
 	for k, v := range d.Arr(fd["Widths"]) {
@@ -545,7 +556,16 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 			} else if g := f.prog.glifoNombre(n); g != 0 || n == ".notdef" {
 				f.gidProg[code] = g
 			} else if strings.IndexByte(n, '.') < 0 { // A.alt no es la A
-				f.gidProg[code] = f.prog.glifoRuna(runaDeNombre(n))
+				r := runaDeNombre(n)
+				if g = f.prog.glifoRuna(r); g == 0 { // otra forma de escribir el guion y el espacio (anexo D.2, notas 5 y 6)
+					switch r {
+					case 0xAD:
+						g = f.prog.glifoRuna('-')
+					case 0xA0:
+						g = f.prog.glifoRuna(' ')
+					}
+				}
+				f.gidProg[code] = g
 			}
 		}
 	}
@@ -571,7 +591,7 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 	var buf sfnt.Buffer
 	for code := 0; code < 256; code++ {
 		r := runaDeNombre(nombres[code])
-		if r == 0 && nombres[code] == "" {
+		if r == 0 && nombres[code] == "" && !(f.susti && fd != nil) {
 			r = rune(winAnsi[code])
 		}
 		f.runas[code] = r
@@ -667,7 +687,13 @@ func (f *Tipo) prepararSimple(d *pdf.Doc, fd pdf.Dict, base string) {
 		}
 		upem := float64(f.sf.UnitsPerEm())
 		for code := 0; code < 256; code++ {
-			if _, ok := f.anchos[code]; ok || f.gid[code] == 0 {
+			if _, ok := f.anchos[code]; ok {
+				continue
+			}
+			if f.gid[code] == 0 {
+				if f.de14 { // el del .notdef de cada una
+					f.anchos[code] = anchoNotdef14(base)
+				}
 				continue
 			}
 			adv, err := f.sf.GlyphAdvance(&buf, f.gid[code], fixed.Int26_6(f.sf.UnitsPerEm())<<6, font.HintingNone)
@@ -770,9 +796,10 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 		}
 	}
 	for c := 0; c < 256; c++ {
+		dichos[c] = dicha // también los que deja vacíos: no son los de la fuente
 		if base == "StandardEncoding" {
-			if s := nombreEstandar(c); s != "" && s != ".notdef" {
-				n[c], dichos[c] = s, dicha
+			if s := nombreEstandar(c); s != ".notdef" {
+				n[c] = s
 			}
 			continue
 		}
@@ -782,6 +809,8 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 			if r = rune(macRoman[c]); c == 0xDB {
 				r = '¤' // en la norma (anexo D) sigue siendo la moneda genérica; Apple puso después el euro
 			}
+		case "MacExpertEncoding":
+			n[c] = nombresMacExpert()[c]
 		case "":
 		default:
 			if r = rune(winAnsi[c]); r == 0 && c > 0o40 && dicha {
@@ -789,7 +818,7 @@ func codificacionDe(d *pdf.Doc, fd pdf.Dict) ([256]string, [256]bool) {
 			}
 		}
 		if r != 0 {
-			n[c], dichos[c] = nombreDeRuna(r), dicha
+			n[c] = nombreDeRuna(r)
 		}
 	}
 	code := 0
