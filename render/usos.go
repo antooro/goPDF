@@ -108,7 +108,17 @@ func siEs(b bool) int {
 }
 
 func (it *Interprete) usaFusion(recursos pdf.Dict) bool {
-	return it.c.uso(recursos, usoFusion, func() int { return siEs(usaFusion(it.doc, recursos, map[*pdf.Stream]bool{})) }) != 0
+	return it.c.uso(recursos, usoFusion, func() int {
+		vistos := map[*pdf.Stream]bool{}
+		if usaFusion(it.doc, recursos, vistos) {
+			return 1
+		}
+		// Se ha mirado todo lo de dentro: tampoco lo usa nada de ello, y luego se va a preguntar.
+		for s := range vistos {
+			it.c.uso(it.doc.Dic(s.Dict["Resources"]), usoFusion, func() int { return 0 })
+		}
+		return 0
+	}) != 0
 }
 
 func (it *Interprete) usaOpacidad(recursos pdf.Dict) bool {
