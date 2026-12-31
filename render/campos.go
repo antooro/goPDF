@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -69,6 +70,43 @@ type letraCampo struct {
 	f     *Tipo
 	tam   float64
 	color string // operadores
+	otras []rune // las que no están en WinAnsi, en los códigos de codigosLibres (ver ampliar)
+}
+
+// codigosLibres: los que no usa WinAnsi, menos el tabulador y los saltos de línea.
+const codigosLibres = "\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f\x81\x8d\x8f\x90\x9d"
+
+// ampliar cambia la fuente por una normal que tenga también las letras rs, que la del campo no sabe escribir.
+func (l *letraCampo) ampliar(it *Interprete, rs []rune) {
+	n := len(l.otras)
+	for _, r := range rs {
+		if len(l.otras) < len(codigosLibres) && !slices.Contains(l.otras, r) {
+			l.otras = append(l.otras, r)
+		}
+	}
+	if len(l.otras) == n {
+		return
+	}
+	base, _ := it.doc.Resolver(it.doc.Dic(l.dic)["BaseFont"]).(pdf.Name)
+	if e := string(base); !strings.HasPrefix(e, "Times-") && !strings.HasPrefix(e, "Courier") {
+		base = "Helvetica"
+	}
+	clave := string(base) + string(l.otras)
+	if v, ok := it.letrasCampo[clave]; ok {
+		l.dic, l.f = v.dic, v.f
+		return
+	}
+	var dif pdf.Array
+	for i, r := range l.otras {
+		dif = append(dif, int(codigosLibres[i]), pdf.Name(nombreDeRuna(r)))
+	}
+	f := pdf.Dict{"Type": pdf.Name("Font"), "Subtype": pdf.Name("Type1"), "BaseFont": base,
+		"Encoding": pdf.Dict{"BaseEncoding": pdf.Name("WinAnsiEncoding"), "Differences": dif}}
+	l.dic, l.f = f, it.c.fuente(it.doc, f)
+	if it.letrasCampo == nil {
+		it.letrasCampo = map[string]letraCampo{}
+	}
+	it.letrasCampo[clave] = *l
 }
 
 // leerDA lee la cadena /DA: "/Helv 12 Tf 0 g".
@@ -163,11 +201,25 @@ func (l *letraCampo) codigos(it *Interprete, s pdf.String) []byte {
 			rs = append(rs, rune(c))
 		}
 	}
-	de := map[rune]byte{}
-	for c := 255; c >= 32; c-- {
-		if r := l.f.runas[c]; r != 0 {
-			de[r] = byte(c)
+	var de map[rune]byte
+	mirar := func() {
+		de = map[rune]byte{}
+		for c := 255; c > 0; c-- {
+			if r := l.f.runas[c]; r != 0 && (c >= 32 || l.otras != nil) {
+				de[r] = byte(c)
+			}
 		}
+	}
+	mirar()
+	var faltan []rune
+	for _, r := range rs {
+		if _, ok := de[r]; !ok && r > 255 && r < 0xFFFE && !slices.Contains(faltan, r) && len(faltan) < len(codigosLibres) {
+			faltan = append(faltan, r)
+		}
+	}
+	if faltan != nil {
+		l.ampliar(it, faltan)
+		mirar()
 	}
 	var o []byte
 	for i, r := range rs {

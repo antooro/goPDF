@@ -321,3 +321,23 @@ func TestRotosJPEGSinAlto(t *testing.T) {
 	mirarRotos(t, "alto cero", pdfRotos("/Resources<</XObject<</I 5 0 R>>>>", "", "q 40 0 0 40 0 0 cm /I Do Q 0 0 1 rg 60 60 30 30 re f",
 		fmt.Sprintf("<</Subtype/Image/Width 16/Height 16/BitsPerComponent 8/ColorSpace/DeviceRGB/Filter/DCTDecode/Length %d>>\nstream\n%s\nendstream", len(b), b)), []puntoRotos{{75, 25, azulR}})
 }
+
+// El texto libre con letras de fuera de WinAnsi sale entero, sin interrogaciones ni huecos.
+func TestRotosOtrasLetras(t *testing.T) {
+	texto := func(s string) []byte {
+		h := "FEFF"
+		for _, r := range s {
+			h += fmt.Sprintf("%04X", r)
+		}
+		return dibujarRotos(t, s, pdfRotos("/Annots[5 0 R]", "", "", "<</Type/Annot/Subtype/FreeText/Rect[5 30 95 70]/BS<</W 0>>/DA(/Helv 30 Tf 0 g)/Contents<"+h+">>>"))
+	}
+	for _, r := range []string{"\u0142", "\u0105", "\u017c", "\u0416", "\u03a9"} {
+		b := texto(r)
+		if bytes.Equal(b, texto("?")) || bytes.Equal(b, texto("")) {
+			t.Errorf("%s no se dibuja", r)
+		}
+	}
+	if bytes.Equal(texto("\u0142\u0105"), texto("\u0142?")) {
+		t.Error("falta la segunda")
+	}
+}

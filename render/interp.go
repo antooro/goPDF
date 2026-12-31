@@ -199,8 +199,9 @@ type Interprete struct {
 	recorteCortado bool // se ha estrechado un recorte con recCortado
 	// colorFijo: dentro de un glifo Type 3 que empieza con d1 (solo da la forma), los colores no cuentan.
 	colorFijo   bool
-	gastoCampos int   // ver maxCampos
-	sinEI       *byte // el último octeto del contenido en el que ya no queda ningún EI (ver imagenEnLinea)
+	gastoCampos int                   // ver maxCampos
+	letrasCampo map[string]letraCampo // ver ampliar
+	sinEI       *byte                 // el último octeto del contenido en el que ya no queda ningún EI (ver imagenEnLinea)
 	prefijo     []*parteTrazado
 	reinicios   int // trazados acabados (finTrazado)
 }
