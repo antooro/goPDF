@@ -290,6 +290,18 @@ func TestLineasCurvasCerradas(t *testing.T) {
 	if v := a[17*60+30]; v > 0.1 {
 		t.Errorf("pico: por encima de la punta cubre %.2f y debe ser 0", v)
 	}
+	// Casi un pico y con inglete: tampoco saca una punta larga.
+	pico.Reset()
+	pico.Mover(12, 53)
+	pico.Curva(13.5, 5, 10.5, 27, 16, 48)
+	a = cobLineas(t, pico, Identidad, Estilo{Ancho: 5, Inglete: 10})
+	for y := range 20 {
+		for x := range 60 {
+			if a[y*60+x] > 0 {
+				t.Fatalf("casi un pico: sale una punta hasta %d,%d", x, y)
+			}
+		}
+	}
 }
 
 // Dónde cae cada guion depende del largo de las curvas de antes: partir una curva en dos no lo cambia.

@@ -331,9 +331,6 @@ func aplanarParaPluma(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol, giro f
 	// pico: la curva da la vuelta en menos de lo que se ve. Que el giro sea continuo o no depende ya del redondeo de las
 	// coordenadas: es una esquina, y no el medio círculo que barrería la pluma al girar ahí.
 	pico := func(ta, tb, ux, uy, vx, vy float64) {
-		if tp > 0 {
-			punto(tp, min(dp, tb-ta))
-		}
 		a, b := ta, tb
 		for range 40 { // donde va más despacio está la punta
 			m1, m2 := a+(b-a)/3, b-(b-a)/3
@@ -346,9 +343,12 @@ func aplanarParaPluma(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol, giro f
 			}
 		}
 		x, y := en((a + b) / 2)
-		nu, nv := 1e-3*tol/math.Hypot(ux, uy), 1e-3*tol/math.Hypot(vx, vy)
-		cur = append(cur, x-ux*nu, y-uy*nu, x, y, x+vx*nv, y+vy*nv)
-		tp, dp = tb, 0
+		// Llega y se va por el mismo sitio: la vuelta es entera y no lleva inglete.
+		lu, lv := math.Hypot(ux, uy), math.Hypot(vx, vy)
+		dx, dy := ux/lu-vx/lv, uy/lu-vy/lv
+		e := 1e-3 * tol / math.Hypot(dx, dy)
+		cur = append(cur, x-dx*e, y-dy*e, x, y, x-dx*e, y-dy*e)
+		tp = 0 // los puntos de ta y tb caen tan cerca de la punta que la recta hasta ella iría en cualquier dirección
 	}
 	var partir func(ta, tb, ux, uy, vx, vy float64, prof int)
 	partir = func(ta, tb, ux, uy, vx, vy float64, prof int) {
@@ -364,6 +364,10 @@ func aplanarParaPluma(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol, giro f
 				}
 				tm := (ta + tb) / 2
 				mx, my := dir(tm)
+				if mx == 0 && my == 0 { // un pico justo ahí
+					tm += (tb - ta) / 64
+					mx, my = dir(tm)
+				}
 				partir(ta, tm, ux, uy, mx, my, prof+1)
 				partir(tm, tb, mx, my, vx, vy, prof+1)
 				return
@@ -380,6 +384,10 @@ func aplanarParaPluma(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol, giro f
 	for k := 1.0; k <= n; k++ {
 		tb := k / n
 		vx, vy := dir(tb)
+		if vx == 0 && vy == 0 && k < n {
+			tb += 1 / (64 * n)
+			vx, vy = dir(tb)
+		}
 		partir(ta, tb, ux, uy, vx, vy, 0)
 		ta, ux, uy = tb, vx, vy
 	}
