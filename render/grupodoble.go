@@ -1,7 +1,9 @@
 package render
 
 import (
+	"maps"
 	"os"
+	"slices"
 
 	"gopdf/pdf"
 )
@@ -18,9 +20,12 @@ const (
 
 var sinDoble = os.Getenv("GOPDF_SINDOBLE") != ""
 
+// nivelesVistos es lo que se contó de un formulario, mirando hasta tope.
+type nivelesVistos struct{ tope, niveles int }
+
 // nivelesFundidos cuenta cuántos formularios anidados, hasta tope, usan modos de fusión que no son Normal, empezando por
 // el de esos recursos.
-func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.Stream]int) int {
+func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.Stream]nivelesVistos) int {
 	if tope == 0 || recursos == nil {
 		return 0
 	}
@@ -35,19 +40,26 @@ func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.St
 		return 0
 	}
 	dentro := 0
-	for _, v := range d.Dic(recursos["XObject"]) {
+	xs := d.Dic(recursos["XObject"])
+	for _, n := range slices.Sorted(maps.Keys(xs)) { // siempre en el mismo orden: hay un tope y puede haber ciclos
 		if len(vistos) >= maxMirarNiveles {
 			break
 		}
-		s := d.Str(v)
-		if s == nil || vistos[s] >= tope {
+		s := d.Str(xs[n])
+		if s == nil {
 			continue
 		}
-		vistos[s] = tope
+		if v := vistos[s]; v.tope >= tope {
+			dentro = max(dentro, min(v.niveles, tope-1))
+			continue
+		}
+		vistos[s] = nivelesVistos{tope: tope}
 		if d.Nombre(d.Dic(s.Dict["Group"])["S"]) != "Transparency" {
 			continue
 		}
-		if dentro = max(dentro, nivelesFundidos(d, d.Dic(s.Dict["Resources"]), tope-1, vistos)); dentro == tope-1 {
+		k := nivelesFundidos(d, d.Dic(s.Dict["Resources"]), tope-1, vistos)
+		vistos[s] = nivelesVistos{tope, k}
+		if dentro = max(dentro, k); dentro == tope-1 {
 			break
 		}
 	}
@@ -57,7 +69,7 @@ func nivelesFundidos(d *pdf.Doc, recursos pdf.Dict, tope int, vistos map[*pdf.St
 // alDobleCabe dice si un grupo con esos recursos se dibuja al doble.
 func (it *Interprete) alDobleCabe(lim IRect, recursos pdf.Dict) bool {
 	return !sinDoble && !it.alDoble && 4*lim.W()*lim.H() <= maxPixDoble &&
-		it.c.uso(recursos, usoFundidos, func() int { return nivelesFundidos(it.doc, recursos, nivelesDoble, map[*pdf.Stream]int{}) }) >= nivelesDoble
+		it.c.uso(recursos, usoFundidos, func() int { return nivelesFundidos(it.doc, recursos, nivelesDoble, map[*pdf.Stream]nivelesVistos{}) }) >= nivelesDoble
 }
 
 // grupoDoble dibuja un grupo aislado de muchos niveles al doble de tamaño y lo compone reducido. Falso si no es de esos,

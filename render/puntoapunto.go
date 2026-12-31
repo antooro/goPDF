@@ -82,7 +82,7 @@ func gruposFundidos(d *pdf.Doc, recursos pdf.Dict, mirados map[*pdf.Stream]bool,
 		mirados[s] = true
 		suyos := d.Dic(s.Dict["Resources"])
 		if d.Nombre(d.Dic(s.Dict["Group"])["S"]) == "Transparency" &&
-			nivelesFundidos(d, suyos, nivelesPuntos, map[*pdf.Stream]int{}) >= nivelesPuntos || gruposFundidos(d, suyos, mirados, dics) {
+			nivelesFundidos(d, suyos, nivelesPuntos, map[*pdf.Stream]nivelesVistos{}) >= nivelesPuntos || gruposFundidos(d, suyos, mirados, dics) {
 			return true
 		}
 	}
