@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"sync"
 )
 
 // Trazos que se cruzan consigo mismos. El rasterizador suma el área de los cuadriláteros de cada tramo y recorta la suma
@@ -111,15 +112,27 @@ func quitarPisado(ps []Polilinea, cov *Cobertura) { corregirPisado(ps, cov, fals
 // cubrirHondo pone en cov lo que cubre ps, medido en esas líneas y nada más.
 func cubrirHondo(ps []Polilinea, cov *Cobertura) { corregirPisado(ps, cov, true) }
 
+// memoriaPisado: la de corregirPisado. En una página con miles de trazos, pedirla en cada uno costaba más que dibujarlos.
+type memoriaPisado struct {
+	cortes      [bandaLineas * lineasTrazo][]corteLinea
+	aux         []corteLinea
+	union, suma []float32
+}
+
+var memoriasPisado = sync.Pool{New: func() any { return new(memoriaPisado) }}
+
 func corregirPisado(ps []Polilinea, cov *Cobertura, hondo bool) {
 	r := cov.R
 	w, h := r.W(), r.H()
 	escala := escalaCortes(w)
 	bandas := (h + bandaLineas - 1) / bandaLineas
 	paralelo(0, bandas, len(ps[0].P)*lineasTrazo, func(ba, bb int) {
-		cortes := make([][]corteLinea, bandaLineas*lineasTrazo)
-		var aux []corteLinea
-		union, suma := make([]float32, w+1), make([]float32, w+1)
+		m := memoriasPisado.Get().(*memoriaPisado)
+		defer memoriasPisado.Put(m)
+		if len(m.union) <= w {
+			m.union, m.suma = make([]float32, 2*(w+1)), make([]float32, 2*(w+1))
+		}
+		cortes, union, suma := m.cortes[:], m.union[:w+1], m.suma[:w+1]
 		for b := ba; b < bb; b++ {
 			ya, yb := b*bandaLineas, min((b+1)*bandaLineas, h)
 			cortarLineas(ps, r, ya, (yb-ya)*lineasTrazo, lineasTrazo, escala, cortes)
@@ -127,10 +140,10 @@ func corregirPisado(ps []Polilinea, cov *Cobertura, hondo bool) {
 				clear(union)
 				clear(suma)
 				for _, c := range cortes[(y-ya)*lineasTrazo : (y-ya+1)*lineasTrazo] {
-					if len(aux) < len(c) {
-						aux = make([]corteLinea, 2*len(c))
+					if len(m.aux) < len(c) {
+						m.aux = make([]corteLinea, 2*len(c))
 					}
-					unirLinea(ordenarCortes(c, aux), escala, union, suma)
+					unirLinea(ordenarCortes(c, m.aux), escala, union, suma)
 				}
 				if hondo {
 					for x := range w {
