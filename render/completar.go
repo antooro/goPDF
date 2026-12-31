@@ -43,6 +43,9 @@ func (it *Interprete) completar(s *pdf.Stream, contenido []byte, recursos pdf.Di
 	if len(faltan) == 0 {
 		return recursos
 	}
+	if r := it.completos[s]; r != nil {
+		return r
+	}
 	var hay []any
 	var cuales []nombreUsado
 	var halla strings.Builder
@@ -61,7 +64,11 @@ func (it *Interprete) completar(s *pdf.Stream, contenido []byte, recursos pdf.Di
 			break
 		}
 	}
+	if it.completos == nil {
+		it.completos = map[*pdf.Stream]pdf.Dict{}
+	}
 	if len(hay) == 0 {
+		it.completos[s] = recursos
 		return recursos
 	}
 	// Los mismos cada vez: por ellos se guardan los grupos ya dibujados y lo que se pregunta de los recursos.
@@ -69,6 +76,7 @@ func (it *Interprete) completar(s *pdf.Stream, contenido []byte, recursos pdf.Di
 	it.c.mu.Lock()
 	defer it.c.mu.Unlock()
 	if r, ok := it.c.completos[k]; ok {
+		it.completos[s] = r.todos
 		return r.todos
 	}
 	todos := pdf.Dict{}
@@ -91,6 +99,7 @@ func (it *Interprete) completar(s *pdf.Stream, contenido []byte, recursos pdf.Di
 		it.c.completos = map[claveCompletar]recursosCompletos{}
 	}
 	it.c.completos[k] = recursosCompletos{todos, recursos}
+	it.completos[s] = todos
 	return todos
 }
 

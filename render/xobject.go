@@ -186,7 +186,15 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 	aislado = aislado || it.soloAlfa // el fondo no cambia la opacidad del grupo
 	// Cada nivel de grupos necesita su lienzo mientras se dibujan los de dentro: si no caben, se hace por tiras.
 	if n := lim.W() * lim.H(); !it.enTiras && n > 1<<16 {
-		if tiras := min((n*bytesNivel*(1+it.nivelesGrupos(recursos, 0))+maxNiveles-1)/maxNiveles, lim.H()/16); tiras > 1 {
+		bytes := n * bytesNivel * (1 + it.nivelesGrupos(recursos, 0))
+		if aislado && bytes > maxNiveles/4 && it.alDobleCabe(lim, recursos) {
+			bytes *= 4
+		}
+		tiras := 1
+		if bytes > maxNiveles { // y ya puestos, con holgura: los búferes se redondean hacia arriba y se recogen tarde
+			tiras = min((bytes+maxNiveles/4-1)/(maxNiveles/4), lim.H()/16)
+		}
+		if tiras > 1 {
 			it.enTiras = true
 			for k := range tiras {
 				l := IRect{lim.X0, lim.Y0 + k*lim.H()/tiras, lim.X1, lim.Y0 + (k+1)*lim.H()/tiras}
@@ -327,7 +335,10 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 		if cs == nil {
 			// El /BC va en el espacio del grupo: si no lo dice, los demás lectores no hacen caso del /BC.
 		} else if v := d.Nums(sm["BC"]); len(v) > 0 {
-			if esp != nil && len(v) >= esp.N() && esp.N() > 0 {
+			if esp != nil && esp.N() > 0 {
+				for len(v) < esp.N() {
+					v = append(v, 0) // los componentes que falten
+				}
 				bc[0], bc[1], bc[2] = esp.RGB(v)
 			}
 		} else if _, ok := esp.(esCMYK); ok && sinNada(it.c.contenido(d, g)) {

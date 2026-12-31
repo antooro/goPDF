@@ -197,7 +197,8 @@ type Interprete struct {
 	// pintar. prefijo: las partes del trazado actual hechas en trozos anteriores, que se juntan con
 	// it.tr cuando hace falta su geometría.
 	soloEstado     bool
-	recorteCortado bool // se ha estrechado un recorte con recCortado
+	completos      map[*pdf.Stream]pdf.Dict // ver completar.go
+	recorteCortado bool                     // se ha estrechado un recorte con recCortado
 	// colorFijo: dentro de un glifo Type 3 que empieza con d1 (solo da la forma), los colores no cuentan.
 	colorFijo bool
 	prefijo   []*parteTrazado

@@ -3,6 +3,7 @@ package render
 import (
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -258,6 +259,12 @@ func TestTransparenciasSinBBoxNiCS(t *testing.T) {
 	l := pintar30([]byte("/M gs 0 0 100 100 re f"), pdf.Dict{"ExtGState": pdf.Dict{"M": pdf.Dict{"SMask": pdf.Dict{"S": pdf.Name("Luminosity"), "G": g, "BC": pdf.Array{1}}}}})
 	mirarTr(t, "dentro", l, 20, 50, 0, 0, 0, 1)
 	mirarTr(t, "fuera", l, 80, 50, 0, 0, 0, 0)
+	// Con espacio pero sin todos los componentes, los que faltan son cero.
+	g = forma30("1 g 0 0 50 100 re f", juntarTr(grupoTr(pdf.Dict{"CS": pdf.Name("DeviceRGB")}), pdf.Dict{"BBox": pdf.Array{0, 0, 50, 100}}))
+	l = pintar30([]byte("/M gs 0 0 100 100 re f"), pdf.Dict{"ExtGState": pdf.Dict{"M": pdf.Dict{"SMask": pdf.Dict{"S": pdf.Name("Luminosity"), "G": g, "BC": pdf.Array{0, 1}}}}})
+	if a := alfa30(l, 80, 50); a < 0.5 || a > 0.7 {
+		t.Errorf("con un /BC verde: %g", a)
+	}
 }
 
 // Los modos de fusión se ven también entre miles de formularios y en los recursos de una fuente Type 3.
@@ -333,5 +340,29 @@ func TestTransparenciasGrupoAparteEnTrozo(t *testing.T) {
 	l.vaciarCola()
 	if a, b := l.P[4*(5*20+2)+3], l.P[4*(5*20+7)+3]; a != 1 || b != 0 {
 		t.Errorf("%g y %g, no 1 y 0", a, b)
+	}
+}
+
+// Doscientos grupos uno dentro de otro, a página completa, caben en poca memoria.
+func TestTransparenciasGruposMuyHondos(t *testing.T) {
+	if testing.Short() {
+		t.Skip("contenido grande")
+	}
+	f := forma30("1 0 0 rg 0 0 50 50 re f", grupoTr(pdf.Dict{"I": true}))
+	for range 200 {
+		f = forma30("/E gs /F Do", juntarTr(grupoTr(pdf.Dict{"I": true}), pdf.Dict{"Resources": pdf.Dict{
+			"XObject": pdf.Dict{"F": f}, "ExtGState": pdf.Dict{"E": pdf.Dict{"ca": 0.99, "BM": pdf.Name("Screen")}}}}))
+	}
+	var a, b runtime.MemStats
+	runtime.ReadMemStats(&a)
+	l := NuevoLienzo(IRect{0, 0, 600, 600})
+	nuevoInterprete(&pdf.Doc{}, l, Matriz{6, 0, 0, 6, 0, 0}, nil, pdf.Dict{"XObject": pdf.Dict{"F": f}}, NuevasCaches(), l.R).Ejecutar([]byte("/F Do"))
+	l.vaciarCola()
+	runtime.ReadMemStats(&b)
+	if n := (b.HeapSys - min(a.HeapSys, b.HeapSys)) >> 20; n > 1500 {
+		t.Errorf("%d MB", n)
+	}
+	if l.P[4*(100*600+100)+3] < 0.1 {
+		t.Error("no se ha dibujado")
 	}
 }
