@@ -718,6 +718,7 @@ type funcionPS struct {
 	maxReg    int
 	maxEstado int
 	lotes     sync.Pool
+	unos      sync.Pool
 }
 
 // GOPDF_SINFUNDIR=1 desactiva la fusión de plantillas (para medir y comparar).
@@ -1304,17 +1305,28 @@ func (f *funcionPS) lote(L int) *lotePS {
 	return l
 }
 
+// unaPS: entradas y salidas de un solo punto.
+type unaPS struct{ ins, outs [][]float64 }
+
 func (f *funcionPS) Eval(in, out []float64) {
-	ins := make([][]float64, f.nIn)
+	u, _ := f.unos.Get().(*unaPS)
+	if u == nil {
+		m := make([]float64, f.nIn+f.nOut)
+		u = &unaPS{ins: make([][]float64, f.nIn), outs: make([][]float64, f.nOut)}
+		for k := range u.ins {
+			u.ins[k] = m[k : k+1 : k+1]
+		}
+		for k := range u.outs {
+			u.outs[k] = m[f.nIn+k : f.nIn+k+1 : f.nIn+k+1]
+		}
+	}
+	defer f.unos.Put(u)
+	ins, outs := u.ins, u.outs
 	for k := range ins {
-		ins[k] = []float64{0} // su dominio puede tener más entradas que las que le dan
+		ins[k][0] = 0 // su dominio puede tener más entradas que las que le dan
 		if k < len(in) {
 			ins[k][0] = in[k]
 		}
-	}
-	outs := make([][]float64, f.nOut)
-	for k := range outs {
-		outs[k] = make([]float64, 1)
 	}
 	f.EvalLote(ins, outs, 1)
 	for k := 0; k < f.nOut && k < len(out); k++ {

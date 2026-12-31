@@ -32,6 +32,92 @@ type pasoMuestras struct {
 	de        *muestrasImagen // de quién son los colores vistos
 }
 
+// loteColores calcula de una vez los colores distintos de unas cuantas muestras seguidas: hay fórmulas de tinta que por lotes
+// cuestan la décima parte que una a una.
+type loteColores struct {
+	e       *esSeparacion
+	f       FuncionLote
+	ins     [][]float64
+	outs    [][]float64
+	claves  []uint64
+	color   [loteMuestras][3]float32
+	de      [loteMuestras]int32 // de cada muestra, cuál de los pendientes es el suyo; o -1 y ya está en color
+	alt     []float64
+	propios map[uint64]int32
+}
+
+const loteMuestras = 256
+
+func nuevoLoteColores(esp EspacioColor, n int) *loteColores {
+	e, ok := esp.(*esSeparacion)
+	if !ok || e.ninguno || e.f == nil || e.alt == nil {
+		return nil
+	}
+	f, ok := e.f.(FuncionLote)
+	if !ok {
+		return nil
+	}
+	l := &loteColores{e: e, f: f, alt: make([]float64, max(e.alt.N(), e.f.NumSalidas())), propios: map[uint64]int32{}}
+	for range n {
+		l.ins = append(l.ins, make([]float64, loteMuestras))
+	}
+	for range l.alt {
+		l.outs = append(l.outs, make([]float64, loteMuestras))
+	}
+	return l
+}
+
+// hacer deja en color los de las muestras [x0, x1) de la fila.
+func (l *loteColores) hacer(m *muestrasImagen, fila []byte, x0, x1 int, vistos []colorVisto) {
+	l.claves = l.claves[:0]
+	clear(l.propios)
+	for x := x0; x < x1; x++ {
+		k := claveMuestra(fila[x*m.n : (x+1)*m.n])
+		if q := &vistos[sitioVisto(k)]; q.lleno && q.clave == k {
+			l.de[x-x0], l.color[x-x0] = -1, q.c
+			continue
+		}
+		j, ok := l.propios[k]
+		if !ok {
+			j = int32(len(l.claves))
+			l.propios[k] = j
+			l.claves = append(l.claves, k)
+			for c := range l.ins {
+				l.ins[c][j] = m.dmin[c] + float64(fila[x*m.n+c])*(m.dmax[c]-m.dmin[c])/m.maxv
+			}
+		}
+		l.de[x-x0] = j
+	}
+	if len(l.claves) == 0 {
+		return
+	}
+	l.f.EvalLote(l.ins, l.outs[:l.e.f.NumSalidas()], len(l.claves))
+	for x := range x1 - x0 {
+		j := l.de[x]
+		if j < 0 {
+			continue
+		}
+		q := &vistos[sitioVisto(l.claves[j])]
+		if !q.lleno || q.clave != l.claves[j] {
+			for k, o := range l.outs {
+				l.alt[k] = o[j]
+			}
+			r, g, b := l.e.alt.RGB(l.alt[:l.e.alt.N()])
+			*q = colorVisto{l.claves[j], true, [3]float32{r, g, b}}
+		}
+		l.color[x] = q.c
+	}
+}
+
+func claveMuestra(v []byte) (k uint64) {
+	for _, v := range v {
+		k = k<<8 | uint64(v)
+	}
+	return k
+}
+
+func sitioVisto(k uint64) uint64 { return k * 0x9E3779B97F4A7C15 >> 54 % coloresVistos }
+
 var pasosMuestras prestados[pasoMuestras]
 
 // reducir promedia las h primeras filas de f en las salidas de img.
@@ -47,12 +133,14 @@ func (m *muestrasImagen) reducir(img *imagenDec, f *filasImagen, h int) {
 		}
 		comp := aCeros(&b.comp, m.n)
 		var vistos []colorVisto
+		var lote *loteColores
 		if m.tabla == nil && m.bpc == 8 && m.n <= 8 {
 			if b.de != m {
 				aCeros(&b.vistos, coloresVistos)
 				b.de = m
 			}
 			vistos = b.vistos
+			lote = nuevoLoteColores(m.esp, m.n)
 		}
 		// Filas de salida en curso: la de la fila que se lee y la siguiente (una fila puede repartirse entre dos).
 		acc, acc2 := aCeros(&b.acc, 5*ow), aCeros(&b.acc2, 5*ow)
@@ -96,12 +184,14 @@ func (m *muestrasImagen) reducir(img *imagenDec, f *filasImagen, h int) {
 				switch {
 				case m.tabla != nil:
 					t = m.tabla[leerMuestra(fila, x, m.bpc)]
-				case vistos != nil:
-					k := uint64(0)
-					for _, v := range fila[x*m.n : (x+1)*m.n] {
-						k = k<<8 | uint64(v)
+				case lote != nil:
+					if x%loteMuestras == 0 {
+						lote.hacer(m, fila, x, min(x+loteMuestras, m.w), vistos)
 					}
-					q := &vistos[k*0x9E3779B97F4A7C15>>54%coloresVistos]
+					t = lote.color[x%loteMuestras]
+				case vistos != nil:
+					k := claveMuestra(fila[x*m.n : (x+1)*m.n])
+					q := &vistos[sitioVisto(k)]
 					if !q.lleno || q.clave != k {
 						*q = colorVisto{k, true, color(x)}
 					}
