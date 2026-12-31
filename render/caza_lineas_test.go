@@ -373,15 +373,22 @@ func TestLineasGuionesTapados(t *testing.T) {
 
 // Un tramo más corto que la pluma entre dos esquinas: la punta del siguiente asoma por el otro lado y también se pinta.
 func TestLineasTramoCorto(t *testing.T) {
-	e := Estilo{Ancho: 12, Join: 2, Inglete: 1}
-	pts := []float64{54.388, 53.425, 47.637, 19.138, 47.416, 22.799, 26.473, 38.014}
-	a := cobLineas(t, caminoLineas(pts...), Identidad, e)
-	// Lo que pinta, al menos, cada tramo por su cuenta.
-	for k := 0; k+3 < len(pts); k += 2 {
-		b := cobLineas(t, caminoLineas(pts[k:k+4]...), Identidad, e)
-		for i := range b {
-			if float64(b[i]-a[i]) > 0.02 {
-				t.Fatalf("en %d,%d cubre %.2f y solo el tramo %d ya cubre %.2f", i%60, i/60, a[i], k/2, b[i])
+	for _, c := range []struct {
+		ancho float64
+		pts   []float64
+	}{
+		{12, []float64{54.388, 53.425, 47.637, 19.138, 47.416, 22.799, 26.473, 38.014}},
+		{20, []float64{38.9173, 25.4032, 37.3029, 25.6082, 37.7832, 27.7125, 37.8408, 28.7955, 38.9173, 25.4032}}, // con un giro suave
+	} {
+		e := Estilo{Ancho: c.ancho, Join: 2, Inglete: 1}
+		a := cobLineas(t, caminoLineas(c.pts...), Identidad, e)
+		// Lo que pinta, al menos, cada tramo por su cuenta.
+		for k := 0; k+3 < len(c.pts); k += 2 {
+			b := cobLineas(t, caminoLineas(c.pts[k:k+4]...), Identidad, e)
+			for i := range b {
+				if float64(b[i]-a[i]) > 0.02 {
+					t.Fatalf("ancho %g: en %d,%d cubre %.2f y solo el tramo %d ya cubre %.2f", c.ancho, i%60, i/60, a[i], k/2, b[i])
+				}
 			}
 		}
 	}

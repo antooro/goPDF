@@ -150,7 +150,11 @@ func (p *plumaTrazo) esquina(der, izq *bordeTrazo, x, y, d0x, d0y, l0, d1x, d1y,
 	if cruce {
 		t = hw * math.Sqrt(max(0, (1-punto)/2)) / cos
 	}
-	if t+dentro.come <= l0 && t <= l1 && (punto > cosCurva || hw*math.Abs(cruz) <= min(l0, l1)*(1+1e-6)) {
+	margen := 0.0
+	if punto > cosCurva {
+		margen = 0.5 / p.esc // en una curva aplanada, tramos de largos distintos; lo que asoma lo tapan los demás
+	}
+	if t+dentro.come <= l0 && t <= l1 && hw*math.Abs(cruz) <= min(l0, l1)*(1+1e-6)+margen {
 		p.hasta(dentro, !fueraIzq, x-bx, y-by)
 		dentro.come = t
 	} else {
