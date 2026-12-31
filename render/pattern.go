@@ -1207,7 +1207,7 @@ func (it *Interprete) celdasDe(p *Patron, col *Color, r IRect) *celdasSueltas {
 }
 
 // dibujar ejecuta las celdas en dest, dentro de r.
-func (c *celdasSueltas) dibujar(it *Interprete, dest *Lienzo, rec *Recorte, r IRect) {
+func (c *celdasSueltas) dibujar(it *Interprete, dest *Lienzo, r IRect) {
 	var js []junta
 	var fondo [][4]float32
 	if c.contiguas {
@@ -1229,7 +1229,12 @@ func (c *celdasSueltas) dibujar(it *Interprete, dest *Lienzo, rec *Recorte, r IR
 	for i := c.i0; i <= c.i1; i++ {
 		for j := c.j0; j <= c.j1; j++ {
 			ctm := Matriz{1, 0, 0, 1, float64(i) * c.xs, float64(j) * c.ys}.Mul(c.D)
-			gs := estadoInicial(ctm, rec)
+			// Solo sus píxeles: recortar cada una de miles en toda la zona cuesta más que dibujarlas.
+			suya := c.cb.Transformar(ctm).Pixeles().Interseca(r)
+			if suya.Vacio() {
+				continue
+			}
+			gs := estadoInicial(ctm, &Recorte{R: suya})
 			if c.pt == 2 {
 				gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(c.col.r), float64(c.col.g), float64(c.col.b)}}
 				gs.Relleno.actualizar(it.gs.Intento)
@@ -1264,11 +1269,11 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 	// las celdas van directas al destino con un recorte rectangular: sin lienzo intermedio. Pintar encima
 	// en orden es lo mismo que componer el lienzo intermedio, que es opaco donde se pintó.
 	if (!c.contiguas || it.dest.grab == nil) && alfa >= 1 && it.gs.Modo == FNormal && it.gs.Mascara == nil && coberturaLlena(cov) {
-		c.dibujar(it, it.dest, &Recorte{R: cov.R}, cov.R)
+		c.dibujar(it, it.dest, cov.R)
 		return
 	}
 	dest := NuevoLienzo(cov.R)
-	c.dibujar(it, dest, nil, cov.R)
+	c.dibujar(it, dest, cov.R)
 	dest.vaciarCola()
 	if it.dest.grab != nil {
 		dest.retenido = true
@@ -1389,7 +1394,7 @@ func (it *Interprete) finuraConFondo() int {
 // dibujarFino ejecuta las celdas sobre lo que ya hay en g, a k veces su tamaño, y lo deja reducido en él.
 func (c celdasSueltas) dibujarFino(it *Interprete, g *Lienzo, k int) {
 	if k == 1 {
-		c.dibujar(it, g, &Recorte{R: g.R}, g.R)
+		c.dibujar(it, g, g.R)
 		return
 	}
 	g.vaciarCola()
@@ -1414,7 +1419,7 @@ func (c celdasSueltas) dibujarFino(it *Interprete, g *Lienzo, k int) {
 		}
 	})
 	it.alDoble, it.sobre = true, float64(k)*max(it.sobre, 1)
-	c.dibujar(it, l, &Recorte{R: r}, r)
+	c.dibujar(it, l, r)
 	l.vaciarCola()
 	q := 1 / float32(k*k)
 	paralelo(0, h, k*k*w*h, func(ya, yb int) {
