@@ -33,7 +33,8 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		escMin = esc
 	}
 	// Ancho 0 (o casi): la línea más fina que se pueda dibujar, un píxel.
-	if ancho*escMin < 1e-9 {
+	pelo := ancho*escMin < 1e-9
+	if pelo {
 		ancho = max(e.fino, 1) / escMin
 	}
 	hw := ancho / 2
@@ -69,18 +70,42 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 				if e.Cap != 0 {
 					tinta = tintaConRemates(e.Guiones, total, ancho, e.Cap)
 				}
+				if e.Cap == 1 {
+					e.Join = 1 // en las esquinas hay puntos redondos muy juntos
+				}
 			} else {
 				conGuiones, totalG = true, total
 			}
 		}
 	}
 	// Por debajo de un cuarto de píxel, uniones y remates no aportan nada visible.
-	finoDisp := hw*escMin < 0.25
+	finoDisp := hw*esc < 0.25
+	t.giro = giroPluma(hw*esc, conGuiones)
+	plano := Identidad
+	if pelo {
+		// Mide un píxel en todas las direcciones, aunque ctm no estire por igual: se traza ya en píxeles.
+		hw = max(e.fino, 1) / 2
+		finoDisp = false
+		t.giro = giroPluma(hw, conGuiones)
+		if !conGuiones {
+			plano, tol = ctm, 0.1
+		}
+	}
+	t.agudas = t.giro == 0 && e.Join == 0 && e.Inglete > 2 && !finoDisp
+	defer func() { t.giro, t.agudas = 0, false }()
 	if nh := runtime.NumCPU(); !conGuiones && !sinTramos && len(t.Ops) >= 1<<17 && nh > 1 {
-		trazarPorTramos(t, hw, e, ctm, l, finoDisp, esc, tol, nh)
+		if pelo {
+			ctm, esc = Identidad, 1
+		}
+		trazarPorTramos(t, plano, hw, e, ctm, l, finoDisp, esc, tol, nh)
 		return tinta
 	}
-	ps := t.Aplanar(Identidad, tol)
+	if conGuiones {
+		tol *= 0.2 // el largo de la curva decide dónde cae cada guion, y si una esquina cae dentro
+	}
+	ps := t.Aplanar(plano, tol)
+	corto := len(ps) < maxSegsCorto && len(t.P) < 2*maxSegsCorto
+	pisa := corto && puedePisarse(ps, hw)
 	if conGuiones {
 		var ver *Rect
 		if inv, ok := ctm.Inversa(); ok && len(lim) > 0 {
@@ -91,13 +116,32 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 			m := 2 * hw
 			ver = &Rect{v.X0 - m, v.Y0 - m, v.X1 + m, v.Y1 + m}
 		}
-		if !huecosTapados(ps, e, totalG, esc) {
-			limite := maxGuiones
-			if hw*esc > plumaEnorme || ver == nil && len(lim) > 0 { // sin inversa todo se aplasta en una línea sin área
-				limite /= 100
-			}
-			ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, limite, ver)
+		// Huecos que los remates tapan enteros, o casi (los redondos: menos de 0,02 píxeles de festón).
+		tapa := 0.0
+		if e.Cap == 2 && !pelo {
+			tapa = 2 * hw
+		} else if e.Cap == 1 && !pelo {
+			tapa = min(2*hw, math.Sqrt(8*hw*0.02/esc))
 		}
+		enteras := ps
+		limite := maxGuiones
+		if hw*esc > plumaEnorme || ver == nil && len(lim) > 0 { // sin inversa todo se aplasta en una línea sin área
+			limite /= 100
+		}
+		if !huecosTapados(ps, e, totalG, esc) {
+			ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, limite, tapa, hw, ver)
+		}
+		pisa = pisa || corto && (guionesPegados(e, 2*hw) || guionesEnEsquina(enteras, ps, 2*hw))
+	}
+	if pelo {
+		if conGuiones {
+			for _, p := range ps {
+				for i := 0; i+1 < len(p.P); i += 2 {
+					p.P[i], p.P[i+1] = ctm.Aplicar(p.P[i], p.P[i+1])
+				}
+			}
+		}
+		ctm, esc = Identidad, 1
 	}
 	if nh := runtime.NumCPU(); len(ps) >= 4096 && nh > 1 {
 		// Muchos subtrazados: cada hilo hace los contornos de un tramo seguido y luego se juntan en el
@@ -146,9 +190,11 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	if len(ps) > 0 {
 		l.S = slices.Grow(l.S, segsEstimados(ps, finoDisp))
 	}
+	l.pisa = false
 	for _, p := range ps {
 		trazarPoli(p, hw, e, ctm, l, finoDisp, esc)
 	}
+	l.pisa = l.pisa || pisa
 	return tinta
 }
 
@@ -191,7 +237,7 @@ const loteTramo = 4096
 // aplana por lotes de subtrazados enteros y hace los contornos de cada lote según sale, en trozos de
 // segmentos que no se copian. Las polilíneas son las mismas que aplanando todo y los segmentos salen en el
 // mismo orden que trazando en secuencia: el rasterizado es idéntico.
-func trazarPorTramos(t *Trazado, hw float64, e Estilo, ctm Matriz, l *Lineas, fino bool, esc, tol float64, nh int) {
+func trazarPorTramos(t *Trazado, plano Matriz, hw float64, e Estilo, ctm Matriz, l *Lineas, fino bool, esc, tol float64, nh int) {
 	cortes, usa := t.tramos(nh)
 	nt := len(cortes) - 1
 	partes := make([]Lineas, nt)
@@ -212,7 +258,7 @@ func trazarPorTramos(t *Trazado, hw float64, e Estilo, ctm Matriz, l *Lineas, fi
 					b++
 				}
 				pb := pa + numerosOps(ops[a:b])
-				out, buf = t.aplanarOps(ops[a:b], P[pa:pb], Identidad, tol, out[:0], buf[:0])
+				out, buf = t.aplanarOps(ops[a:b], P[pa:pb], plano, tol, out[:0], buf[:0])
 				// Un trozo nuevo si lo que se espera no cabe en el actual (si aun así crece, da igual).
 				if est := segsEstimados(out, fino); cap(lh.S)-len(lh.S) < est {
 					if len(lh.S) > 0 {
@@ -271,7 +317,10 @@ func trazarDirecto(t *Trazado, ctm Matriz, e Estilo, r IRect) (*Cobertura, bool)
 		return nil, false
 	}
 	hw, tol := e.Ancho/2, 0.1/esc
-	fino := hw*escMin < 0.25
+	fino := hw*esc < 0.25
+	t.giro = giroPluma(hw*esc, false)
+	t.agudas = t.giro == 0 && e.Join == 0 && e.Inglete > 2 && !fino
+	defer func() { t.giro, t.agudas = 0, false }()
 	cortes, usa := t.tramos(tramosDirectos)
 	nt := len(cortes) - 1
 	accs, rngs := make([][]float32, nt), make([][]int32, nt)
@@ -334,7 +383,7 @@ func trazarDirecto(t *Trazado, ctm Matriz, e Estilo, r IRect) (*Cobertura, bool)
 	return cov, true
 }
 
-// segsEstimados: floats de segmentos que dejan los contornos de ps (un cuadrilátero por tramo, más la
+// segsEstimados: floats de segmentos que dejan los contornos de ps (los dos lados de cada tramo, más la
 // unión si no es fino), para reservar de una vez en vez de crecer copiando (la memoria que no se llega a
 // tocar no cuesta nada).
 func segsEstimados(ps []Polilinea, fino bool) int {
@@ -343,9 +392,9 @@ func segsEstimados(ps []Polilinea, fino bool) int {
 		n += len(p.P) / 2
 	}
 	if fino {
-		return 16*n + 64
+		return 10*n + 64
 	}
-	return 32*n + 64
+	return 16*n + 64
 }
 
 // minSalto: periodos seguidos fuera de lo visible a partir de los que se saltan sin cortar los guiones uno a uno.
@@ -403,8 +452,10 @@ const (
 	plumaEnorme = 1 << 14
 )
 
-// aplicarGuiones corta las polilíneas en guiones. Los que caen lejos de ver (si no es nil) no se hacen.
-func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate, limite int, ver *Rect) []Polilinea {
+// aplicarGuiones corta las polilíneas en guiones. Los que caen lejos de ver (si no es nil) no se hacen, y los separados
+// por un hueco de hasta tapa en una misma recta, van en uno: decenas de remates pisados saturarían
+// los bordes. Salvo que los remates (de largo medio) que se quitan salgan de ella más que los que quedan.
+func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate, limite int, tapa, medio float64, ver *Rect) []Polilinea {
 	var out []Polilinea
 	n := len(g)
 	if n%2 == 1 {
@@ -429,6 +480,7 @@ func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate, li
 		restante := g[k] - f
 		on := k%2 == 0
 		var cur []float64
+		finSeg, finPos := -1, 0.0 // dónde acabó el último guion
 		if on {
 			cur = append(cur, pts[0], pts[1])
 		}
@@ -471,6 +523,12 @@ func aplicarGuiones(ps []Polilinea, g []float64, fase, total float64, remate, li
 					cur = append(cur, x, y)
 					out = append(out, Polilinea{P: cur})
 					cur = nil
+					finSeg, finPos = i, pos
+				} else if finSeg == i && pos-finPos <= tapa && (pos >= medio || len(out[len(out)-1].P) == 4) &&
+					(finPos+medio <= lseg || pos+g[(k+1)%n] <= lseg) {
+					u := len(out) - 1
+					cur = out[u].P[:len(out[u].P)-2]
+					out = out[:u]
 				} else {
 					cur = append(cur[:0], x, y)
 				}
@@ -543,27 +601,6 @@ func poligono(l *Lineas, m Matriz, p []float64) {
 	}
 }
 
-func circulo(l *Lineas, m Matriz, cx, cy, r, esc float64) {
-	rd := r * esc
-	n := 8
-	if rd > 2 {
-		n = int(min(60, math.Ceil(math.Pi/math.Acos(max(-1, 1-0.1/rd)))))
-		if n < 8 {
-			n = 8
-		}
-	}
-	if l.tmp == nil {
-		l.tmp = new([128]float64)
-	}
-	p := l.tmp
-	for k := 0; k < n; k++ {
-		a := 2 * math.Pi * float64(k) / float64(n)
-		p[2*k] = cx + r*math.Cos(a)
-		p[2*k+1] = cy + r*math.Sin(a)
-	}
-	poligono(l, m, p[:2*n])
-}
-
 // radioPunto: radio (en píxeles) a partir del cual el punto de un trazo de longitud cero es un círculo de
 // verdad; por debajo basta un octógono con su misma área.
 const radioPunto = 1.0
@@ -616,105 +653,40 @@ func trazarPoli(p Polilinea, hw float64, e Estilo, m Matriz, l *Lineas, fino boo
 		var q [16]float64
 		poligono(l, m, puntoDeTrazo(q[:0], pts[0], pts[1], hw, hw*esc, e.Cap))
 		if e.Cap == 1 && hw*esc >= radioPunto {
-			circulo(l, m, pts[0], pts[1], hw, esc)
+			pl := nuevaPluma(l, m, hw, esc, &e)
+			pl.circulo(pts[0], pts[1])
 		}
 		return
 	}
-	segs := n - 1
-	if cerrada {
-		segs = n
-	}
-	for k := 0; k < segs; k++ {
-		x0, y0 := pts[2*k], pts[2*k+1]
-		j := (k + 1) % n
-		x1, y1 := pts[2*j], pts[2*j+1]
-		dx, dy := x1-x0, y1-y0
-		ln := math.Hypot(dx, dy)
-		if ln == 0 {
-			continue
+	pl := nuevaPluma(l, m, hw, esc, &e)
+	if l.directa != nil && 2*hw*esc <= maxFilamento {
+		// Tan fino que las uniones no aportan nada visible: tramo a tramo, sin contorno.
+		segs := n - 1
+		if cerrada {
+			segs = n
 		}
-		nx, ny := -dy/ln*hw, dx/ln*hw
-		ax, ay, bx, by := x0, y0, x1, y1
-		if !cerrada && (e.Cap == 2 || fino && e.Cap == 1) {
-			ex, ey := dx/ln*hw, dy/ln*hw
-			if e.Cap == 1 {
-				// Tan fino, del semicírculo solo cuenta su área: un rectángulo que mide lo mismo.
-				ex, ey = ex*math.Pi/4, ey*math.Pi/4
-			}
-			if k == 0 {
-				ax, ay = ax-ex, ay-ey
-			}
-			if k == segs-1 {
-				bx, by = bx+ex, by+ey
-			}
-		}
-		if l.directa != nil && l.directa.segmento(m, ax, ay, bx, by, nx, ny, 2*hw*esc) {
-			continue
-		}
-		poligono(l, m, []float64{ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny})
-	}
-	if fino {
-		return
-	}
-	// Uniones.
-	join := func(k int) {
-		i := (k + n - 1) % n
-		j := (k + 1) % n
-		px, py := pts[2*k], pts[2*k+1]
-		d0x, d0y := px-pts[2*i], py-pts[2*i+1]
-		d1x, d1y := pts[2*j]-px, pts[2*j+1]-py
-		l0, l1 := math.Hypot(d0x, d0y), math.Hypot(d1x, d1y)
-		if l0 == 0 || l1 == 0 {
-			return
-		}
-		d0x, d0y, d1x, d1y = d0x/l0, d0y/l0, d1x/l1, d1y/l1
-		cruz := d0x*d1y - d0y*d1x
-		if math.Abs(cruz) < 1e-12 && d0x*d1x+d0y*d1y > 0 {
-			return
-		}
-		switch e.Join {
-		case 1:
-			circulo(l, m, px, py, hw, esc)
-		default:
-			// Lado exterior.
-			s := 1.0
-			if cruz > 0 {
-				s = -1
-			}
-			n0x, n0y := -d0y*hw*s, d0x*hw*s
-			n1x, n1y := -d1y*hw*s, d1x*hw*s
-			if e.Join == 0 {
-				cosT := d0x*d1x + d0y*d1y
-				// razón de inglete = 1/sin(theta/2), con theta el ángulo entre los segmentos
-				sinMedio := math.Sqrt(max(0, (1-cosT)/2))
-				_ = sinMedio
-				cosMedio := math.Sqrt(max(0, (1+cosT)/2))
-				if cosMedio > 1e-9 && 1/cosMedio <= e.Inglete {
-					// Punto del inglete: bisectriz de las normales.
-					bx, by := n0x+n1x, n0y+n1y
-					bl := math.Hypot(bx, by)
-					if bl > 0 {
-						d := hw / cosMedio
-						mx, my := px+bx/bl*d, py+by/bl*d
-						poligono(l, m, []float64{px, py, px + n0x, py + n0y, mx, my, px + n1x, py + n1y})
-						return
-					}
+		for k := range segs {
+			j := (k + 1) % n
+			seg := [4]float64{pts[2*k], pts[2*k+1], pts[2*j], pts[2*j+1]}
+			ln := math.Hypot(seg[2]-seg[0], seg[3]-seg[1])
+			dx, dy := (seg[2]-seg[0])/ln*hw, (seg[3]-seg[1])/ln*hw
+			if !cerrada && e.Cap != 0 {
+				sale := 1.0
+				if e.Cap == 1 {
+					sale = math.Pi / 4
+				}
+				if k == 0 {
+					seg[0], seg[1] = seg[0]-dx*sale, seg[1]-dy*sale
+				}
+				if k == segs-1 {
+					seg[2], seg[3] = seg[2]+dx*sale, seg[3]+dy*sale
 				}
 			}
-			poligono(l, m, []float64{px, py, px + n0x, py + n0y, px + n1x, py + n1y})
+			if !l.directa.segmento(m, seg[0], seg[1], seg[2], seg[3], -dy, dx, 2*hw*esc) {
+				pl.linea(seg[:], false, 0)
+			}
 		}
+		return
 	}
-	if cerrada {
-		for k := 0; k < n; k++ {
-			join(k)
-		}
-	} else {
-		for k := 1; k < n-1; k++ {
-			join(k)
-		}
-		if e.Cap == 1 {
-			circulo(l, m, pts[0], pts[1], hw, esc)
-			circulo(l, m, pts[2*n-2], pts[2*n-1], hw, esc)
-		}
-	}
+	pl.linea(pts, cerrada, e.Cap)
 }

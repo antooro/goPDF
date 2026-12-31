@@ -1566,8 +1566,14 @@ func (it *Interprete) trazoLetra(tr *Trazado, m Matriz, lim IRect) *Cobertura {
 		return nil
 	}
 	l := NuevasLineas()
-	Trazar(transformarTrazado(tr, m.Mul(inv)), it.gs.CTM, it.gs.Estilo, l, lim)
-	return Rasterizar(l, lim, false)
+	tinta := float32(Trazar(transformarTrazado(tr, m.Mul(inv)), it.gs.CTM, it.gs.Estilo, l, lim))
+	cov := it.coberturaPisada(l, lim, it.modoTrazo(l, lim))
+	if cov != nil && tinta < 1 { // guiones más finos que un píxel
+		for i := range cov.A {
+			cov.A[i] *= tinta
+		}
+	}
+	return cov
 }
 
 func transformarTrazado(t *Trazado, m Matriz) *Trazado {

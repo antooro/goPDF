@@ -38,6 +38,12 @@ type Trazado struct {
 	bufOut []Polilinea
 	// Lo mismo por trozo, para aplanar en paralelo los trazados enormes.
 	bufPPar [][]float64
+	// Mientras se aplana para trazarlo con una pluma ancha: cuánto pueden girar sus curvas de un tramo al siguiente (ver
+	// giroPluma). 0: da igual.
+	giro float64
+	// Lo mismo con una pluma estrecha y uniones en inglete: solo hace falta la dirección exacta de las curvas en las esquinas
+	// muy agudas, que con la de la cuerda se quedan sin punta (o la tienen de más).
+	agudas bool
 }
 
 func (t *Trazado) Reset() {
@@ -271,6 +277,16 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 	}
 	i := 0
 	var lx, ly float64
+	var ex, ey float64 // con agudas: la dirección con que acaba la última curva; 0, si lo último no es una curva
+	antes := func(dx, dy float64) {
+		// Lo siguiente sale hacia (dx, dy): si dobla mucho, la curva acaba con un tramo cortísimo en su dirección.
+		if (ex != 0 || ey != 0) && muyAguda(ex, ey, dx, dy) {
+			n := len(buf)
+			x, y := buf[n-2], buf[n-1]
+			buf = append(buf[:n-2], x-ex*tangentePunta, y-ey*tangentePunta, x, y)
+		}
+		ex, ey = 0, 0
+	}
 	for _, op := range ops {
 		switch op {
 		case opMover:
@@ -278,10 +294,13 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 			x, y := m.Aplicar(P[i], P[i+1])
 			i += 2
 			buf = append(buf, x, y)
-			lx, ly = x, y
+			lx, ly, ex, ey = x, y, 0, 0
 		case opLinea:
 			x, y := m.Aplicar(P[i], P[i+1])
 			i += 2
+			if t.agudas {
+				antes(x-lx, y-ly)
+			}
 			buf = append(buf, x, y)
 			lx, ly = x, y
 		case opCurva:
@@ -293,11 +312,30 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 			if len(buf) > muchosPuntos {
 				tope = 100
 			}
-			buf = aplanarCubicaTope(buf, lx, ly, x1, y1, x2, y2, x3, y3, tol, tope)
+			if t.giro > 0 {
+				buf = aplanarParaPluma(buf, lx, ly, x1, y1, x2, y2, x3, y3, tol, t.giro)
+			} else if t.agudas {
+				dx, dy := direccion(lx, ly, x1, y1, x2, y2, x3, y3)
+				n := len(buf)
+				antes(dx, dy)
+				if n = len(buf); n < ini+4 || muyAguda(buf[n-2]-buf[n-4], buf[n-1]-buf[n-3], dx, dy) {
+					buf = append(buf, lx+dx*tangentePunta, ly+dy*tangentePunta)
+				}
+				buf = aplanarCubicaTope(buf, lx, ly, x1, y1, x2, y2, x3, y3, tol, tope)
+				ex, ey = direccion(x3, y3, x2, y2, x1, y1, lx, ly)
+				ex, ey = -ex, -ey
+			} else {
+				buf = aplanarCubicaTope(buf, lx, ly, x1, y1, x2, y2, x3, y3, tol, tope)
+			}
 			lx, ly = x3, y3
 		case opCerrar:
 			if len(buf)-ini >= 2 {
 				sx, sy := buf[ini], buf[ini+1]
+				if dx, dy := sx-lx, sy-ly; t.agudas && dx == 0 && dy == 0 && len(buf)-ini >= 4 {
+					antes(buf[ini+2]-sx, buf[ini+3]-sy)
+				} else if t.agudas {
+					antes(dx, dy)
+				}
 				cerrar(true)
 				buf = append(buf, sx, sy)
 				lx, ly = sx, sy
@@ -306,6 +344,23 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 	}
 	cerrar(false)
 	return out, buf
+}
+
+// direccion con que sale la curva de su primer punto: hacia el siguiente distinto.
+func direccion(x0, y0, x1, y1, x2, y2, x3, y3 float64) (dx, dy float64) {
+	if x1 != x0 || y1 != y0 {
+		return x1 - x0, y1 - y0
+	}
+	if x2 != x0 || y2 != y0 {
+		return x2 - x0, y2 - y0
+	}
+	return x3 - x0, y3 - y0
+}
+
+// muyAguda: de la dirección a a la b se gira más de unos 125 grados.
+func muyAguda(ax, ay, bx, by float64) bool {
+	p := ax*bx + ay*by
+	return p < 0 && 3*p*p > (ax*ax+ay*ay)*(bx*bx+by*by)
 }
 
 // aplanarCubica añade a cur la curva partida en rectas que se apartan de ella menos de tol. Con los puntos en la curva,

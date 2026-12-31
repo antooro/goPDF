@@ -540,6 +540,16 @@ func corregirDensos(ps []Polilinea, dens *Cobertura) bool {
 
 // ordenarEnDos ordena c, de menos de 2·bitsDigito bits, por dígitos. aux tiene al menos su tamaño.
 func ordenarEnDos(c, aux []corteLinea) []corteLinea {
+	if len(c) <= 16 { // lo normal: a mano sale más barato que la llamada
+		for i := 1; i < len(c); i++ {
+			v, j := c[i], i
+			for ; j > 0 && c[j-1] > v; j-- {
+				c[j] = c[j-1]
+			}
+			c[j] = v
+		}
+		return c
+	}
 	if len(c) < 512 {
 		slices.Sort(c)
 		return c
@@ -616,6 +626,16 @@ func cortarLineas(ps []Polilinea, r IRect, ya, total int, porFila float64, escal
 
 // ordenarCortes ordena c, por dígitos si son muchos. aux tiene al menos su tamaño; el resultado puede quedar en él.
 func ordenarCortes(c, aux []corteLinea) []corteLinea {
+	if len(c) <= 16 { // lo normal: a mano sale más barato que la llamada
+		for i := 1; i < len(c); i++ {
+			v, j := c[i], i
+			for ; j > 0 && c[j-1] > v; j-- {
+				c[j] = c[j-1]
+			}
+			c[j] = v
+		}
+		return c
+	}
 	if len(c) < 512 {
 		slices.Sort(c)
 		return c
@@ -654,11 +674,17 @@ func unirLinea(c []corteLinea, escala float32, union, suma []float32) {
 		if v != 0 && x > ant {
 			n := float32(max(v, -v))
 			i, j := int(ant), int(x)
-			for ; i < j; i++ {
+			if i < j {
 				t := float32(i+1) - ant
 				union[i] += t
 				suma[i] += n * t
-				ant = float32(i + 1)
+				u, s := union[i+1:j], suma[i+1:j]
+				s = s[:len(u)]
+				for k := range u {
+					u[k]++
+					s[k] += n
+				}
+				i, ant = j, float32(j)
 			}
 			union[i] += x - ant
 			suma[i] += n * (x - ant)

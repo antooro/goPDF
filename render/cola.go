@@ -1222,6 +1222,8 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo&^modoPisado))
 		if e.modo&modoPisado != 0 {
 			t.regla.corregirRegla(segs, cov, r.X0, y0, w, hh, e.modo&modoParImpar != 0)
+		} else if e.modo == modoTrazoPisado {
+			t.regla.corregirRegla(segs, cov, r.X0, y0, w, hh, false)
 		}
 		if e.grupo >= 0 {
 			// Miembro de un grupo: su cobertura se suma a la del grupo, que se compone de una vez al acabar.

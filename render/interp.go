@@ -921,7 +921,7 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 			gs.Estilo.Join = int(v[0])
 		}
 	case "M":
-		if v := a(1); v != nil && v[0] >= 0 {
+		if v := a(1); v != nil {
 			gs.Estilo.Inglete = v[0]
 		}
 	case "d":
@@ -1050,18 +1050,28 @@ func (it *Interprete) rellenarYTrazar(parImpar bool) {
 		})
 		return
 	}
+	corto := false
 	if !it.soloEstado && it.trazoTransparente() {
-		it.hueco = it.coberturaTrazo()
+		it.hueco, corto = it.coberturaTrazo()
 	}
 	it.rellenar(parImpar)
-	if it.hueco != nil {
-		it.hueco.Soltar()
-		it.hueco = nil
-	}
 	if it.pend != nil {
 		it.vaciarPend() // el relleno se ha aplazado, y va debajo del trazo
 	}
-	it.trazar()
+	hueco := it.hueco
+	it.hueco = nil
+	if hueco == nil || !corto {
+		hueco.Soltar()
+		it.trazar()
+		return
+	}
+	// El trazo ya está hecho.
+	final := it.conRecorte(hueco)
+	it.pintar(final, &it.gs.Trazo, it.gs.AlfaT)
+	hueco.Soltar()
+	if final != hueco {
+		final.Soltar()
+	}
 }
 
 // trazoTransparente dice si por debajo de un trazo se ve algo.
@@ -1121,22 +1131,24 @@ func finComentario(b []byte, i int) int {
 	return i
 }
 
-// coberturaTrazo es lo que cubriría el trazo del trazado actual, sin recortar; nil si nada.
-func (it *Interprete) coberturaTrazo() *Cobertura {
+// coberturaTrazo es lo que cubriría el trazo del trazado actual, sin recortar; nil si nada. corto dice si trazar pintaría justo
+// eso: los largos los hace de otras maneras.
+func (it *Interprete) coberturaTrazo() (cov *Cobertura, corto bool) {
 	it.materializar()
 	lim := it.limite()
 	if it.tr.Vacio() || lim.Vacio() {
-		return nil
+		return nil, false
 	}
 	l := it.lineas.Reiniciar()
 	tinta := float32(Trazar(&it.tr, it.gs.CTM, it.gs.Estilo, l, lim))
-	cov := Rasterizar(l, lim, false)
+	corto = len(l.S)/4 < minSegsSolape && len(l.Trozos) == 0 && len(it.tr.Ops) > 2
+	cov = it.coberturaPisada(l, lim, it.modoTrazo(l, lim))
 	if cov != nil && tinta < 1 {
 		for i := range cov.A {
 			cov.A[i] *= tinta
 		}
 	}
-	return cov
+	return cov, corto
 }
 
 // quitar resta de a lo que cubre b: a·(1-b).
@@ -1458,7 +1470,7 @@ func (it *Interprete) trazar() {
 	if lim.Vacio() {
 		return
 	}
-	ext := it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()/2 + it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()*it.gs.Estilo.Inglete + 2
+	ext := it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()/2 + it.gs.Estilo.Ancho*it.gs.CTM.EscalaMax()*max(it.gs.Estilo.Inglete, 1) + 2
 	caja := it.tr.Caja(it.gs.CTM)
 	caja = Rect{caja.X0 - ext, caja.Y0 - ext, caja.X1 + ext, caja.Y1 + ext}
 	if caja.Pixeles().Interseca(lim).Vacio() {
@@ -1478,17 +1490,18 @@ func (it *Interprete) trazar() {
 	}
 	hondo := it.trazoHondo(l)
 	pisado, sePisa := []Polilinea(nil), hondo != nil
-	if !sePisa {
+	modo := it.modoTrazo(l, lim)
+	if !sePisa && modo != modoTrazoPisado {
 		pisado, sePisa = it.trazoPisado(l)
 	}
 	if col, rec, ok := it.pinturaEnCola(&it.gs.Trazo, cajaLineas(l), tinta < 1); ok && !sePisa {
-		if it.dest.encolarLineasT(l, lim, modoNoNulo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec, nil) {
+		if it.dest.encolarLineasT(l, lim, modo, col, it.gs.AlfaT*float32(tinta), tinta < 1, rec, nil) {
 			return
 		}
 	} else {
 		it.dest.vaciarCola()
 	}
-	cov := Rasterizar(l, lim, false)
+	cov := it.coberturaPisada(l, lim, modo)
 	if cov == nil {
 		return
 	}
@@ -1854,7 +1867,7 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 				gs.Estilo.Join = int(f)
 			}
 		case "ML":
-			if f, ok := d.Num(v); ok && f >= 0 {
+			if f, ok := d.Num(v); ok {
 				gs.Estilo.Inglete = f
 			}
 		case "D":
