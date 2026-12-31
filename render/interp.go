@@ -858,15 +858,15 @@ func (it *Interprete) operador(op []byte, ops []operando) {
 			gs.Estilo.Ancho = math.Abs(v[0])
 		}
 	case "J":
-		if v := a(1); v != nil {
+		if v := a(1); v != nil && ceroUnoDos(v[0]) {
 			gs.Estilo.Cap = int(v[0])
 		}
 	case "j":
-		if v := a(1); v != nil {
+		if v := a(1); v != nil && ceroUnoDos(v[0]) {
 			gs.Estilo.Join = int(v[0])
 		}
 	case "M":
-		if v := a(1); v != nil {
+		if v := a(1); v != nil && v[0] >= 0 {
 			gs.Estilo.Inglete = v[0]
 		}
 	case "d":
@@ -1755,15 +1755,15 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 				gs.Estilo.Ancho = math.Abs(f)
 			}
 		case "LC":
-			if f, ok := d.Num(v); ok {
+			if f, ok := d.Num(v); ok && ceroUnoDos(f) {
 				gs.Estilo.Cap = int(f)
 			}
 		case "LJ":
-			if f, ok := d.Num(v); ok {
+			if f, ok := d.Num(v); ok && ceroUnoDos(f) {
 				gs.Estilo.Join = int(f)
 			}
 		case "ML":
-			if f, ok := d.Num(v); ok {
+			if f, ok := d.Num(v); ok && f >= 0 {
 				gs.Estilo.Inglete = f
 			}
 		case "D":
@@ -2004,3 +2004,6 @@ func unaVuelta(p []float64) bool {
 	}
 	return math.Abs(math.Abs(total)-2*math.Pi) < 1e-6
 }
+
+// ceroUnoDos: los únicos remates y uniones que hay (8.4.3.3 y 8.4.3.4). Con otro valor se queda el que había.
+func ceroUnoDos(v float64) bool { return v == 0 || v == 1 || v == 2 }

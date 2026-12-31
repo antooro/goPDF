@@ -89,6 +89,18 @@ func TestRotosContenido(t *testing.T) {
 		"<</ShadingType 4/ColorSpace/DeviceGray/BitsPerCoordinate 9223372036854775807/BitsPerComponent 8/BitsPerFlag 8/Decode[0 100 0 100 0 1]/Length 9>>\nstream\n123456789\nendstream"), []puntoRotos{azul})
 	mirarRotos(t, "patrón a años luz", pdfRotos("/Resources<</Pattern<</P 5 0 R>>>>", "", "/Pattern cs /P scn 0 0 50 50 re f"+cola,
 		"<</PatternType 1/PaintType 1/TilingType 1/BBox[0 0 75.5 13.6]/XStep 195/YStep 106/Matrix[21.6 116.5 23.9 1 123456789012345678901234567890 1]/Resources<<>>/Length 25>>\nstream\n1 0 0 rg 0 0 60 60 re f  \nendstream"), []puntoRotos{azul})
+	// Remates, uniones e ingletes que no existen: se quedan los que había.
+	trazo := func(antes, malo string) []byte {
+		return dibujarRotos(t, malo, pdfRotos("/Resources<</ExtGState<</G<</LC 7/LJ -1/ML -3>>>>>>", "", "20 w "+antes+malo+" 30 30 m 70 30 l 30 70 l S"))
+	}
+	for _, c := range [][2]string{{"2 J ", "80 J"}, {"2 J ", "-1 J"}, {"1 J ", "0.9 J"}, {"1 j ", "3 j"}, {"1 j ", "-1 j"}, {"", "-5 M"}, {"2 J 1 j ", "/G gs"}} {
+		if !bytes.Equal(trazo(c[0], c[1]), trazo(c[0], "")) {
+			t.Errorf("%q cambia lo que había", c[1])
+		}
+	}
+	if b := trazo("", ""); bytes.Count(b, []byte{0}) < 1000 {
+		t.Error("el trazo no se ve")
+	}
 	// Una /Type0 sin /DescendantFonts y con codificación de fuente simple es una simple.
 	fuente := func(sub string) []byte {
 		return dibujarRotos(t, sub, pdfRotos("/Resources<</Font<</F<</Type/Font/Subtype/"+sub+"/BaseFont/Times-Roman/Encoding/WinAnsiEncoding>>>>>>", "", "BT /F 40 Tf 5 20 Td (Mano) Tj ET"))
