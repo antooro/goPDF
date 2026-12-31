@@ -528,6 +528,7 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 		if err != nil {
 			return nil
 		}
+		m.fundir = m.nc >= 3 && g.nx == 0 && g.rx <= 1 && g.ry <= 1
 		// El espacio que dice el diccionario vale si cuadra con los componentes que trae.
 		if cso == nil || esp.N() != m.nc {
 			switch m.nc {

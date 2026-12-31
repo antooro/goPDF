@@ -1068,6 +1068,7 @@ type imagenJPEG struct {
 	maxV     int
 	ycc      bool // los tres primeros son YCbCr
 	adobe    bool // lo dice la marca de Adobe
+	fundir   bool // los colores con la mitad de muestras se interpolan: solo se nota si la imagen no se reduce
 }
 
 func (l *lectorJPEG) imagen() (*imagenJPEG, error) {
@@ -1107,7 +1108,8 @@ func leerFoto(b []byte, alto int, transf any) (*imagenJPEG, error) {
 type filasJPEG struct {
 	*imagenJPEG
 	cb, cr, rgb []byte
-	ya          int // la fila de color que hay en cb y cr, más uno
+	ya          int      // la fila de color que hay en cb y cr, más uno
+	suma        []uint16 // ver fundirColor
 }
 
 func (m *imagenJPEG) lector() *filasJPEG {
@@ -1136,6 +1138,12 @@ func (f *filasJPEG) fila(y int, dst []byte) {
 		return
 	}
 	yc := y * c[1].v / f.maxV
+	if f.fundir && f.funde() {
+		f.fundirColor(f.cb, &c[1], y)
+		f.fundirColor(f.cr, &c[2], y)
+		f.colores(dst, lum, f.cb, f.cr, y)
+		return
+	}
 	cb, cr := c[1].plano[yc*8*c[1].bw:][:8*c[1].bw], c[2].plano[yc*8*c[2].bw:][:8*c[2].bw]
 	if k := f.maxH / c[1].h; k == 1 {
 		cb, cr = cb[:w], cr[:w]
@@ -1147,6 +1155,12 @@ func (f *filasJPEG) fila(y int, dst []byte) {
 		}
 		cb, cr = f.cb, f.cr
 	}
+	f.colores(dst, lum, cb, cr, y)
+}
+
+// colores junta en dst las muestras de la fila y.
+func (f *filasJPEG) colores(dst, lum, cb, cr []byte, y int) {
+	c, w := f.comp, f.w
 	if f.nc == 3 {
 		if f.ycc {
 			yccARGB(dst, lum, cb, cr)
@@ -1169,6 +1183,53 @@ func (f *filasJPEG) fila(y int, dst []byte) {
 	for x, v := range k {
 		q := dst[4*x : 4*x+4 : 4*x+4]
 		q[0], q[1], q[2], q[3] = lum[x], cb[x], cr[x], v
+	}
+}
+
+// funde dice si los dos colores tienen la mitad de muestras, a lo ancho, a lo alto o las dos cosas.
+func (m *imagenJPEG) funde() bool {
+	a, b := &m.comp[1], &m.comp[2]
+	return a.h == b.h && a.v == b.v && m.maxH <= 2*a.h && m.maxV <= 2*a.v && m.maxH%a.h == 0 && m.maxV%a.v == 0 && (m.maxH > a.h || m.maxV > a.v)
+}
+
+// fundirColor deja en dst la fila y del color c. Cada muestra cubre dos píxeles, con su centro entre ellos: el píxel lleva tres
+// cuartos de la suya y uno de la vecina de su lado.
+func (f *filasJPEG) fundirColor(dst []byte, c *compJPEG, y int) {
+	w, h := (f.w*c.h+f.maxH-1)/f.maxH, (f.h*c.v+f.maxV-1)/f.maxV
+	fila := func(y int) []byte { return c.plano[min(max(y, 0), h-1)*8*c.bw:][:w] }
+	if f.suma == nil {
+		f.suma = make([]uint16, f.w)
+	}
+	s := f.suma[:w]
+	if f.maxV > c.v {
+		a, b := fila(y/2), fila(y/2+y%2*2-1)
+		for x := range s {
+			s[x] = 3*uint16(a[x]) + uint16(b[x])
+		}
+	} else {
+		for x, v := range fila(y) {
+			s[x] = 4 * uint16(v)
+		}
+	}
+	if f.maxH == c.h {
+		for x, v := range s {
+			dst[x] = byte((v + 2) >> 2)
+		}
+		return
+	}
+	n := len(dst) / 2
+	dst[0] = byte((s[0] + 2) >> 2)
+	if n > 0 && w > n {
+		dst[2*n] = byte((3*s[n] + s[max(n-1, 0)] + 8) >> 4) // la última, si el ancho es impar
+	}
+	v := s[0]
+	for x, d := 0, dst[1:]; x+1 < w && len(d) >= 2; x, d = x+1, d[2:] {
+		sig := s[x+1]
+		d[0], d[1] = byte((3*v+sig+7)>>4), byte((3*sig+v+8)>>4)
+		v = sig
+	}
+	if w == n {
+		dst[2*n-1] = byte((s[w-1]*4 + 7) >> 4)
 	}
 }
 

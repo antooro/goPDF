@@ -805,6 +805,8 @@ func (l *jpegRaro) acabar(altoPDF int) (*imagenJPEG, error) {
 		l.h = altoPDF
 	}
 	// Los colores, a la medida de la imagen.
+	filas := &filasJPEG{imagenJPEG: &imagenJPEG{w: l.w, h: l.h, maxH: l.maxH, maxV: l.maxV}}
+	mitad := func(todo, n int) bool { return todo == n || todo == 2*n }
 	for i := range l.comp {
 		c := &l.comp[i]
 		if c.h == l.maxH && c.v == l.maxV {
@@ -814,6 +816,10 @@ func (l *jpegRaro) acabar(altoPDF int) (*imagenJPEG, error) {
 		bw := (l.w + 7) / 8
 		p := make([]byte, 8*bw*l.h)
 		for y := range l.h {
+			if mitad(l.maxH, c.h) && mitad(l.maxV, c.v) {
+				filas.fundirColor(p[8*bw*y:][:l.w], c, y)
+				continue
+			}
 			o, f := p[8*bw*y:][:l.w], c.plano[y*c.v/l.maxV*8*c.bw:][:8*c.bw]
 			for x := range o {
 				o[x] = f[x*c.h/l.maxH]

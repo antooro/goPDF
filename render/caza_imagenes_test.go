@@ -75,6 +75,7 @@ func leerFotoT(t *testing.T, nombre string, b []byte, alto int, transf any) *ima
 	if err != nil {
 		t.Fatalf("%s: %v", nombre, err)
 	}
+	m.fundir = m.nc >= 3 // como los raros
 	return m
 }
 
@@ -424,5 +425,29 @@ func TestImagenesMascaraSinFundir(t *testing.T) {
 		objImagen("/Width 2 /Height 1 /BitsPerComponent 1 /ImageMask true", []byte{0x40}))
 	if a, b := p(46, 50), p(54, 50); !casiIgual(a, [3]int{255, 0, 0}, 3) || !casiIgual(b, [3]int{255, 255, 255}, 3) {
 		t.Errorf("contorno: %v %v", a, b)
+	}
+}
+
+// Los colores con la mitad de muestras se interpolan si la imagen no se reduce: no se ven cuadros de dos en dos.
+func TestImagenesJPEGColorFundido(t *testing.T) {
+	c := compJPEG{h: 1, v: 1, bw: 1, bh: 1, plano: make([]byte, 64)}
+	for i := range c.plano {
+		c.plano[i] = byte(16 * (i % 8)) // una rampa a lo ancho
+	}
+	m := &imagenJPEG{w: 15, h: 16, nc: 3, maxH: 2, maxV: 2, comp: []compJPEG{{h: 2, v: 2, bw: 2, bh: 2, plano: make([]byte, 256)}, c, c}, fundir: true}
+	o := make([]byte, 3*15)
+	for _, y := range []int{0, 7, 15} {
+		m.lector().fila(y, o)
+		for x := range 15 {
+			if v, q := min(max(8*x-4, 0), 112), int(o[3*x+1]); q != v {
+				t.Fatalf("fila %d, columna %d: %d y debe ser %d", y, x, q, v)
+			}
+		}
+	}
+	foto := objImagen("/Width 40 /Height 32 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode", fotoRara(t, "base"))
+	p, b := pintaImagenes(t, "100 0 0 100 0 0 cm /I7 Do", foto), leerFotoT(t, "base", fotoRara(t, "base"), 32, nil).pixeles()
+	i := 3 * (16*40 + 21)
+	if c, q := p(53, 51), [3]int{int(b[i]), int(b[i+1]), int(b[i+2])}; !casiIgual(c, q, 1) {
+		t.Errorf("ampliada: %v y debe ser %v", c, q)
 	}
 }
