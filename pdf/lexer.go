@@ -2,6 +2,7 @@ package pdf
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"strconv"
 )
@@ -35,7 +36,12 @@ func SaltarBlancos(b []byte, i int) int {
 	for i < len(b) {
 		c := b[i]
 		if esBlanco[c] {
-			i++
+			if i++; i&15 == 0 && i+8 <= len(b) { // puede haber millones seguidos
+				if w := uint64(c) * 0x0101010101010101; binary.LittleEndian.Uint64(b[i:]) == w {
+					for i += 8; i+8 <= len(b) && binary.LittleEndian.Uint64(b[i:]) == w; i += 8 {
+					}
+				}
+			}
 		} else if c == '%' {
 			for i < len(b) && b[i] != '\n' && b[i] != '\r' {
 				i++

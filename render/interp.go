@@ -130,6 +130,7 @@ type Estado struct {
 
 // Interprete ejecuta un stream de contenido sobre un lienzo.
 type Interprete struct {
+	ultBT busquedaBT // ver opacasConOtras
 	// fondo: el lienzo de la página aún no tiene su blanco. Se pinta antes de lo primero que pinte, salvo
 	// si eso es un relleno opaco que cubre la página entera: entonces se llena directamente con su color
 	// (una pasada de memoria en vez de dos). Solo en el intérprete de la página (ver DibujarPagina).

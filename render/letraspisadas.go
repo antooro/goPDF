@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"math"
+	"reflect"
 	"slices"
 
 	"gopdf/pdf"
@@ -52,21 +53,61 @@ func (gs *Estado) transparente(modo int) bool {
 
 // opacasConOtras dice si en el objeto de texto que empieza en b[i:] puede cambiar la transparencia: entonces hay que guardar
 // todas sus letras, porque una translúcida deja ver el fondo y no las opacas de antes que pise.
+//
+// Lo buscado se recuerda: sin ET, cada BT volvería a mirar hasta el final.
 func (it *Interprete) opacasConOtras(b []byte, i int) bool {
+	u := &it.ultBT
+	if u.b != &b[0] || u.n != len(b) || i < u.desde {
+		*u = busquedaBT{b: &b[0], n: len(b), desde: i, gs: -1, hay: u.hay && u.rec == dirRecursos(it.recursos), rec: u.rec}
+	}
+	if i >= u.fin {
+		u.fin = finTexto(b, i)
+	}
+	if u.gs < i {
+		if u.gs = len(b); i < len(b) {
+			if k := bytes.Index(b[i:], []byte("gs")); k >= 0 {
+				u.gs = i + k
+			}
+		}
+	}
+	if u.gs+2 > u.fin {
+		return false
+	}
+	if r := dirRecursos(it.recursos); u.rec != r || !u.hay {
+		u.rec, u.hay, u.cambia = r, true, it.hayNoOpacos()
+	}
+	return u.cambia
+}
+
+// busquedaBT: lo último que ha encontrado opacasConOtras en el contenido que empieza en b y mide n.
+type busquedaBT struct {
+	b       *byte
+	n       int
+	desde   int
+	fin, gs int     // el final del primer ET y el primer gs desde ahí
+	rec     uintptr // los recursos de cambia, si hay
+	hay     bool
+	cambia  bool // hay algún estado que no es opaco
+}
+
+func dirRecursos(r pdf.Dict) uintptr { return reflect.ValueOf(r).Pointer() }
+
+// finTexto da dónde acaba el primer ET de b[i:], o el final.
+func finTexto(b []byte, i int) int {
 	fin := i
 	for {
 		k := bytes.Index(b[fin:], []byte("ET"))
 		if k < 0 {
-			fin = len(b)
-			break
+			return len(b)
 		}
-		if fin += k + 2; pdf.EsBlanco(b[fin-3]) && (fin == len(b) || !pdf.EsRegular(b[fin])) {
-			break
+		if fin += k + 2; fin < 3 || pdf.EsBlanco(b[fin-3]) && (fin == len(b) || !pdf.EsRegular(b[fin])) {
+			return fin
 		}
 	}
-	if !bytes.Contains(b[i:fin], []byte("gs")) {
-		return false
-	}
+}
+
+// hayNoOpacos dice si alguno de los estados de los recursos no es opaco o no compone en modo normal.
+func (it *Interprete) hayNoOpacos() bool {
 	d := it.doc
 	for _, v := range d.Dic(it.recursos["ExtGState"]) {
 		e := d.Dic(v)

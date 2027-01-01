@@ -16,8 +16,7 @@ type Funcion interface {
 
 // LeerFuncion construye la función de un objeto PDF (diccionario, stream o array de funciones).
 func LeerFuncion(d *pdf.Doc, o any) Funcion {
-	quedan := maxFunciones
-	return leerFuncion(d, o, 0, &quedan)
+	return leerFuncion(d, o, 0, &cuentaFunciones{quedan: maxFunciones})
 }
 
 // maxFunciones: funciones que puede juntar una, sumando todos los niveles. Una cosida o una lista puede contenerse a sí
@@ -27,21 +26,27 @@ const maxFunciones = 1 << 20
 // maxProfFuncion: unas dentro de otras. La norma no pone tope.
 const maxProfFuncion = 1 << 10
 
-func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
-	if *quedan--; prof > maxProfFuncion || *quedan < 0 {
+// cuentaFunciones: las que se pueden leer aún, y las de streams ya leídas, que se pueden repetir en muchos tramos.
+type cuentaFunciones struct {
+	quedan int
+	hechas map[*pdf.Stream]Funcion
+}
+
+func leerFuncion(d *pdf.Doc, o any, prof int, c *cuentaFunciones) (leida Funcion) {
+	if c.quedan--; prof > maxProfFuncion || c.quedan < 0 {
 		return nil
 	}
 	o = d.Resolver(o)
 	if arr, ok := o.(pdf.Array); ok {
 		if len(arr) == 1 {
-			return leerFuncion(d, arr[0], prof+1, quedan)
+			return leerFuncion(d, arr[0], prof+1, c)
 		}
 		if prof > 0 {
-			*quedan -= 64 * len(arr) // aquí no hacen falta, y se evalúan todas
+			c.quedan -= 64 * len(arr) // aquí no hacen falta, y se evalúan todas
 		}
 		fs := make([]Funcion, 0, len(arr))
 		for _, x := range arr {
-			f := leerFuncion(d, x, prof+1, quedan)
+			f := leerFuncion(d, x, prof+1, c)
 			if f == nil {
 				return nil
 			}
@@ -55,9 +60,18 @@ func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
 	case pdf.Dict:
 		dic = v
 	case *pdf.Stream:
+		if f, ok := c.hechas[v]; ok {
+			return f
+		}
+		defer func() {
+			if c.hechas == nil {
+				c.hechas = map[*pdf.Stream]Funcion{}
+			}
+			c.hechas[v] = leida
+		}()
 		dic = v.Dict
 		st = v
-		*quedan -= len(v.Raw) / 64 // se descomprime cada vez
+		c.quedan -= len(v.Raw) / 64
 	default:
 		return nil
 	}
@@ -90,7 +104,7 @@ func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
 	case 3:
 		fs := []Funcion{}
 		for _, x := range d.Arr(dic["Functions"]) {
-			f := leerFuncion(d, x, prof+1, quedan)
+			f := leerFuncion(d, x, prof+1, c)
 			if f == nil {
 				return nil
 			}

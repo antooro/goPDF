@@ -182,6 +182,12 @@ func (it *Interprete) formulario(s *pdf.Stream, extra func(h *Interprete)) {
 		esGrupo = false
 		gs = it.estadoGrupo(ctm, it.gs.Rec)
 	}
+	// Ni si solo tiene un objeto: se compone él con lo que se compondría el grupo.
+	if esGrupo && !otra && !it.dest.ko && extra == nil && it.puntos == 0 && !it.soloAlfa && !it.heredaPatron() && unSoloObjeto(contenido) {
+		esGrupo = false
+		gs = it.estadoGrupo(ctm, it.gs.Rec)
+		gs.AlfaR, gs.AlfaT, gs.Modo, gs.Mascara = it.gs.AlfaR, it.gs.AlfaR, it.gs.Modo, it.gs.Mascara
+	}
 	if !esGrupo {
 		h := it.subinterprete(it.dest, gs, recursos)
 		h.baseFija, h.soloForma, h.soloAlfa = &ctm, it.soloForma, it.soloAlfa

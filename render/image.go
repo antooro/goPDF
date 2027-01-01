@@ -80,7 +80,7 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 	if conOpacidadPropia(it.doc, s) {
 		que = opacidadSola
 	}
-	it.dibujarImagen(img, ctm, exacta, borde, lim, pix, que)
+	it.dibujarImagen(img, ctm, borde, lim, pix, que)
 }
 
 // rejillaImagen decide cómo se reduce la imagen s, que cae en pix. exacta es su transformación y ctm la ajustada a píxeles
@@ -232,8 +232,8 @@ func potenciaDeDos(v float64) int {
 	return p
 }
 
-// dibujarImagen pinta img dentro de borde. exacta es ctm antes de ajustarla a píxeles enteros. pix son los píxeles de la imagen entera (solo hacen falta si es exacta).
-func (it *Interprete) dibujarImagen(img *imagenDec, ctm, exacta, borde Matriz, lim, pix IRect, que formaFuente) {
+// dibujarImagen pinta img dentro de borde. pix son los píxeles de la imagen entera (solo hacen falta si es exacta).
+func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix IRect, que formaFuente) {
 	if !img.ven.entera() {
 		ctm = img.ven.matriz().Mul(ctm)
 	}
@@ -263,7 +263,7 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, exacta, borde Matriz, l
 			f.ky = k
 		}
 	}
-	f.promediar(exacta)
+	f.promediar(ctm)
 	if img.mascara {
 		if it.gs.Relleno.Patron == nil && sinColor(it.gs.Relleno.Esp) {
 			return
@@ -1523,7 +1523,7 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 			if img.exacta && g.tras {
 				img.trasponer()
 			}
-			it.dibujarImagen(img, ctm, it.gs.CTM, ctm, lim, pix, alfaEsForma)
+			it.dibujarImagen(img, ctm, ctm, lim, pix, alfaEsForma)
 		}
 	}
 	return sigue

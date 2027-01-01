@@ -198,6 +198,35 @@ func hojaMinima(b []byte) bool {
 	return true
 }
 
+// unSoloObjeto: un contenido corto que solo rellena o traza una vez, sin usar nada de los recursos.
+func unSoloObjeto(b []byte) bool {
+	if len(b) > 256 {
+		return false
+	}
+	n := 0
+	for i := 0; i < len(b); {
+		if pdf.EsBlanco(b[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(b) && pdf.EsRegular(b[j]) {
+			j++
+		}
+		if j == i && b[i] != '[' && b[i] != ']' {
+			return false // un nombre, una cadena...
+		}
+		switch string(b[i:j]) {
+		case "f", "F", "f*", "S", "s":
+			n++
+		case "B", "B*", "b", "b*", "BI", "BT", "sh", "Do", "gs":
+			return false
+		}
+		i = max(j, i+1)
+	}
+	return n == 1
+}
+
 // conPelo dice si un contenido pone la línea de ancho 0, que mide un píxel del dispositivo a cualquier escala.
 func conPelo(b []byte) bool {
 	for i := 1; i < len(b); i++ {

@@ -4,6 +4,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"gopdf/pdf"
 )
@@ -50,7 +51,10 @@ type usada struct{ pag uint32 }
 
 type contenidoDec struct {
 	usada
-	b []byte
+	b     []byte
+	veces atomic.Int32
+	una   sync.Once
+	corto []byte // ver sinHuecos
 }
 
 // maxBytesCaches: lo que pueden guardar las cachés de una página para otra. Sin tope, un documento con una foto por
@@ -205,10 +209,77 @@ func unaVez[K comparable, V any](c *Caches, m map[K]V, k K, hacer func() V, usar
 const maxContenidoForm = 2 << 30
 
 func (c *Caches) contenido(d *pdf.Doc, s *pdf.Stream) []byte {
-	return unaVez(c, c.contenidos, s, func() *contenidoDec {
+	v := unaVez(c, c.contenidos, s, func() *contenidoDec {
 		b, _ := pdf.DecodificarHasta(s, d, maxContenidoForm)
 		return &contenidoDec{b: b}
-	}, func(v *contenidoDec) { v.pag = c.pag }).b
+	}, func(v *contenidoDec) { v.pag = c.pag })
+	if len(v.b) < minSinHuecos || v.veces.Add(1) == 1 {
+		return v.b
+	}
+	v.una.Do(func() { v.corto = sinHuecos(v.b) })
+	return v.corto
+}
+
+// minSinHuecos: los contenidos de menos no merecen que se les quiten los huecos.
+const minSinHuecos = 1 << 16
+
+// sinHuecos da un contenido que se va a repetir sin los huecos largos entre sus fichas, si son más de la mitad.
+func sinHuecos(b []byte) []byte {
+	const largo = 64
+	var r []byte
+	hecho := 0
+	for i := 0; i < len(b); {
+		switch c := b[i]; {
+		case pdf.EsBlanco(c):
+			j := i
+			for j < len(b) && pdf.EsBlanco(b[j]) {
+				if j = pdf.SaltarBlancos(b[:len(b):len(b)], j); j < len(b) && b[j] == '%' {
+					break
+				}
+			}
+			if j-i >= largo {
+				r = append(append(r, b[hecho:i]...), '\n')
+				hecho = j
+			}
+			i = j
+		case c == '%':
+			for i < len(b) && b[i] != '\n' && b[i] != '\r' {
+				i++
+			}
+		case c == '(':
+			for prof := 0; i < len(b); i++ {
+				if b[i] == '\\' {
+					i++
+				} else if b[i] == '(' {
+					prof++
+				} else if b[i] == ')' {
+					if prof--; prof == 0 {
+						i++
+						break
+					}
+				}
+			}
+			i = min(i, len(b))
+		case pdf.EsRegular(c):
+			j := i
+			for j < len(b) && pdf.EsRegular(b[j]) {
+				j++
+			}
+			if string(b[i:j]) == "BI" {
+				return b // los datos de una imagen no se tocan
+			}
+			i = j
+		default:
+			i++
+		}
+		if len(r) > len(b)/2 {
+			return b
+		}
+	}
+	if r = append(r, b[hecho:]...); len(r) > len(b)/2 {
+		return b
+	}
+	return r
 }
 
 // guiones lee los de un /ExtGState. Pueden ser miles, y elegirse el mismo un millón de veces.

@@ -443,17 +443,20 @@ func tramoVisible(x0, y0, x1, y1 float64, r *Rect) (float64, float64) {
 }
 
 // masCortos dice si hay subtrazados más cortos que largo, que no tienen tantos guiones como huecos porque cada uno empieza el
-// patrón de nuevo, y si en total son pocos los guiones de periodo total que salen.
+// patrón de nuevo, y si son una buena parte del trazo: así los guiones de periodo total que salen no son muchos más que los
+// subtrazados.
 func (t *Trazado) masCortos(largo, total float64) bool {
 	const maxFinos = 1 << 18
-	cortos, suma, este, p := false, 0.0, 0.0, 0
+	cortos, suma, este, p := 0.0, 0.0, 0.0, 0
 	var x, y, sx, sy float64
 	for i, op := range t.Ops {
 		n := numerosOps(t.Ops[i : i+1])
 		v := t.P[p : p+n]
 		p += n
 		if op == opMover {
-			cortos = cortos || este > 0 && este < largo
+			if este < largo {
+				cortos += este
+			}
 			este = 0
 			x, y = v[0], v[1]
 			sx, sy = x, y
@@ -473,7 +476,10 @@ func (t *Trazado) masCortos(largo, total float64) bool {
 			return false
 		}
 	}
-	return cortos || este > 0 && este < largo
+	if este < largo {
+		cortos += este
+	}
+	return cortos > 0 && 8*cortos >= suma
 }
 
 // muchosGuiones: a partir de cuántos se mira si se ven (ver huecosTapados).

@@ -2,6 +2,7 @@ package pdf
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"math"
@@ -792,6 +793,27 @@ func (d *Doc) objStream(n int) *objStm {
 	return st
 }
 
+// sinCola quita los blancos del final, sin retener su memoria si son casi todo: se guardan los datos de todos los leídos.
+func sinCola(b []byte) []byte {
+	n := len(b)
+	for n > 0 && esBlanco[b[n-1]] {
+		c := b[n-1]
+		n--
+		if w := uint64(c) * 0x0101010101010101; n >= 8 {
+			for n >= 8 && binary.LittleEndian.Uint64(b[n-8:]) == w {
+				n -= 8
+			}
+		}
+	}
+	if n++; n >= len(b) { // se deja uno
+		return b
+	}
+	if len(b)-n > 1<<16 && n < len(b)/2 {
+		return bytes.Clone(b[:n])
+	}
+	return b[:n]
+}
+
 // maxStmsAnidados: object streams que hay que leer para poder leer otro, como mucho.
 const maxStmsAnidados = 4
 
@@ -869,6 +891,7 @@ func (st *objStm) cargar(d *Doc, n int, vistos []int, quedan *int) {
 		st.err = err
 		return
 	}
+	datos = sinCola(datos)
 	first, _ := Int(dic["First"])
 	dichos, _ := Int(dic["N"])
 	if first < 0 || first > len(datos) {
