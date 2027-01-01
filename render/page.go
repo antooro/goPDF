@@ -405,7 +405,7 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	rec := recursosBandas{vistos: map[*pdf.Stream]bool{}}
 	rec.mirar(d, recursos, 0)
 	pocos := wpx*hpx < minPixBandas
-	if pocos && (!rec.copias || rec.repite) {
+	if pocos && t == nil && (!rec.copias || rec.repite) {
 		return nil // en una página de texto pequeña se tarda menos en pintarla que en repartirla
 	}
 	if n := tamContenido(d, p); n < 0 || n > maxContenidoBandas {
