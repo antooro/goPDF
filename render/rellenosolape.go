@@ -189,6 +189,8 @@ type memoriaRegla struct {
 	regla, neta []float32
 	tocados     []uint64 // un bit por columna
 	verticales  []ladoVertical
+	ordenados   []ladoVertical
+	claves      [2][]uint64
 	deBanda     []uint64  // en corregirVerticales, las columnas tocadas en alguna fila de la banda
 	netaBanda   []float32 // y lo que ponen en neta los lados que la cruzan entera, igual en todas
 }
@@ -227,6 +229,45 @@ type ladoVertical struct {
 	d0, d1 float32
 	// Lo que suman a las vueltas los lados que iban detrás y se han quitado (ver quitarSeguros).
 	salto uint64
+}
+
+// ordenarVerticales da l por x, por dígitos si son muchos; el resultado puede quedar en memoria de m.
+func (m *memoriaRegla) ordenarVerticales(l []ladoVertical) []ladoVertical {
+	if len(l) < 256 {
+		slices.SortStableFunc(l, func(a, b ladoVertical) int { return cmp.Compare(a.x, b.x) })
+		return l
+	}
+	const bits = 11
+	var n [3][1 << bits]int32
+	a, b := slices.Grow(m.claves[0][:0], len(l))[:len(l)], slices.Grow(m.claves[1][:0], len(l))[:len(l)]
+	m.claves = [2][]uint64{a, b}
+	for i := range l {
+		v := l[i].x
+		a[i] = uint64(v)<<32 | uint64(i)
+		n[0][v&(1<<bits-1)]++
+		n[1][v>>bits&(1<<bits-1)]++
+		n[2][v>>(2*bits)]++
+	}
+	for d := range n {
+		t := int32(0)
+		for i, k := range n[d] {
+			n[d][i] = t
+			t += k
+		}
+		s := uint(32 + d*bits)
+		for _, v := range a {
+			i := v >> s & (1<<bits - 1)
+			b[n[d][i]] = v
+			n[d][i]++
+		}
+		a, b = b, a
+	}
+	o := slices.Grow(m.ordenados[:0], len(l))[:len(l)]
+	m.ordenados = o
+	for i, v := range a {
+		o[i] = l[uint32(v)]
+	}
+	return o
 }
 
 // soloVerticales dice si los tramos son todos verticales o tumbados, y tan pocos que las vueltas caben en 16 bits.
@@ -281,7 +322,7 @@ func (m *memoriaRegla) corregirVerticales(segs []float64, cov []float32, x0, y0,
 			}
 		}
 		m.verticales = l
-		slices.SortFunc(l, func(a, b ladoVertical) int { return cmp.Compare(a.x, b.x) })
+		l = m.ordenarVerticales(l)
 		if len(m.netaBanda) < len(m.neta) {
 			m.deBanda, m.netaBanda = make([]uint64, len(m.tocados)), make([]float32, len(m.neta))
 		}
