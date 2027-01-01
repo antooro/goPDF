@@ -26,12 +26,12 @@ func forma30(contenido string, extra pdf.Dict) *pdf.Stream {
 	return &pdf.Stream{Raw: []byte(contenido), Dict: d}
 }
 
-// Una máscara de luminosidad CMYK sin /BC tiene el fondo negro, salvo si su grupo no lleva nada: entonces no se aplica.
+// Una máscara de luminosidad CMYK sin /BC tiene el fondo negro, salvo si su grupo solo lleva q y Q: entonces no se aplica.
 func TestMascaraCMYKSinFondo(t *testing.T) {
 	for _, c := range []struct {
 		grupo    string
 		izq, der float32
-	}{{"0 0 0 0 k 0 0 50 100 re f", 1, 0}, {"q Q\r\n", 1, 1}} {
+	}{{"0 0 0 0 k 0 0 50 100 re f", 1, 0}, {"q Q\r\n", 1, 1}, {"", 0, 0}} {
 		g := forma30(c.grupo, pdf.Dict{"Group": pdf.Dict{"S": pdf.Name("Transparency"), "CS": pdf.Name("DeviceCMYK")}})
 		gs := pdf.Dict{"SMask": pdf.Dict{"S": pdf.Name("Luminosity"), "G": g}}
 		l := pintar30([]byte("/M gs 1 0 0 rg 0 0 100 100 re f"), pdf.Dict{"ExtGState": pdf.Dict{"M": gs}})

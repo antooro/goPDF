@@ -123,8 +123,14 @@ func (it *Interprete) visibleOC(o any) bool {
 // veces crece sin fin aunque la profundidad esté acotada; pasado el tope no se entiende, y se ve.
 const maxPasosOC = 1 << 16
 
+// maxProfOC: cuántas expresiones, una dentro de otra. Con más no se entiende, y se ve.
+const maxProfOC = 1 << 10
+
 func (it *Interprete) visibleOCProf(o any, prof int, quedan *int) bool {
-	if *quedan--; prof > 32 || *quedan <= 0 {
+	if *quedan--; prof > maxProfOC {
+		*quedan = 0
+	}
+	if *quedan <= 0 {
 		return true
 	}
 	d := it.doc
@@ -184,7 +190,10 @@ func (it *Interprete) visibleOCProf(o any, prof int, quedan *int) bool {
 
 // expresionOC evalúa una expresión de visibilidad (/VE): [/And ...], [/Or ...], [/Not x], con OCG como hojas.
 func (it *Interprete) expresionOC(ve pdf.Array, prof int, quedan *int) bool {
-	if *quedan--; prof > 32 || *quedan <= 0 || len(ve) == 0 {
+	if *quedan--; prof > maxProfOC {
+		*quedan = 0
+	}
+	if *quedan <= 0 || len(ve) == 0 {
 		return true
 	}
 	d := it.doc

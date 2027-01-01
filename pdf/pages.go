@@ -385,6 +385,24 @@ func (d *Doc) paginaDeHojas(n int) (*Pagina, error) {
 	return h.pagina(d, x.dic, x.ref), nil
 }
 
+// maxContenidoJunto: lo que ocupa, como mucho, un contenido hecho de varios trozos.
+const maxContenidoJunto = 4 << 30
+
+// sinMargenes quita a un trozo de contenido los blancos de los lados, si son tantos que se notan: entre dos trozos ya va uno.
+func sinMargenes(b []byte) []byte {
+	i, j := 0, len(b)
+	for i < j && esBlanco[b[i]] {
+		i++
+	}
+	for j > i && esBlanco[b[j-1]] {
+		j--
+	}
+	if len(b)-(j-i) < 1<<16 {
+		return b
+	}
+	return append(make([]byte, 0, j-i), b[i:j]...)
+}
+
 // Contenido devuelve los bytes de /Contents ya descomprimidos y unidos (con un blanco entre trozos).
 func (d *Doc) Contenido(p *Pagina) ([]byte, error) {
 	switch c := d.Resolver(p.Dict["Contents"]).(type) {
@@ -395,17 +413,28 @@ func (d *Doc) Contenido(p *Pagina) ([]byte, error) {
 		// a base de append los copia varias veces.
 		var partes [][]byte
 		total := 0
+		hechas := map[*Stream][]byte{} // puede repetir el mismo un millón de veces
 		for _, x := range c {
 			s := d.Str(x)
 			if s == nil {
 				continue
 			}
-			b, err := Decodificar(s, d)
-			if err != nil {
+			b, ok := hechas[s]
+			if !ok {
+				if b, err := Decodificar(s, d); err == nil {
+					hechas[s] = sinMargenes(b)
+				} else {
+					hechas[s] = nil
+				}
+				b = hechas[s]
+			}
+			if b == nil {
 				continue
 			}
+			if total += len(b) + 1; total > maxContenidoJunto {
+				break
+			}
 			partes = append(partes, b)
-			total += len(b) + 1
 		}
 		if len(partes) == 1 {
 			return partes[0], nil

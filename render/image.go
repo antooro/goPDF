@@ -548,6 +548,9 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 	}
 	dec := d.Nums(get("Decode", "D"))
 	filtro, _ := d.UltimoFiltro(s)
+	if filtro == "JPXDecode" && !esMascara {
+		dec = nil // no se hace caso (7.4.9)
+	}
 	if !esMascara && !prestada && (cso != nil || filtro != "JPXDecode") && !espacioBienEscrito(d, abreviaturaEspacio(cso), recursos, 0) {
 		return nil // sin un espacio de color no se sabe qué dicen las muestras, y nadie la pinta
 	}

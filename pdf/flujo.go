@@ -91,8 +91,13 @@ func (d *Doc) ContenidoFlujo(p *Pagina) *Flujo {
 		partes = []*Stream{c}
 	case Array:
 		varias = true
+		vistos := make(map[*Stream]bool, min(len(c), 64))
 		for _, x := range c {
 			if s := d.Str(x); s != nil {
+				if vistos[s] {
+					return nil // Contenido lo descomprime una vez
+				}
+				vistos[s] = true
 				partes = append(partes, s)
 			}
 		}

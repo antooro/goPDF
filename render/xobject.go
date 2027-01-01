@@ -323,6 +323,9 @@ func (it *Interprete) mascaraSuave(sm pdf.Dict) *Cobertura {
 
 // sinNada: un contenido con nada más que q, Q y blancos.
 func sinNada(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
 	for _, c := range b {
 		if c != 'q' && c != 'Q' && !pdf.EsBlanco(c) {
 			return false
@@ -366,7 +369,7 @@ func (it *Interprete) dibujarMascara(sm pdf.Dict) *Cobertura {
 			}
 		} else if _, ok := esp.(esCMYK); ok && sinNada(it.c.contenido(d, g)) {
 			// Sin /BC, el color inicial del espacio, que es el negro (11.6.5.2), también en CMYK. Pero hay programas que dejan
-			// máscaras con un grupo CMYK vacío, y los demás lectores no las aplican.
+			// máscaras con un grupo CMYK que solo tiene q y Q, y los demás lectores no las aplican.
 			bc = [3]float32{1, 1, 1}
 		}
 	}

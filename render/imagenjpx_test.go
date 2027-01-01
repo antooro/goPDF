@@ -114,3 +114,22 @@ func TestCanalesJPX(t *testing.T) {
 		}
 	}
 }
+
+// El /Decode de una imagen JPEG 2000 no cuenta.
+func TestDecodeJPX(t *testing.T) {
+	datos := leerPrueba(t, "caja.jp2")
+	dibujar := func(dec string) []byte {
+		img := fmt.Sprintf("<< /Type /XObject /Subtype /Image /Width 83 /Height 61 /ColorSpace /DeviceRGB %s /Filter /JPXDecode /Length %d >>\nstream\n%s\nendstream",
+			dec, len(datos), datos)
+		f := form("/BBox [0 0 100 100] /Resources << /XObject << /I 7 0 R >> >>", "100 0 0 100 0 0 cm /I Do")
+		d := pdfAnotaciones(t, "5 0 R", "<< /Type /Annot /Subtype /Stamp /Rect [0 0 100 100] /AP << /N 6 0 R >> >>", f, img)
+		p, err := d.Pagina(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return DibujarPagina(d, p, 83, 83, NuevasCaches())
+	}
+	if !bytes.Equal(dibujar(""), dibujar("/Decode [1 0 1 0 1 0]")) {
+		t.Error("le da la vuelta")
+	}
+}

@@ -1241,7 +1241,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	}
 	modo := modoNoNulo
 	var solape chan bool // nil: no es geometría fina
-	seSolapa := false
+	seSolapa, anuladas := false, false
 	var gruesas []Polilinea
 	if parImpar {
 		modo = modoParImpar
@@ -1249,11 +1249,16 @@ func (it *Interprete) rellenar(parImpar bool) {
 		if ps, gruesas = separarGruesas(ps); gruesas != nil {
 			areas, _, _ = medirFinura(ps)
 		}
-		orientarPiezas(ps, areas)
-		ps = simplificarAristas(ps)
-		// El solape se mide mientras se preparan las líneas (las dos cosas solo leen ps).
-		solape = make(chan bool, 1)
-		go func() { solape <- solapeFino(ps) < maxSinSolape }()
+		if seAnulan(ps, areas) {
+			// Hay piezas del revés sobre otras, y lo que dan entre las dos es no pintar: se miden las vueltas.
+			anuladas = true
+		} else {
+			orientarPiezas(ps, areas)
+			ps = simplificarAristas(ps)
+			// El solape se mide mientras se preparan las líneas (las dos cosas solo leen ps).
+			solape = make(chan bool, 1)
+			go func() { solape <- solapeFino(ps) < maxSinSolape }()
+		}
 	} else if media && solapeFino(ps) < maxSinSolape {
 		seSolapa, modo = true, modoDensidad
 	}
@@ -1274,7 +1279,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 	if solape == nil && !seSolapa && !simple(ps) && it.pisados.cabe(l) {
 		ver = it.pisados
 	}
-	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && !seSolapa && it.hueco == nil {
+	if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && !seSolapa && !anuladas && it.hueco == nil {
 		if it.liso.vale = conLiso; conLiso {
 			it.antesDeLiso(ps, lim, rec)
 			it.liso.vale = false
@@ -1287,7 +1292,7 @@ func (it *Interprete) rellenar(parImpar bool) {
 		it.dest.vaciarCola()
 	}
 	cov := RasterizarModo(l, lim, modo)
-	if ver != nil && cov != nil && ver.rellenoPisado(l.S, lim) {
+	if cov != nil && (anuladas && len(l.Trozos) == 0 || ver != nil && ver.rellenoPisado(l.S, lim)) {
 		corregirRegla(l.S, cov, parImpar)
 	}
 	if seSolapa && cov != nil {
@@ -1378,6 +1383,30 @@ func orientarPiezas(ps []Polilinea, areas []float64) {
 // pieza (el número de vueltas, en valor absoluto). Es 1 si no se pisan (un mosaico) y baja cuanto más se
 // cruzan. Cada línea se mira en una ventana: lo que queda a su izquierda solo cuenta para las vueltas.
 func solapeFino(ps []Polilinea) float64 {
+	union, suma, _ := medirSolape(ps, nil)
+	if suma <= 0 {
+		return 1
+	}
+	return union / suma
+}
+
+// seAnulan dice si, en esas mismas líneas, las piezas cubren bastante menos que si girasen todas al mismo lado. areas son las
+// suyas, con signo.
+func seAnulan(ps []Polilinea, areas []float64) bool {
+	mas, menos := 0., 0.
+	for _, a := range areas {
+		mas, menos = mas+max(a, 0), menos-min(a, 0)
+	}
+	if min(mas, menos) < 0.01*(mas+menos) {
+		return false
+	}
+	union, _, giradas := medirSolape(ps, areas)
+	return union < 0.95*giradas
+}
+
+// medirSolape da lo que cubren las piezas en unas líneas, lo que suman las vueltas y, si se dan sus areas, lo que cubrirían todas
+// en el mismo sentido.
+func medirSolape(ps []Polilinea, areas []float64) (union, suma, giradas float64) {
 	x0, y0, x1, y1 := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	for _, p := range ps {
 		for k := 0; k+1 < len(p.P); k += 2 {
@@ -1386,16 +1415,17 @@ func solapeFino(ps []Polilinea) float64 {
 		}
 	}
 	if !(x1 > x0 && y1 > y0) {
-		return 1
+		return 0, 0, 0
 	}
 	const lineas = 8
 	ventana := min(32, x1-x0)
 	type corte struct {
 		x float64
 		d int32
+		g int32 // lo mismo, con la pieza girada
 	}
 	var ys, xas, xbs [lineas]float64
-	var bases [lineas]int32
+	var bases, basesG [lineas]int32
 	var cortes [lineas][]corte
 	for k := range lineas {
 		// Posiciones repartidas, apartadas de valores redondos para no caer justo en vértices.
@@ -1405,10 +1435,14 @@ func solapeFino(ps []Polilinea) float64 {
 	}
 	// Una sola pasada por las aristas: cada una se mira en las líneas que cruza.
 	esc := lineas / (y1 - y0)
-	for _, p := range ps {
+	for q, p := range ps {
 		n := len(p.P) / 2
 		if n < 2 {
 			continue
+		}
+		giro := int32(1)
+		if areas != nil && areas[q] < 0 {
+			giro = -1
 		}
 		for i := 0; i < n; i++ {
 			if p.Sueltas && i&1 == 1 {
@@ -1436,18 +1470,22 @@ func solapeFino(ps []Polilinea) float64 {
 				switch {
 				case x < xas[k]:
 					bases[k] += d
+					basesG[k] += d * giro
 				case x < xbs[k]:
-					cortes[k] = append(cortes[k], corte{x, d})
+					cortes[k] = append(cortes[k], corte{x, d, d * giro})
 				}
 			}
 		}
 	}
-	union, suma := 0.0, 0.0
 	for k := range lineas {
 		c := cortes[k]
 		sort.Slice(c, func(a, b int) bool { return c[a].x < c[b].x })
-		v, ant := bases[k], xas[k]
+		v, g, ant := bases[k], basesG[k], xas[k]
 		for _, e := range c {
+			if g != 0 {
+				giradas += e.x - ant
+			}
+			g += e.g
 			if v != 0 {
 				union += e.x - ant
 				suma += math.Abs(float64(v)) * (e.x - ant)
@@ -1459,11 +1497,11 @@ func solapeFino(ps []Polilinea) float64 {
 			union += xbs[k] - ant
 			suma += math.Abs(float64(v)) * (xbs[k] - ant)
 		}
+		if g != 0 {
+			giradas += xbs[k] - ant
+		}
 	}
-	if suma <= 0 {
-		return 1
-	}
-	return union / suma
+	return union, suma, giradas
 }
 
 func (it *Interprete) trazar() {
@@ -1473,6 +1511,11 @@ func (it *Interprete) trazar() {
 	it.materializar()
 	if it.tr.Vacio() || it.trazoPunto() {
 		return
+	}
+	if t := it.tr.sinRepetidos(); t != nil {
+		entero := it.tr
+		it.tr = *t
+		defer func() { it.tr = entero }()
 	}
 	lim := it.limite()
 	if lim.Vacio() {
@@ -1741,6 +1784,16 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 		f = fuenteTransferida{f, t, it.parte}
 	}
 	p := Pintura{Fuente: f, Alfa: alfa, Modo: it.gs.Modo, Mascara: it.gs.Mascara, Forma: it.formaPatron(col.Patron)}
+	if col.Patron != nil && col.Patron.Estado != nil && !it.soloForma {
+		// Un sombreado se pinta con su propio estado, sobre lo que hay debajo (11.6.7), y el resultado, con el de ahora.
+		e := col.Patron.Estado
+		if v, ok := it.doc.Num(e["ca"]); ok {
+			p.Alfa *= float32(recortar(v, 0, 1))
+		}
+		if p.Modo == FNormal && !it.soloAlfa {
+			p.Modo = modoFusion(it.doc, e["BM"])
+		}
+	}
 	if it.soloForma && p.Forma == formaDondeToca {
 		p.Fuente = fuenteForma{f, p.Forma}
 	}
@@ -1895,8 +1948,8 @@ func (it *Interprete) estadoExterno(nombre pdf.Name) {
 		case "D":
 			arr := d.Arr(v)
 			if len(arr) == 2 {
-				g := d.Nums(arr[0])
-				if slices.ContainsFunc(g, func(x float64) bool { return x < 0 }) {
+				g, ok := it.c.guiones(d, arr[0])
+				if !ok {
 					continue
 				}
 				f, _ := d.Num(arr[1])

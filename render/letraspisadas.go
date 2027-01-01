@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"math"
 	"slices"
 
 	"gopdf/pdf"
@@ -28,6 +29,17 @@ type letraGuardada struct {
 type letrasGuardadas struct {
 	l  []letraGuardada
 	gs []Estado
+	// La última de cada sitio: si se repite una letra, de la de antes no se ve nada.
+	donde    map[sitioLetra]int
+	quitadas int
+}
+
+// sitioLetra: qué letra, con qué pintura y dónde, con una resolución a la que dos no se distinguen.
+type sitioLetra struct {
+	tr       *Trazado
+	m        [4]float32
+	x, y     int64
+	modo, gs int
 }
 
 // maxLetrasGuardadas: con más, se pintan las que hay.
@@ -81,6 +93,21 @@ func (it *Interprete) guardarLetra(tr *Trazado, m Matriz, modo int, caja IRect) 
 		g.gs = append(g.gs, *gs)
 		n++
 	}
+	if math.Abs(m[4]) < 1<<30 && math.Abs(m[5]) < 1<<30 {
+		k := sitioLetra{tr, [4]float32{float32(m[0]), float32(m[1]), float32(m[2]), float32(m[3])},
+			int64(math.Round(m[4] * 1024)), int64(math.Round(m[5] * 1024)), modo, n - 1}
+		if g.donde == nil {
+			g.donde = map[sitioLetra]int{}
+		}
+		if i, ok := g.donde[k]; ok {
+			if i == len(g.l)-1 {
+				return true
+			}
+			g.l[i].tr = nil
+			g.quitadas++
+		}
+		g.donde[k] = len(g.l)
+	}
 	g.l = append(g.l, letraGuardada{tr, m, modo, caja, n - 1})
 	if len(g.l) >= maxLetrasGuardadas {
 		it.pintarGuardadas()
@@ -104,6 +131,9 @@ func (it *Interprete) pintarGuardadas() {
 		return
 	}
 	it.guardadas = letrasGuardadas{}
+	if g.quitadas > 0 {
+		g.l = slices.DeleteFunc(g.l, func(x letraGuardada) bool { return x.tr == nil })
+	}
 	it.vaciarPend()
 	previo := it.gs
 	defer func() { it.gs = previo }()

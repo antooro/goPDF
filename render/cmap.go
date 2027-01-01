@@ -1,6 +1,7 @@
 package render
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -64,9 +65,12 @@ func (c *cmap) porCID() {
 	}
 }
 
+// maxPadresCMap: de cuántos CMaps puede partir uno, uno detrás de otro.
+const maxPadresCMap = 256
+
 // leerCMap lee /Encoding de una fuente Type0: un nombre predefinido o un CMap incrustado. De los predefinidos
 // los que no se conocen se leen como Identity.
-func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
+func leerCMap(d *pdf.Doc, o any, hijos ...*pdf.Stream) *cmap {
 	s, ok := d.Resolver(o).(*pdf.Stream)
 	if !ok {
 		n := string(d.Nombre(o))
@@ -82,16 +86,18 @@ func leerCMap(d *pdf.Doc, o any, prof int) *cmap {
 	}
 	c := &cmap{}
 	var base *cmap
-	if u := s.Dict["UseCMap"]; u != nil && prof < 8 {
-		base = leerCMap(d, u, prof+1) // sin su /WMode: si no se dice, es 0
+	sigue := len(hijos) < maxPadresCMap && !slices.Contains(hijos, s)
+	hijos = append(hijos, s)
+	if u := s.Dict["UseCMap"]; u != nil && sigue {
+		base = leerCMap(d, u, hijos...) // sin su /WMode: si no se dice, es 0
 	}
 	if v, ok := pdf.Int(d.Resolver(s.Dict["WMode"])); ok {
 		c.vertical = v == 1
 	}
 	b, _ := pdf.DecodificarAcotado(s, d)
 	usa := c.leer(b)
-	if base == nil && usa != "" && prof < 8 {
-		base = leerCMap(d, pdf.Name(usa), prof+1)
+	if base == nil && usa != "" && sigue {
+		base = leerCMap(d, pdf.Name(usa), hijos...)
 	}
 	if len(c.espacios) == 0 && base == nil { // no dice cómo de largos son los códigos: como los de sus rangos
 		var hay [5]bool

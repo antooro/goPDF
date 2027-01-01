@@ -29,7 +29,7 @@ func TestCMapsDeAdobe(t *testing.T) {
 		{"CNS-EUC-H", "\x8e\xa1\xc4\xa1", 595, 4},
 		{"ETen-B5-H", "\xa4\x40", 595, 2},
 	} {
-		m := leerCMap(&pdf.Doc{}, pdf.Name(c.nombre), 0)
+		m := leerCMap(&pdf.Doc{}, pdf.Name(c.nombre))
 		m.porCID()
 		if cid, n := m.siguiente([]byte(c.codigo)); cid != c.cid || n != c.n {
 			t.Errorf("%s % x: CID %d y %d octetos; tenían que ser %d y %d", c.nombre, c.codigo, cid, n, c.cid, c.n)
@@ -56,7 +56,7 @@ func TestCMapNotdefYUsecmap(t *testing.T) {
 1 begincodespacerange <0000> <1fff> endcodespacerange
 1 begincidchar <0041> 7 endcidchar
 2 beginnotdefrange <0000> <00ff> 5 <0200> <0201> 9 endnotdefrange
-1 beginnotdefchar <0080> 6 endnotdefchar`)}, 0)
+1 beginnotdefchar <0080> 6 endnotdefchar`)})
 	m.porCID()
 	for c, q := range map[string]int{"\x00\x41": 7, "\x00\x40": 5, "\x00\x42": 5, "\x00\x80": 6, "\x00\x81": 5, "\x02\x01": 9, "\x30\x21": 1125} {
 		if cid, _ := m.siguiente([]byte(c)); cid != q {

@@ -19,6 +19,7 @@ type Patron struct {
 	Base     Matriz // espacio por defecto del padre -> dispositivo
 	Recursos pdf.Dict
 	Sh       *Sombreado
+	Estado   pdf.Dict // el /ExtGState de un sombreado
 }
 
 func (it *Interprete) patron(nombre pdf.Name) *Patron {
@@ -49,6 +50,7 @@ func (it *Interprete) patron(nombre pdf.Name) *Patron {
 		if p.Sh == nil {
 			return nil
 		}
+		p.Estado = d.Dic(dic["ExtGState"])
 	} else if p.Tipo != 1 || st == nil {
 		return nil
 	}
@@ -251,6 +253,9 @@ func (f *fuenteMedia) Fila(y, x0, x1 int, out []float32) {
 // maxCopiasCelda: celdas que se dibujan como mucho para hacer una, cuando la /BBox se sale mucho de su paso.
 const maxCopiasCelda = 1 << 11
 
+// ladoMirarCopias: celdas, y texeles, del lado del dibujo en pequeño que dice qué copias pintan algo en la celda.
+const ladoMirarCopias = 1 << 10
+
 // celdasCerca: las ocho celdas de [a, b) más cercanas a la que tiene el origen, o las que haya.
 func celdasCerca(a, b, origen float64) (float64, float64) {
 	o := min(max(math.Round(origen), a), b-1)
@@ -321,7 +326,48 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
 	i0, i1 := math.Floor((bx0-cb.X1)/xs), math.Ceil((bx0+xs-cb.X0)/xs)
 	j0, j1 := math.Floor((by0-cb.Y1)/ys), math.Ceil((by0+ys-cb.Y0)/ys)
-	if n := (i1 - i0) * (j1 - j0); !(n <= 64 || n <= maxCopiasCelda && it.gastar(int64(n)*int64(len(contenido)+64))) {
+	var conTinta []bool // las copias que pintan algo en la celda, si son tantas que vale la pena mirarlo
+	alto := int(min(j1-j0, 1<<20))
+	copia := func(i, j float64, l *Lienzo, T Matriz, fundido *cuentaFundido) {
+		ctm := Matriz{1, 0, 0, 1, i * xs, j * ys}.Mul(T)
+		gs := estadoInicial(ctm, nil)
+		if pt == 2 {
+			gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(col.r), float64(col.g), float64(col.b)}}
+			gs.Relleno.actualizar(it.gs.Intento)
+			gs.Trazo = gs.Relleno
+		}
+		h := it.subinterprete(l, gs, p.Recursos)
+		h.baseFija = &ctm
+		h.enCopia, h.fundido = true, fundido
+		h.sinTrans = false    // la copia vale para todos sus usos, y cada uno la pasa por la suya
+		h.colorFijo = pt == 2 // solo da la forma (8.7.3.3)
+		h.recortarCaja(caja)
+		h.Ejecutar(contenido)
+	}
+	n := (i1 - i0) * (j1 - j0)
+	if n > 64 && i1-i0 <= ladoMirarCopias && j1-j0 <= ladoMirarCopias {
+		// La caja entera en pequeño, con cada celda en un número entero de texeles: dice qué copias hacen falta.
+		ancho := int(i1 - i0)
+		kx, ky := min(8, ladoMirarCopias/ancho), min(8, ladoMirarCopias/alto)
+		m := NuevoLienzo(IRect{0, 0, ancho * kx, alto * ky})
+		ex, ey := float64(kx)/xs, float64(ky)/ys
+		copia(0, 0, m, Matriz{ex, 0, 0, ey, ((i1-1)*xs - bx0) * ex, ((j1-1)*ys - by0) * ey}, fundidoCopia())
+		m.vaciarCola()
+		conTinta = make([]bool, ancho*alto)
+		n = 0
+		for q := 3; q < len(m.P); q += 4 {
+			if m.P[q] > 0 {
+				x, y := q/4%(ancho*kx)/kx, q/4/(ancho*kx)/ky
+				if c := &conTinta[(ancho-1-x)*alto+alto-1-y]; !*c {
+					*c = true
+					n++
+				}
+			}
+		}
+		m.Liberar()
+	}
+	if !(n <= 64 || n <= maxCopiasCelda && it.gastar(int64(n)*int64(len(contenido)+64))) {
+		conTinta = nil
 		// Una caja muchísimo mayor que el paso: solo las celdas más cercanas al origen del patrón.
 		i0, i1 = celdasCerca(i0, i1, bx0/xs)
 		j0, j1 = celdasCerca(j0, j1, by0/ys)
@@ -329,21 +375,9 @@ func (it *Interprete) dibujarTesela(p *Patron, col *Color, pt int, bx0, by0, xs,
 	fundido := fundidoCopia()
 	for i := i0; i < i1; i++ {
 		for j := j0; j < j1; j++ {
-			ctm := Matriz{1, 0, 0, 1, i * xs, j * ys}.Mul(T)
-			gs := estadoInicial(ctm, nil)
-			if pt == 2 {
-				gs.Relleno = Color{Esp: esRGB{}, C: []float64{float64(col.r), float64(col.g), float64(col.b)}}
-				gs.Relleno.actualizar(it.gs.Intento)
-				gs.Trazo = gs.Relleno
+			if conTinta == nil || conTinta[int(i-i0)*alto+int(j-j0)] {
+				copia(i, j, l, T, fundido)
 			}
-			h := it.subinterprete(l, gs, p.Recursos)
-			h.colorFijo = pt == 2
-			h.baseFija = &ctm
-			h.enCopia, h.fundido = true, fundido
-			h.sinTrans = false    // la copia vale para todos sus usos, y cada uno la pasa por la suya
-			h.colorFijo = pt == 2 // solo da la forma (8.7.3.3)
-			h.recortarCaja(caja)
-			h.Ejecutar(contenido)
 		}
 	}
 	t := &tesela{w: w, h: h, px: l.P}
@@ -1148,6 +1182,10 @@ func (l *Lienzo) unirJuntas(js []junta, fondo [][4]float32) {
 // maxCeldasDirectas: celdas que se dibujan una a una como mucho.
 const maxCeldasDirectas = 4096
 
+// maxCeldasFundidas: y de las que se funden con el fondo, que no valen hechas aparte. Su tope de verdad es lo que cuestan (ver
+// patronConFondo).
+const maxCeldasFundidas = 1 << 16
+
 // celdasVisibles da entre qué celdas, por cada eje, se puede ver algo en r. cb es la /BBox.
 func celdasVisibles(inv Matriz, cb Rect, xs, ys float64, r IRect) (i0, i1, j0, j1 float64) {
 	vis := Rect{float64(r.X0), float64(r.Y0), float64(r.X1), float64(r.Y1)}.Transformar(inv)
@@ -1156,13 +1194,17 @@ func celdasVisibles(inv Matriz, cb Rect, xs, ys float64, r IRect) (i0, i1, j0, j
 
 // demasiadasCeldas dice si en r asoman más de las que se dibujan una a una.
 func demasiadasCeldas(D Matriz, caja []float64, xs, ys float64, r IRect) bool {
+	return masCeldas(D, caja, xs, ys, r, maxCeldasDirectas)
+}
+
+func masCeldas(D Matriz, caja []float64, xs, ys float64, r IRect, tope float64) bool {
 	inv, ok := D.Inversa()
 	if !ok || len(caja) < 4 {
 		return false
 	}
 	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
 	i0, i1, j0, j1 := celdasVisibles(inv, cb, xs, ys, r)
-	return (i1-i0)*(j1-j0) > maxCeldasDirectas
+	return (i1-i0)*(j1-j0) > tope
 }
 
 // celdasSueltas: las celdas de un patrón que asoman en una zona, para dibujarlas una a una.
@@ -1180,7 +1222,7 @@ type celdasSueltas struct {
 }
 
 // celdasDe da las celdas de p que asoman en r, o nil si no hay o son demasiadas.
-func (it *Interprete) celdasDe(p *Patron, col *Color, r IRect) *celdasSueltas {
+func (it *Interprete) celdasDe(p *Patron, col *Color, r IRect, tope float64) *celdasSueltas {
 	d := it.doc
 	D := p.M.Mul(p.Base)
 	inv, ok := D.Inversa()
@@ -1196,7 +1238,7 @@ func (it *Interprete) celdasDe(p *Patron, col *Color, r IRect) *celdasSueltas {
 	xs, ys = math.Abs(xs), math.Abs(ys)
 	cb := Rect{min(caja[0], caja[2]), min(caja[1], caja[3]), max(caja[0], caja[2]), max(caja[1], caja[3])}
 	i0, i1, j0, j1 := celdasVisibles(inv, cb, xs, ys, r)
-	if !((i1-i0)*(j1-j0) <= maxCeldasDirectas) || i1 < i0 || j1 < j0 {
+	if !((i1-i0)*(j1-j0) <= tope) || i1 < i0 || j1 < j0 {
 		return nil
 	}
 	if max(-i0, i1, -j0, j1) > 1<<52 { // tan lejos del origen que contar celdas no avanza
@@ -1264,7 +1306,7 @@ func (it *Interprete) pintarPatronDirecto(cov *Cobertura, p *Patron, col *Color,
 		return
 	}
 	defer it.salir()
-	c := it.celdasDe(p, col, cov.R)
+	c := it.celdasDe(p, col, cov.R, maxCeldasDirectas)
 	if c == nil {
 		return
 	}
@@ -1300,7 +1342,7 @@ func (it *Interprete) patronConFondo(p *Patron, r IRect) bool {
 	D, caja := p.M.Mul(p.Base), it.doc.Nums(p.Dict["BBox"])
 	xs, ys = math.Abs(xs), math.Abs(ys)
 	celda := math.Abs(D.Det()) * xs * ys
-	if !(celda > 0) || len(caja) < 4 || demasiadasCeldas(D, caja, xs, ys, it.pagina) {
+	if !(celda > 0) || len(caja) < 4 || masCeldas(D, caja, xs, ys, it.pagina, maxCeldasFundidas) {
 		return false
 	}
 	// Lo que cuesta, en milmillonésimas de segundo.
@@ -1357,7 +1399,7 @@ func (it *Interprete) pintarPatronConFondo(cov *Cobertura, p *Patron, col *Color
 		return
 	}
 	defer it.salir()
-	c := it.celdasDe(p, col, cov.R)
+	c := it.celdasDe(p, col, cov.R, maxCeldasFundidas)
 	if c == nil {
 		return
 	}

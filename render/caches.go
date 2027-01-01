@@ -12,6 +12,7 @@ import (
 type Caches struct {
 	mu         sync.Mutex
 	contenidos map[*pdf.Stream]*contenidoDec
+	guionesGS  map[*any][]float64 // los de los /ExtGState, ya leídos; nil, si no valen
 	funciones  map[any]Funcion
 	espacios   map[any]EspacioColor
 	usos       map[claveUso]valorUso // ver usos.go
@@ -143,6 +144,7 @@ func (c *Caches) nuevaPagina() {
 func NuevasCaches() *Caches {
 	return &Caches{
 		contenidos: map[*pdf.Stream]*contenidoDec{},
+		guionesGS:  map[*any][]float64{},
 		funciones:  map[any]Funcion{},
 		espacios:   map[any]EspacioColor{},
 		fuentes:    map[any]*Tipo{},
@@ -207,6 +209,24 @@ func (c *Caches) contenido(d *pdf.Doc, s *pdf.Stream) []byte {
 		b, _ := pdf.DecodificarHasta(s, d, maxContenidoForm)
 		return &contenidoDec{b: b}
 	}, func(v *contenidoDec) { v.pag = c.pag }).b
+}
+
+// guiones lee los de un /ExtGState. Pueden ser miles, y elegirse el mismo un millón de veces.
+func (c *Caches) guiones(d *pdf.Doc, o any) ([]float64, bool) {
+	leer := func() []float64 {
+		g := d.Nums(o)
+		if slices.ContainsFunc(g, func(x float64) bool { return x < 0 }) {
+			return nil
+		}
+		return append([]float64{}, g...)
+	}
+	a := d.Arr(o)
+	if len(a) < 16 {
+		g := leer()
+		return g, g != nil
+	}
+	g := unaVez(c, c.guionesGS, &a[0], leer, func([]float64) {})
+	return g, g != nil
 }
 
 // clave para objetos PDF: la referencia si la hay, si no el propio valor (punteros y mapas son comparables

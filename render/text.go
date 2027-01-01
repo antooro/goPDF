@@ -215,7 +215,7 @@ func leerFuente(d *pdf.Doc, fd pdf.Dict) *Tipo {
 	switch sub {
 	case "Type0":
 		f.tipo = 1
-		f.cm = leerCMap(d, fd["Encoding"], 0)
+		f.cm = leerCMap(d, fd["Encoding"])
 		f.dw2 = [2]float64{880, -1000}
 		desc := d.Arr(fd["DescendantFonts"])
 		var cid pdf.Dict
@@ -1088,7 +1088,7 @@ func (f *Tipo) glifoDe(code int) *glifo {
 	if w <= 0 {
 		w = 0.5
 	}
-	g.tinta = min(1, math.Abs(area/2)/(w*0.7))
+	g.tinta = math.Abs(area/2) / (w * 0.7) // más de 1, si se sale del cuerpo
 	g.caja = g.tr.Caja(Identidad)
 	f.mu.Lock()
 	f.glifos[code] = g
@@ -1368,22 +1368,21 @@ func (it *Interprete) mostrar(s []byte) {
 	if diminuto && !invisible && avanceTotal != 0 && !it.soloEstado {
 		// Caja de la cadena con la tinta media de sus glifos.
 		alfa := tinta / max(1e-9, avanceTotal/(tam*ts.Tz))
-		if alfa > 1 {
-			alfa = 1
-		}
+		alto := tam * 0.7 * max(alfa, 1) // lo que no cabe a lo ancho
+		alfa = min(alfa, 1)
 		m := cajaIni.Mul(it.gs.CTM)
 		if it.diminutoPintable(&it.gs.Relleno) {
 			var q [8]float64
 			q[0], q[1] = m.Aplicar(0, ts.Ts)
 			q[2], q[3] = m.Aplicar(avanceTotal, ts.Ts)
-			q[4], q[5] = m.Aplicar(avanceTotal, ts.Ts+tam*0.7)
-			q[6], q[7] = m.Aplicar(0, ts.Ts+tam*0.7)
+			q[4], q[5] = m.Aplicar(avanceTotal, ts.Ts+alto)
+			q[6], q[7] = m.Aplicar(0, ts.Ts+alto)
 			if it.pintarDiminuto(q[:], &it.gs.Relleno, it.gs.AlfaR*float32(alfa)) {
 				return
 			}
 		}
 		tr := &Trazado{}
-		tr.Rect(0, ts.Ts, avanceTotal, tam*0.7)
+		tr.Rect(0, ts.Ts, avanceTotal, alto)
 		l := NuevasLineas()
 		LineasRelleno(tr.Aplanar(m, tolAplanado), l)
 		lim := it.limite()
@@ -1426,20 +1425,22 @@ func (it *Interprete) mostrarDiminuto(f *Tipo, s []byte, t float64) bool {
 	if invisible || avanceTotal == 0 || it.soloEstado {
 		return true
 	}
-	alfa := min(tinta/max(1e-9, avanceTotal/(tam*ts.Tz)), 1)
+	alfa := tinta / max(1e-9, avanceTotal/(tam*ts.Tz))
+	alto := tam * 0.7 * max(alfa, 1) // lo que no cabe a lo ancho
+	alfa = min(alfa, 1)
 	m := cajaIni.Mul(it.gs.CTM)
 	if it.diminutoPintable(&it.gs.Relleno) {
 		var q [8]float64
 		q[0], q[1] = m.Aplicar(0, ts.Ts)
 		q[2], q[3] = m.Aplicar(avanceTotal, ts.Ts)
-		q[4], q[5] = m.Aplicar(avanceTotal, ts.Ts+tam*0.7)
-		q[6], q[7] = m.Aplicar(0, ts.Ts+tam*0.7)
+		q[4], q[5] = m.Aplicar(avanceTotal, ts.Ts+alto)
+		q[6], q[7] = m.Aplicar(0, ts.Ts+alto)
 		if it.pintarDiminuto(q[:], &it.gs.Relleno, it.gs.AlfaR*float32(alfa)) {
 			return true
 		}
 	}
 	tr := &Trazado{}
-	tr.Rect(0, ts.Ts, avanceTotal, tam*0.7)
+	tr.Rect(0, ts.Ts, avanceTotal, alto)
 	l := NuevasLineas()
 	LineasRelleno(tr.Aplanar(m, tolAplanado), l)
 	if cov := Rasterizar(l, it.limite(), false); cov != nil {

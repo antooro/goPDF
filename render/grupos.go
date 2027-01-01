@@ -339,6 +339,11 @@ func usaEstadoEn(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool, dic
 				return true // no se sabe
 			}
 			s := d.Str(v)
+			if s == nil && k == "Pattern" {
+				if e := d.Dic(d.Dic(v)["ExtGState"]); e != nil && vale(e) {
+					return true
+				}
+			}
 			if s == nil || vistos[s] {
 				continue
 			}
