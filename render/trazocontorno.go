@@ -35,11 +35,13 @@ type plumaTrazo struct {
 	cabo0, cabo1 float64
 	inglete      float64
 	cuerdas      float64 // por media vuelta, como mucho
-	alReves      bool    // para que en píxeles el área salga siempre positiva, como en poligono
+	recorta      bool    // y vy0, vy1: ver Estilo
+	vy0, vy1     float64
+	alReves      bool // para que en píxeles el área salga siempre positiva, como en poligono
 }
 
 func nuevaPluma(l *Lineas, m Matriz, hw, esc float64, e *Estilo) plumaTrazo {
-	return plumaTrazo{l: l, m: m, hw: hw, esc: esc, join: e.Join, inglete: e.Inglete, cuerdas: e.cuerdas(), alReves: m.Det() < 0}
+	return plumaTrazo{l: l, m: m, hw: hw, esc: esc, join: e.Join, inglete: e.Inglete, cuerdas: e.cuerdas(), alReves: m.Det() < 0, recorta: e.recorta, vy0: e.vy0, vy1: e.vy1}
 }
 
 // recta añade el lado del contorno de (x0, y0) a (x1, y1), en píxeles.
@@ -54,6 +56,10 @@ func (p *plumaTrazo) recta(x0, y0, x1, y1 float64) {
 // hasta lleva el lado derecho (que va con la línea) o el izquierdo (que vuelve) al punto (x, y) del espacio del trazado.
 func (p *plumaTrazo) hasta(b *bordeTrazo, izquierdo bool, x, y float64) {
 	x, y = p.m.Aplicar(x, y)
+	if p.recorta && (y < p.vy0 && b.y < p.vy0 || y > p.vy1 && b.y > p.vy1) {
+		b.x, b.y = x, y
+		return
+	}
 	if izquierdo {
 		p.recta(x, y, b.x, b.y)
 	} else {
