@@ -30,6 +30,9 @@ type rejilla struct {
 	prestada bool
 	// ven: solo esta parte de la imagen (ver asomar).
 	ven ventana
+	// tras: la imagen está girada un cuarto de vuelta. nx y ny van por sus ejes, no por los del dispositivo, y al acabar se
+	// traspone.
+	tras bool
 }
 
 // ladoExacta: lado mínimo en píxeles para reducir de forma exacta. Cada posición de la imagen necesita su propia
@@ -49,6 +52,23 @@ func rejillaExacta(w, h int, ctm, inv Matriz, r IRect, lado float64) (rejilla, b
 	g.ay, g.by = 1-(inv[3]*float64(r.Y0)+inv[5]), -inv[3]
 	return g, true
 }
+
+// rejillaTraspuesta es rejillaExacta para una imagen girada un cuarto de vuelta: la misma, con los ejes del dispositivo
+// cambiados uno por otro.
+func rejillaTraspuesta(w, h int, ctm Matriz, r IRect, lado float64) (rejilla, bool) {
+	ctm = ctm.ejesCambiados()
+	inv, ok := ctm.Inversa()
+	if !ok {
+		return rejilla{}, false
+	}
+	g, ok := rejillaExacta(w, h, ctm, inv, r.ejesCambiados(), lado)
+	g.tras = ok
+	return g, ok
+}
+
+// ejesCambiados: lo mismo, con la x del dispositivo en la y y al revés.
+func (m Matriz) ejesCambiados() Matriz { return Matriz{m[1], m[0], m[3], m[2], m[5], m[4]} }
+func (r IRect) ejesCambiados() IRect   { return IRect{r.Y0, r.X0, r.Y1, r.X1} }
 
 // unCorte: los cortes van en 1/256 de muestra.
 const unCorte = 256

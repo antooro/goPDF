@@ -257,6 +257,7 @@ func padreDe(rc *Recorte) *Recorte {
 // olvidarCov: el recorte se va a estrechar en el sitio. Lo que ya se ha pintado con él, si algo, se hizo con la cobertura
 // de ahora, que queda como la de un recorte de fuera.
 func (rc *Recorte) olvidarCov() {
+	rc.figura = nil
 	c := rc.lista.Load()
 	if c == nil && rc.origen != nil {
 		c = rc.origen.lista.Load()

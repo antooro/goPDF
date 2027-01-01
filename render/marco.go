@@ -163,7 +163,7 @@ type marcoHecho struct {
 }
 
 func (m *marcoHecho) cobertura() *Cobertura {
-	m.una.Do(func() { m.cov = m.t.cobertura(m.caja) })
+	m.una.Do(func() { m.cov = m.exacta() })
 	if m.cov == nil {
 		return nil
 	}
@@ -202,7 +202,7 @@ func (it *Interprete) recortarMarco(q Rect, lim IRect) bool {
 		borde := []Polilinea{{P: []float64{q.X0, q.Y0, q.X1, q.Y0, q.X1, q.Y1, q.X0, q.Y1}, Cerrada: true}}
 		it.trTemp = tramosDeTrazado(borde, it.dest.R, false, base.sy0, base.sy1, it.trTemp)
 		t := intersecar(base, it.trTemp, nil, nil)
-		h = &marcoHecho{q: q, lim: lim, caja: t.caja(), dentro: d, t: t}
+		h = &marcoHecho{q: q, lim: lim, caja: q.Pixeles().Interseca(lim), dentro: d, t: t}
 		it.marcos[it.sigMarco%len(it.marcos)] = h
 		it.sigMarco++
 	}
@@ -221,7 +221,7 @@ func (it *Interprete) sinMarco() {
 	defer rc.muCov.Unlock()
 	if rc.copia == nil {
 		m := rc.marco
-		rc.copia = &Recorte{R: rc.R, dueño: rc.dueño, compartido: rc.compartido, multihilo: rc.multihilo, padre: rc.padre, origen: rc, recto: rc.recto, q: rc.q,
+		rc.copia = &Recorte{R: rc.R, dueño: rc.dueño, compartido: rc.compartido, multihilo: rc.multihilo, padre: rc.padre, origen: rc, recto: rc.recto, q: rc.q, figura: &figuraRecorte{marco: rc.hecho},
 			tr: &tramos{sy0: m.sy0, sy1: m.sy1, ini: append([]int32(nil), m.ini...), iv: append([]float64(nil), m.iv...)}}
 	}
 	it.gs.Rec = rc.copia

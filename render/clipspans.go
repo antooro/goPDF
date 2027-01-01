@@ -647,6 +647,9 @@ func (rc *Recorte) cobertura() *Cobertura {
 	if rc.Cov == nil && rc.origen != nil {
 		rc.Cov = rc.origen.cobertura()
 	}
+	if rc.Cov == nil && rc.figura != nil {
+		rc.Cov = rc.figura.cobertura(rc.R)
+	}
 	if rc.Cov == nil && rc.tr != nil {
 		t := rc.tramos() // antes que R, que se ajusta
 		rc.Cov = t.cobertura(rc.R)
@@ -738,7 +741,15 @@ func (it *Interprete) recortarTramos(parImpar bool) bool {
 		return true
 	}
 	t := intersecar(base, nuevo, nil, nil)
-	it.gs.Rec = &Recorte{R: t.caja(), tr: t, dueño: it, padre: padreDe(rc)}
+	n := &Recorte{R: t.caja(), tr: t, dueño: it, padre: padreDe(rc)}
+	if rc.esRect() && !n.R.Vacio() {
+		r := lim
+		if rc != nil {
+			r = rc.R.Interseca(lim)
+		}
+		n.ponerFigura(it.tr.Aplanar(it.gs.CTM, tolAplanado), parImpar, r)
+	}
+	it.gs.Rec = n
 	return true
 }
 
@@ -831,10 +842,17 @@ func (it *Interprete) vaciarPend() {
 	}
 	it.pend = nil
 	t := p.rc.tramos()
-	for sy := t.sy0; sy < t.sy1; sy++ {
-		f := t.fila(sy)
-		for i := 0; i+1 < len(f); i += 2 {
-			sumarTramo(p.acc, p.r, sy, f[i], f[i+1], p.color)
+	if f := p.rc.figura; f != nil { // no se ha estrechado
+		for i, v := range f.cobertura(p.r).A {
+			q := (*[4]float32)(p.acc[4*i:])
+			*q = [4]float32{p.color[0] * v, p.color[1] * v, p.color[2] * v, v}
+		}
+	} else {
+		for sy := t.sy0; sy < t.sy1; sy++ {
+			f := t.fila(sy)
+			for i := 0; i+1 < len(f); i += 2 {
+				sumarTramo(p.acc, p.r, sy, f[i], f[i+1], p.color)
+			}
 		}
 	}
 	// El borde, solo si se va a pintar más con el recorte (o ya se ha pintado con él o con uno de fuera). Con uno de varios

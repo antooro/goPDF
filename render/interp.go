@@ -42,6 +42,8 @@ type Recorte struct {
 	hecho  *marcoHecho
 	dentro IRect
 	copia  *Recorte
+	// El trazado de un recorte que no está dentro de otro: su cobertura es su área, como la de un relleno (ver recorteexacto.go).
+	figura *figuraRecorte
 	origen *Recorte // el marco del que es copia, mientras no se estreche: comparten la cobertura, con lo pintado en su borde
 	recto  bool     // es el rectángulo q (sin contar lo que se ve del lienzo)
 	q      Rect
@@ -1760,8 +1762,8 @@ func (it *Interprete) pintar(cov *Cobertura, col *Color, alfa float32) {
 	}
 	var f Fuente
 	if col.Patron != nil {
-		if it.patronConFondo(col.Patron, cov.R) {
-			it.pintarPatronConFondo(cov, col.Patron, col, alfa)
+		if m := it.patronConFondo(col.Patron, cov.R); m != noSeFunde {
+			it.pintarPatronConFondo(cov, col.Patron, col, alfa, m)
 			return
 		}
 		if it.mejorDirecto(col.Patron, cov.R) {

@@ -22,16 +22,22 @@ func LeerFuncion(d *pdf.Doc, o any) Funcion {
 
 // maxFunciones: funciones que puede juntar una, sumando todos los niveles. Una cosida o una lista puede contenerse a sí
 // misma, o repetir la misma muchas veces en cada nivel.
-const maxFunciones = 1 << 14
+const maxFunciones = 1 << 20
+
+// maxProfFuncion: unas dentro de otras. La norma no pone tope.
+const maxProfFuncion = 1 << 10
 
 func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
-	if *quedan--; prof > 16 || *quedan < 0 {
+	if *quedan--; prof > maxProfFuncion || *quedan < 0 {
 		return nil
 	}
 	o = d.Resolver(o)
 	if arr, ok := o.(pdf.Array); ok {
 		if len(arr) == 1 {
 			return leerFuncion(d, arr[0], prof+1, quedan)
+		}
+		if prof > 0 {
+			*quedan -= 64 * len(arr) // aquí no hacen falta, y se evalúan todas
 		}
 		fs := make([]Funcion, 0, len(arr))
 		for _, x := range arr {
@@ -51,6 +57,7 @@ func leerFuncion(d *pdf.Doc, o any, prof int, quedan *int) Funcion {
 	case *pdf.Stream:
 		dic = v.Dict
 		st = v
+		*quedan -= len(v.Raw) / 64 // se descomprime cada vez
 	default:
 		return nil
 	}

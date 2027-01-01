@@ -80,7 +80,7 @@ func (it *Interprete) imagen(s *pdf.Stream) {
 	if conOpacidadPropia(it.doc, s) {
 		que = opacidadSola
 	}
-	it.dibujarImagen(img, ctm, borde, lim, pix, que)
+	it.dibujarImagen(img, ctm, exacta, borde, lim, pix, que)
 }
 
 // rejillaImagen decide cómo se reduce la imagen s, que cae en pix. exacta es su transformación y ctm la ajustada a píxeles
@@ -115,9 +115,11 @@ func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix, ven IRect
 	if inv, ok := exacta.Inversa(); ok {
 		if ge, ok := rejillaExacta(w, h, exacta, inv, pix, ladoExacta); ok {
 			g = ge
+		} else if ge, ok := rejillaTraspuesta(w, h, exacta, pix, ladoExacta); ok {
+			g = ge
 		}
 	}
-	g.porFilas = true
+	g.porFilas = !g.tras
 	if inv, ok := ctm.Inversa(); ok && w > minVentana/h && !esJPX(d, s) && mascaraIgual(d, s, w, h) {
 		bpc, _ := pdf.Int(d.Resolver(s.Dict["BitsPerComponent"]))
 		if f, _ := d.UltimoFiltro(s); f == "CCITTFaxDecode" || f == "CCF" || f == "JBIG2Decode" || d.Resolver(s.Dict["ImageMask"]) == true {
@@ -134,6 +136,9 @@ func rejillaImagen(d *pdf.Doc, s *pdf.Stream, exacta, ctm Matriz, pix, ven IRect
 // bordeSuave da exacta con los lados que llegan al filo de la página (no al de la banda) como en ajustada: allí el píxel puede salirse de la
 // página, y no hay nada con lo que suavizar.
 func bordeSuave(exacta, ajustada Matriz, pix, pagina IRect) Matriz {
+	if ajustada[0] == 0 && ajustada[3] == 0 { // girada un cuarto de vuelta: igual, con los ejes cambiados
+		return bordeSuave(exacta.ejesCambiados(), ajustada.ejesCambiados(), pix.ejesCambiados(), pagina.ejesCambiados()).ejesCambiados()
+	}
 	eje := func(o, l, ao, al float64, ini, fin bool) (float64, float64) {
 		a, b, aa, ab := min(o, o+l), max(o, o+l), min(ao, ao+al), max(ao, ao+al)
 		if ini {
@@ -203,14 +208,15 @@ func ajustarPixeles(m Matriz) Matriz {
 	return m
 }
 
-// rejillaBloques: una imagen de w x h muestras no necesita más resolución que los fw x fh píxeles que ocupa.
+// rejillaBloques: una imagen de w x h muestras no necesita mucha más resolución que los fw x fh píxeles que ocupa. Se dejan hasta
+// maxPuntosGiro muestras por píxel, que se promedian al pintarla: los bloques no coinciden con los píxeles.
 func rejillaBloques(w, h int, fw, fh float64) rejilla {
 	eje := func(n int, f float64) int {
 		switch {
 		case f < 0.5:
 			return n
-		case float64(n) > 2*f:
-			return int(float64(n) / f)
+		case float64(n) > maxPuntosGiro*f:
+			return int(math.Ceil(float64(n) / (maxPuntosGiro * f)))
 		}
 		return 1
 	}
@@ -226,8 +232,8 @@ func potenciaDeDos(v float64) int {
 	return p
 }
 
-// dibujarImagen pinta img dentro de borde. pix son los píxeles de la imagen entera (solo hacen falta si es exacta).
-func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix IRect, que formaFuente) {
+// dibujarImagen pinta img dentro de borde. exacta es ctm antes de ajustarla a píxeles enteros. pix son los píxeles de la imagen entera (solo hacen falta si es exacta).
+func (it *Interprete) dibujarImagen(img *imagenDec, ctm, exacta, borde Matriz, lim, pix IRect, que formaFuente) {
 	if !img.ven.entera() {
 		ctm = img.ven.matriz().Mul(ctm)
 	}
@@ -257,6 +263,7 @@ func (it *Interprete) dibujarImagen(img *imagenDec, ctm, borde Matriz, lim, pix 
 			f.ky = k
 		}
 	}
+	f.promediar(exacta)
 	if img.mascara {
 		if it.gs.Relleno.Patron == nil && sinColor(it.gs.Relleno.Esp) {
 			return
@@ -312,6 +319,11 @@ type fuenteImagen struct {
 	// Píxeles por muestra en cada eje si se ven nítidas; 1, si se interpola.
 	kx, ky  float64
 	nitidas sync.Pool // *filasNitidas
+	// Si se reduce sin ser exacta (ver imagenmedia.go).
+	cajas    bool
+	puntos   int
+	invMedia Matriz
+	filas    sync.Pool // *[]float32
 }
 
 // nitido pasa el peso t de la muestra siguiente, el de interpolar, a la parte del píxel que cae en ella cuando cada
@@ -354,6 +366,14 @@ func (f *fuenteImagen) Fila(y, x0, x1 int, out []float32) {
 	im := f.img
 	if im.exacta {
 		f.filaExacta(y, x0, x1, out)
+		return
+	}
+	if f.cajas {
+		f.filaCajas(y, x0, x1, out)
+		return
+	}
+	if f.puntos > 0 {
+		f.filaPuntos(y, x0, x1, out)
 		return
 	}
 	if f.filaNitida(y, x0, x1, out) {
@@ -486,11 +506,36 @@ func (it *Interprete) decodificarImagen(s *pdf.Stream, g rejilla) *imagenDec {
 			k.intento = i
 		}
 	}
-	return unaVez(c, c.imagenes, k, func() *imagenDec { return it.decodificar(s, s.Dict, g, nil) }, func(img *imagenDec) {
+	return unaVez(c, c.imagenes, k, func() *imagenDec {
+		img := it.decodificar(s, s.Dict, g, nil)
+		if img != nil && img.exacta && g.tras {
+			img.trasponer()
+		}
+		return img
+	}, func(img *imagenDec) {
 		if img != nil {
 			img.pag = c.pag
 		}
 	})
+}
+
+// trasponer cambia filas por columnas en una imagen reducida de forma exacta.
+func (m *imagenDec) trasponer() {
+	const lado = 32 // por cuadros: cada columna de uno cabe en la caché
+	w, h := m.w, m.h
+	px := make([]float32, 4*w*h)
+	paralelo(0, (w+lado-1)/lado, w*h, func(a, b int) {
+		for c := a; c < b; c++ {
+			for j0 := 0; j0 < h; j0 += lado {
+				for i := c * lado; i < min((c+1)*lado, w); i++ {
+					for j := j0; j < min(j0+lado, h); j++ {
+						*(*[4]float32)(px[4*(i*h+j):]) = *(*[4]float32)(m.px[4*(j*w+i):])
+					}
+				}
+			}
+		}
+	})
+	m.px, m.w, m.h, m.cx, m.cy, m.invX, m.invY = px, h, w, m.cy, m.cx, m.invY, m.invX
 }
 
 // intentoImagen: el propósito de una imagen es el suyo o, si no dice ninguno, el del estado (8.9.5.1).
@@ -1469,11 +1514,16 @@ func (it *Interprete) imagenEnLinea(b []byte, i int) int {
 		if inv, ok := ctm.Inversa(); ok {
 			if ge, ok := rejillaExacta(w, h, ctm, inv, pix, 0); ok {
 				g = ge
+			} else if ge, ok := rejillaTraspuesta(w, h, ctm, pix, 0); ok {
+				g = ge
 			}
 			g = g.asomar(w, h, it.entero(dic, "BitsPerComponent", "BPC"), inv, lim)
 		}
 		if img := it.decodificar(st, dic, g, it.recursos); img != nil {
-			it.dibujarImagen(img, ctm, ctm, lim, pix, alfaEsForma)
+			if img.exacta && g.tras {
+				img.trasponer()
+			}
+			it.dibujarImagen(img, ctm, it.gs.CTM, ctm, lim, pix, alfaEsForma)
 		}
 	}
 	return sigue
