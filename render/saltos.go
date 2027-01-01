@@ -39,6 +39,7 @@ type guiaSaltos struct {
 	textos    []posTexto
 	hasta     int // están todos los que empiezan antes
 	acabada   bool
+	largo     bool // quien apunta está con algo largo: no se le espera
 	esperando int
 	ultima    time.Time // cuándo se publicó por última vez; solo la mira quien apunta
 }
@@ -51,11 +52,12 @@ func nuevaGuiaSaltos() *guiaSaltos {
 
 const (
 	operadoresGuia = 64                     // cada cuántos se mira si toca publicar
+	pasoSinGuia    = 16                     // octetos que se leen sin guía antes de volver a mirarla
 	ritmoGuia      = 100 * time.Microsecond // despertar a quien espera cuesta: no más a menudo
 )
 
 // publicar deja ver lo apuntado hasta ahora.
-func (g *guiaSaltos) publicar(a *apunteSaltos, acabada bool) {
+func (g *guiaSaltos) publicar(a *apunteSaltos, acabada, largo bool) {
 	n, hasta := len(a.s.l), int(a.previo)
 	if !acabada {
 		if a.junto >= 0 && a.juntos < maxSaltosJuntos {
@@ -68,7 +70,7 @@ func (g *guiaSaltos) publicar(a *apunteSaltos, acabada bool) {
 		}
 	}
 	g.mu.Lock()
-	g.l, g.textos, g.hasta, g.acabada = a.s.l[:n], a.s.textos, hasta, acabada
+	g.l, g.textos, g.hasta, g.acabada, g.largo = a.s.l[:n], a.s.textos, hasta, acabada, largo
 	if g.esperando > 0 {
 		g.cond.Broadcast()
 	}
@@ -83,14 +85,15 @@ func (g *guiaSaltos) acabar() {
 	g.mu.Unlock()
 }
 
-// mirar espera a que se sepa qué saltos empiezan en i y pone en s los que haya. Da hasta dónde están todos.
+// mirar espera a que se sepa qué saltos empiezan en i y pone en s los que haya. Da hasta dónde están todos; o, si quien los
+// apunta tiene para rato, hasta dónde seguir leyendo sin ellos: se hace algo de más, pero con un hilo que estaría parado.
 func (g *guiaSaltos) mirar(s *saltosContenido, i int, espera *time.Duration) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.hasta <= i && !g.acabada {
+	if g.hasta <= i && !g.acabada && !g.largo {
 		t := time.Now()
 		g.esperando++
-		for g.hasta <= i && !g.acabada {
+		for g.hasta <= i && !g.acabada && !g.largo {
 			g.cond.Wait()
 		}
 		g.esperando--
@@ -100,6 +103,9 @@ func (g *guiaSaltos) mirar(s *saltosContenido, i int, espera *time.Duration) int
 	if g.acabada {
 		s.guia = nil
 		return math.MaxInt
+	}
+	if g.hasta <= i {
+		return i + pasoSinGuia
 	}
 	return g.hasta
 }
@@ -176,7 +182,7 @@ func (it *Interprete) ejecutarConSaltos(b []byte) bool {
 		it.apunte = a
 		it.ejecutarSeguido(b)
 		it.apunte = nil
-		g.publicar(a, true)
+		g.publicar(a, true, false)
 		return true
 	}
 	s, lleno := it.enBandas.saltos.buscar(k)
@@ -311,20 +317,25 @@ func (it *Interprete) operadorApuntado(op []byte, ops []operando, fin int) {
 		a.tramo = -1
 	}
 	recorta := it.recPend != 0
+	largo := string(op) == "Do" || string(op) == "sh"
 	if g := a.guia; g != nil {
 		// Antes de algo largo, lo que hay; si no, de vez en cuando.
 		a.cuenta++
-		largo := string(op) == "Do" || string(op) == "sh"
 		if largo || a.cuenta%operadoresGuia == 0 {
 			if t := time.Now(); largo || t.Sub(g.ultima) > ritmoGuia {
 				g.ultima = t
-				a.previo = previo // este aún no
-				g.publicar(a, false)
+				if !largo {
+					a.previo = previo // este aún no
+				} // uno largo no apunta ningún salto suyo: nadie tiene que esperar a que acabe
+				g.publicar(a, false, largo)
 				a.previo = int32(fin)
 			}
 		}
 	}
 	it.operador(op, ops)
+	if largo && a.guia != nil {
+		a.guia.publicar(a, false, false)
+	}
 	if n := len(a.q); n > 0 {
 		x := &a.q[n-1]
 		x.y0, x.y1 = min(x.y0, a.y0), max(x.y1, a.y1)

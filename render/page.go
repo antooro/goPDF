@@ -423,6 +423,9 @@ func dibujarPorBandas(d *pdf.Doc, p *pdf.Pagina, wpx, hpx int, m Matriz, borde [
 	if pocos {
 		tam /= 2 // para que haya bandas que repartir
 	}
+	if t != nil {
+		tam /= len(t.partes) // cada banda son tantos lienzos, y a la vez en la caché
+	}
 	alto := max(16, tam/(16*wpx))
 	nb := (hpx + alto - 1) / alto
 	nh := min(runtime.NumCPU(), nb)
