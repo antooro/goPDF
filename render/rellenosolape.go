@@ -137,7 +137,11 @@ func (cuenta *cuentaPisados) rellenoPisado(segs []float64, lim IRect) bool {
 	escala := escalaCortes(w)
 	cortarBusca(segs, r, escala, mem)
 	mas, menos, varias := uint64(0), uint64(0), uint64(0)
+	tope := minPisado * float64(escala)
 	for _, c := range mem {
+		if float64(varias+min(mas, menos)) > tope {
+			break // ya se sabe
+		}
 		if len(c) == 2 && (c[0]^c[1])&1 != 0 { // lo normal: entra y sale
 			d := uint64(c[1]>>1) - uint64(c[0]>>1)
 			if c[1]>>1 < c[0]>>1 {
@@ -166,7 +170,7 @@ func (cuenta *cuentaPisados) rellenoPisado(segs []float64, lim IRect) bool {
 			v += int(e&1)*2 - 1
 		}
 	}
-	if float64(varias+min(mas, menos)) <= minPisado*float64(escala) {
+	if float64(varias+min(mas, menos)) <= tope {
 		return false
 	}
 	alto := 0.0
@@ -185,6 +189,8 @@ type memoriaRegla struct {
 	regla, neta []float32
 	tocados     []uint64 // un bit por columna
 	verticales  []ladoVertical
+	deBanda     []uint64  // en corregirVerticales, las columnas tocadas en alguna fila de la banda
+	netaBanda   []float32 // y lo que ponen en neta los lados que la cruzan entera, igual en todas
 }
 
 // corregirRegla corrige cov, de w x h píxeles desde (x0, y0), que es la cobertura de los segmentos segs con las áreas
@@ -217,6 +223,10 @@ func (m *memoriaRegla) corregirRegla(segs []float64, cov []float32, x0, y0, w, h
 type ladoVertical struct {
 	x      corteLinea // como en los cortes: el sitio y, en el último bit, el sentido
 	ka, kb int32
+	c      int32 // columna, y lo que le toca a ella (d0) y a la siguiente (d1) por línea
+	d0, d1 float32
+	// Lo que suman a las vueltas los lados que iban detrás y se han quitado (ver quitarSeguros).
+	salto uint64
 }
 
 // soloVerticales dice si los tramos son todos verticales o tumbados, y tan pocos que las vueltas caben en 16 bits.
@@ -267,57 +277,119 @@ func (m *memoriaRegla) corregirVerticales(segs []float64, cov []float32, x0, y0,
 			}
 			ka, kb := int32(math.Ceil(max(0, min(lo, total)))), int32(math.Ceil(max(0, min(hi, total))))
 			if ka < kb {
-				l = append(l, ladoVertical{corteLinea(max(0, min(s[0]-ox, xmax))*float64(escala))<<1 | d, ka, kb})
+				l = append(l, ladoVertical{x: corteLinea(max(0, min(s[0]-ox, xmax))*float64(escala))<<1 | d, ka: ka, kb: kb})
 			}
 		}
 		m.verticales = l
 		slices.SortFunc(l, func(a, b ladoVertical) int { return cmp.Compare(a.x, b.x) })
+		if len(m.netaBanda) < len(m.neta) {
+			m.deBanda, m.netaBanda = make([]uint64, len(m.tocados)), make([]float32, len(m.neta))
+		}
+		clear(m.deBanda)
+		clear(m.netaBanda)
+		for i := range l {
+			e := &l[i]
+			x := float32(e.x>>1) * inv
+			c := int(x)
+			f := x - float32(c)
+			e.c, e.d0, e.d1 = int32(c), 1-f, f
+			m.deBanda[c>>6] |= 1 << (c & 63)
+			m.deBanda[(c+1)>>6] |= 1 << ((c + 1) & 63)
+			if e.ka == 0 && e.kb == int32(total) {
+				n := float32(lineasTrazo)
+				if e.x&1 == 0 {
+					n = -n
+				}
+				m.netaBanda[c] += n * e.d0
+				m.netaBanda[c+1] += n * e.d1
+			}
+		}
+		if !parImpar {
+			l = quitarSeguros(l, int32(total))
+		}
 		for y := ya; y < yb; y++ {
-			m.filaVerticales(l, int32((y-ya)*lineasTrazo), inv, parImpar)
+			copy(m.tocados, m.deBanda[:(w+2+63)/64])
+			copy(m.neta, m.netaBanda[:w+2])
+			m.filaVerticales(l, int32((y-ya)*lineasTrazo), int32(total), parImpar)
 			m.barrer(cov[y*w:][:w], parImpar)
 		}
 	}
 }
 
 // filaVerticales pone en regla y neta los lados l en la fila cuya primera línea es k0.
-func (m *memoriaRegla) filaVerticales(l []ladoVertical, k0 int32, inv float32, parImpar bool) {
-	v, dentro := [2]uint64{ceroVueltas, ceroVueltas}, [2]uint64{}
+func (m *memoriaRegla) filaVerticales(l []ladoVertical, k0, total int32, parImpar bool) {
+	v0, v1, d0, d1, dentro := uint64(ceroVueltas), uint64(ceroVueltas), uint64(0), uint64(0), 0
+	neta, regla := m.neta, m.regla
 	for i := range l {
 		e := &l[i]
 		a, b := max(e.ka-k0, 0), min(e.kb-k0, lineasTrazo)
 		if a >= b {
+			v0, v1 = v0+e.salto, v1+e.salto
 			continue
 		}
-		x := float32(e.x>>1) * inv
-		c := int(x)
-		f := x - float32(c)
 		t, n := &tramoLineas[a][b], float32(b-a)
 		if e.x&1 != 0 {
-			v[0], v[1] = v[0]+t[0], v[1]+t[1]
+			v0, v1 = v0+t[0], v1+t[1]
 		} else {
-			v[0], v[1], n = v[0]-t[0], v[1]-t[1], -n
+			v0, v1, n = v0-t[0], v1-t[1], -n
 		}
-		ne := (*[2]float32)(m.neta[c:])
-		ne[0] += n * (1 - f)
-		ne[1] += n * f
-		q := v
+		if b-a != lineasTrazo || e.ka != 0 || e.kb != total { // si no, ya está
+			ne := (*[2]float32)(neta[e.c:])
+			ne[0] += n * e.d0
+			ne[1] += n * e.d1
+		}
+		q0, q1 := v0, v1
 		if !parImpar { // un uno donde no es cero
-			for j, z := range q {
-				z ^= ceroVueltas
-				q[j] = (z&^ceroVueltas + (ceroVueltas - unoVueltas) | z) >> 15
-			}
+			q0 ^= ceroVueltas
+			q1 ^= ceroVueltas
+			q0 = (q0&^ceroVueltas + (ceroVueltas - unoVueltas) | q0) >> 15
+			q1 = (q1&^ceroVueltas + (ceroVueltas - unoVueltas) | q1) >> 15
 		}
-		q[0], q[1] = q[0]&unoVueltas, q[1]&unoVueltas
-		if q != dentro {
-			u := float32(bits.OnesCount64(q[0]) + bits.OnesCount64(q[1]) - bits.OnesCount64(dentro[0]) - bits.OnesCount64(dentro[1]))
-			dentro = q
-			re := (*[2]float32)(m.regla[c:])
-			re[0] += u * (1 - f)
-			re[1] += u * f
+		q0, q1 = q0&unoVueltas, q1&unoVueltas
+		if (q0^d0)|(q1^d1) != 0 {
+			d0, d1 = q0, q1
+			k := int((q0 + q1) * unoVueltas >> 48) // cuántas
+			u := float32(k - dentro)
+			dentro = k
+			re := (*[2]float32)(regla[e.c:])
+			re[0] += u * e.d0
+			re[1] += u * e.d1
 		}
-		m.tocados[c>>6] |= 1 << (c & 63)
-		m.tocados[(c+1)>>6] |= 1 << ((c + 1) & 63)
+		v0, v1 = v0+e.salto, v1+e.salto
 	}
+}
+
+// quitarSeguros quita de l, en orden, los lados que cruzan la banda entera (de total líneas) y caen donde hay tantas vueltas que
+// los demás, los que no la cruzan, no pueden dejarlas en cero: ahí está todo cubierto en cada fila. Lo que sumaban pasa al
+// salto del lado anterior.
+func quitarSeguros(l []ladoVertical, total int32) []ladoVertical {
+	parciales := 0
+	for i := range l {
+		if l[i].ka != 0 || l[i].kb != total {
+			parciales++
+		}
+	}
+	q, v := l[:0], 0
+	for _, e := range l {
+		if e.ka != 0 || e.kb != total {
+			q = append(q, e)
+			continue
+		}
+		d := int(e.x&1)*2 - 1
+		antes := v
+		v += d
+		// Seguro antes y después: ni lo destapa él ni lo tapa.
+		if (antes > parciales && v > parciales || antes < -parciales && v < -parciales) && len(q) > 0 {
+			if d > 0 {
+				q[len(q)-1].salto += unoVueltas
+			} else {
+				q[len(q)-1].salto -= unoVueltas
+			}
+			continue
+		}
+		q = append(q, e)
+	}
+	return q
 }
 
 // ordenar ordena los cortes de las líneas de una fila. Falso si en ellas todo da una vuelta como mucho y al mismo lado:
