@@ -20,6 +20,9 @@ func (c *Lienzo) excluirFilas(cov *Cobertura, r IRect, p Pintura, ya, yb int) {
 	src := make([]float32, 4*r.W())
 	for y := ya; y < yb; y++ {
 		p.Fuente.Fila(y, r.X0, r.X1, src)
+		fila := 4 * ((y-c.R.Y0)*c.R.W() + (r.X0 - c.R.X0))
+		var ant [4][4]float32 // el último: lo que se pinta, lo que había, el fondo y el resultado
+		var fAnt, qAnt float32
 		for x := r.X0; x < r.X1; x++ {
 			f := float32(1)
 			if cov != nil {
@@ -41,7 +44,22 @@ func (c *Lienzo) excluirFilas(cov *Cobertura, r IRect, p Pintura, ya, yb int) {
 			if p.Mascara != nil {
 				q *= p.Mascara.en(x, y)
 			}
+			if f <= 0 {
+				continue
+			}
+			i := fila + 4*(x-r.X0)
+			d := (*[4]float32)(c.P[i:])
+			var base [4]float32
+			if c.baseKO != nil {
+				base = [4]float32(c.baseKO[i:])
+			}
+			if f == fAnt && q == qAnt && [4]float32(s) == ant[0] && *d == ant[1] && base == ant[2] { // casi todos son como el de al lado
+				*d = ant[3]
+				continue
+			}
+			fAnt, qAnt, ant[0], ant[1], ant[2] = f, q, [4]float32(s), *d, base
 			c.excluir(x, y, [3]float32{s[0], s[1], s[2]}, min(f, 1), q, p.Modo)
+			ant[3] = *d
 		}
 	}
 }
@@ -174,6 +192,8 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 		paralelo(lim.Y0, lim.Y1, 2*lim.W()*lim.H(), func(ya, yb int) {
 			for y := ya; y < yb; y++ {
 				dst := d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):][:w]
+				var ant [3][4]float32 // el último: del grupo, del fondo y el resultado
+				var agAnt, kAnt float32
 				for x := range lim.W() {
 					i := (y-lim.Y0)*w + 4*x
 					ag := min(a.P[i+3], 1)
@@ -192,6 +212,11 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 					if k <= 0 || s[3] <= 0 {
 						continue
 					}
+					if ag == agAnt && k == kAnt && [4]float32(s) == ant[0] && [4]float32(t) == ant[1] { // casi todos son como el de al lado
+						*(*[4]float32)(t) = ant[2]
+						continue
+					}
+					agAnt, kAnt, ant[0], ant[1] = ag, k, [4]float32(s), [4]float32(t)
 					var cs [3]float32
 					for c := range cs {
 						// Como sinFondo, pero aquí: Go lo compila mucho mejor.
@@ -202,6 +227,7 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 						cs[c] = min(max(cs[c], 0), 1)
 					}
 					mezclar(t, cs, k, modo)
+					ant[2] = [4]float32(t)
 				}
 			}
 		})
@@ -343,4 +369,22 @@ func recursosType3(d *pdf.Doc, recursos pdf.Dict, vistos map[*pdf.Stream]bool) (
 		}
 	}
 	return l
+}
+
+// repetido recuerda la última mezcla de una fila: casi todos los píxeles son como el de al lado, y fundir es caro.
+type repetido struct {
+	cs             [3]float32
+	as             float32
+	antes, después [4]float32
+}
+
+func (r *repetido) mezclar(d []float32, cs [3]float32, as float32, modo Fusion) {
+	p := (*[4]float32)(d)
+	if *p == r.antes && cs == r.cs && as == r.as {
+		*p = r.después
+		return
+	}
+	r.antes, r.cs, r.as = *p, cs, as
+	mezclar(d, cs, as, modo)
+	r.después = *p
 }

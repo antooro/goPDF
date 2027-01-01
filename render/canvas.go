@@ -385,6 +385,7 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 				sumarArreglos(arreglos)
 				continue
 			}
+			var ant repetido
 			for x := 0; x < w; x++ {
 				a := p.Alfa
 				if cv != nil {
@@ -405,7 +406,7 @@ func (c *Lienzo) Componer(cov *Cobertura, lim IRect, p Pintura) {
 					continue
 				}
 				d := dst[4*x : 4*x+4 : 4*x+4]
-				mezclar(d, cs, a, p.Modo)
+				ant.mezclar(d, cs, a, p.Modo)
 			}
 			sumarArreglos(arreglos)
 		}
@@ -671,6 +672,7 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 				}
 				componerOpacoN(&dst[0], &src[0], m, x/4, alfa)
 			}
+			var ant repetido
 			for ; x < r.W(); x++ {
 				s := src[4*x : 4*x+4 : 4*x+4]
 				ag := s[3]
@@ -701,7 +703,7 @@ func (c *Lienzo) ComponerLienzo(g *Lienzo, alfa float32, modo Fusion, mascara *C
 					continue
 				}
 				inv := 1 / ag
-				mezclar(d, [3]float32{s[0] * inv, s[1] * inv, s[2] * inv}, a, modo)
+				ant.mezclar(d, [3]float32{s[0] * inv, s[1] * inv, s[2] * inv}, a, modo)
 			}
 			sumarArreglos(arreglos)
 		}
