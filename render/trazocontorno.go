@@ -22,6 +22,9 @@ const (
 type bordeTrazo struct {
 	x, y float64 // en píxeles
 	come float64 // cuánto del principio del tramo actual se ha quedado la esquina de antes, por este lado
+	// Si fuera, desde (fx, fy) va por encima, o por debajo, de las filas que se ven, y aún no se ha puesto (ver soltar).
+	fuera  bool
+	fx, fy float64
 }
 
 // plumaTrazo hace los contornos de un trazo: radio hw en el espacio del trazado, que m lleva a píxeles.
@@ -57,15 +60,36 @@ func (p *plumaTrazo) recta(x0, y0, x1, y1 float64) {
 func (p *plumaTrazo) hasta(b *bordeTrazo, izquierdo bool, x, y float64) {
 	x, y = p.m.Aplicar(x, y)
 	if p.recorta && (y < p.vy0 && b.y < p.vy0 || y > p.vy1 && b.y > p.vy1) {
+		p.l.resumir(b.y, y)
+		if !b.fuera {
+			b.fuera, b.fx, b.fy = true, b.x, b.y
+		}
 		b.x, b.y = x, y
 		return
 	}
+	p.soltar(b, izquierdo)
 	if izquierdo {
 		p.recta(x, y, b.x, b.y)
 	} else {
 		p.recta(b.x, b.y, x, y)
 	}
 	b.x, b.y = x, y
+}
+
+// soltar pone lo que b lleva fuera de las filas que se ven como una sola recta: no las toca, y da las mismas vueltas que el
+// borde a lo que tiene debajo, que es lo que cuenta quien mida de arriba abajo (ver corregirSolapes).
+func (p *plumaTrazo) soltar(b *bordeTrazo, izquierdo bool) {
+	if !b.fuera {
+		return
+	}
+	b.fuera = false
+	p.l.resumidos--
+	p.l.altoResumido -= math.Abs(b.y - b.fy)
+	if izquierdo {
+		p.recta(b.x, b.y, b.fx, b.fy)
+	} else {
+		p.recta(b.fx, b.fy, b.x, b.y)
+	}
 }
 
 // arco lleva un lado desde c+(ax, ay) hasta c+(bx, by) girando ang (con signo) alrededor de c.
@@ -127,6 +151,7 @@ func (p *plumaTrazo) circulo(cx, cy float64) {
 	var b bordeTrazo
 	b.x, b.y = p.m.Aplicar(cx+p.hw, cy)
 	p.arco(&b, false, cx, cy, p.hw, 0, p.hw, 0, 2*math.Pi)
+	p.soltar(&b, false)
 }
 
 // esquina une en (x, y) el tramo de dirección (d0x, d0y) y largo l0 con el de (d1x, d1y) y largo l1. Deja los dos lados al
@@ -256,6 +281,8 @@ func (p *plumaTrazo) linea(pts []float64, cerrada bool, remate int) {
 		}
 		p.hasta(&der, false, x+d0y*hw, y-d0x*hw)
 		p.hasta(&izq, true, x-d0y*hw, y+d0x*hw)
+		p.soltar(&der, false)
+		p.soltar(&izq, true)
 		return
 	}
 	// Tan fino, del semicírculo solo cuenta su área: un rectángulo que mide lo mismo.
@@ -274,6 +301,7 @@ func (p *plumaTrazo) linea(pts []float64, cerrada bool, remate int) {
 	izq.x, izq.y = p.m.Aplicar(ax-d0y*hw, ay+d0x*hw)
 	if punta := izq; redondo {
 		p.arco(&punta, false, x, y, -d0y*hw, d0x*hw, d0y*hw, -d0x*hw, math.Pi)
+		p.soltar(&punta, false)
 	} else {
 		p.recta(izq.x, izq.y, der.x, der.y)
 	}
@@ -297,6 +325,8 @@ func (p *plumaTrazo) linea(pts []float64, cerrada bool, remate int) {
 	} else {
 		p.recta(der.x, der.y, izq.x, izq.y)
 	}
+	p.soltar(&der, false)
+	p.soltar(&izq, true)
 }
 
 // giroPluma: cuánto pueden girar como mucho los tramos seguidos de una curva aplanada para una pluma de rd píxeles de radio:

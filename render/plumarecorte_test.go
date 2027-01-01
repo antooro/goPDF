@@ -66,3 +66,43 @@ func TestPlumaGrandePocosTrozos(t *testing.T) {
 		t.Fatal("trozos:", n)
 	}
 }
+
+// Lo que el contorno hace por encima de las filas que se ven se resume, pero sigue dando las mismas vueltas a lo de debajo.
+func TestPlumaGrandeVueltas(t *testing.T) {
+	r := rand.New(rand.NewSource(9))
+	for vuelta := range 200 {
+		tr := &Trazado{}
+		tr.Mover(r.Float64()*600-250, r.Float64()*600-250)
+		for range 1 + r.Intn(4) {
+			tr.Linea(r.Float64()*600-250, r.Float64()*600-250)
+		}
+		if r.Intn(3) == 0 {
+			tr.Cerrar()
+		}
+		e := Estilo{Ancho: 140 + 100*r.Float64(), Cap: r.Intn(3), Join: r.Intn(3), Inglete: 10}
+		if vuelta%2 == 0 {
+			e.Guiones = []float64{40, 30}
+		}
+		vueltas := func(lim IRect, x, y float64) (n int) {
+			l := NuevasLineas()
+			Trazar(tr, Identidad, e, l, lim)
+			for i := 0; i+3 < len(l.S); i += 4 {
+				x0, y0, x1, y1 := l.S[i], l.S[i+1], l.S[i+2], l.S[i+3]
+				if (x0 <= x) != (x1 <= x) && y0+(x-x0)/(x1-x0)*(y1-y0) < y {
+					if x0 < x1 {
+						n++
+					} else {
+						n--
+					}
+				}
+			}
+			return n
+		}
+		for range 20 {
+			x, y := r.Float64()*100+0.123, 50+10*r.Float64()
+			if a, b := vueltas(IRect{0, -5000, 100, 5000}, x, y), vueltas(IRect{0, 50, 100, 60}, x, y); a != b {
+				t.Fatalf("vuelta %d, en %g, %g: %d y %d", vuelta, x, y, a, b)
+			}
+		}
+	}
+}

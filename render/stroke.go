@@ -17,7 +17,7 @@ type Estilo struct {
 	Guiones   []float64
 	Fase      float64
 	puntas    int // esquinas y remates del trazo entero (ver repartirCuerdas)
-	// Con una pluma muy grande, las filas que se ven: lo que su contorno tenga del todo por encima o por debajo no se guarda.
+	// Con una pluma muy grande, las filas que se ven: lo que su contorno tenga del todo por encima o por debajo se resume.
 	recorta  bool
 	vy0, vy1 float64
 }
@@ -158,6 +158,7 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 	e.repartirCuerdas(ps)
 	if len(lim) > 0 && hw*esc > plumaGrande {
 		e.recorta, e.vy0, e.vy1 = true, float64(lim[0].Y0)-1, float64(lim[0].Y1)+1
+		l.recortada, l.vy0, l.vy1 = true, e.vy0, e.vy1
 	}
 	if nh := runtime.NumCPU(); len(ps) >= 4096 && nh > 1 {
 		// Muchos subtrazados: cada hilo hace los contornos de un tramo seguido y luego se juntan en el
@@ -182,6 +183,10 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		wg.Wait()
 		total := len(l.S)
 		for h := range partes {
+			lh := &partes[h]
+			l.resumidos += lh.resumidos
+			l.altoResumido += lh.altoResumido
+			l.yRes0, l.yRes1 = min(l.yRes0, lh.yRes0), max(l.yRes1, lh.yRes1)
 			total += len(partes[h].S)
 		}
 		if total >= 4<<20 {

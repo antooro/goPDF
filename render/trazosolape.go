@@ -12,6 +12,9 @@ import (
 // píxel, lo que suma y lo que de verdad cubre, y se le quita la diferencia a la cobertura, que es exacta donde no se pisa.
 
 const (
+	// maxSinSolapeVisto es maxSinSolape con una pluma muy grande: pisarse en un solo sitio ya se ve, y es poco del total.
+	maxSinSolapeVisto = 0.9999
+
 	minSegsSolape = 256     // segmentos: con menos, un trazo casi nunca se pisa tanto como para que se note
 	maxSegsCorto  = 2048    // con menos se corrige al pintarlo, si hace falta (ver modoTrazo)
 	maxCortesFila = 64      // de media; con más, tampoco
@@ -26,11 +29,15 @@ var sinSolapeTrazo = os.Getenv("GOPDF_SINSOLAPETRAZO") != ""
 
 // trazoPisado dice si las líneas de un trazo se pisan bastante, y las da como polilínea de segmentos sueltos.
 func trazoPisado(l *Lineas) ([]Polilinea, bool) {
-	if n := len(l.S) / 4; sinSolapeTrazo || n < minSegsSolape || n > maxSegsSolape || len(l.Trozos) > 0 {
+	if n := len(l.S) / 4; sinSolapeTrazo || l.largo() < minSegsSolape || n > maxSegsSolape || len(l.Trozos) > 0 {
 		return nil, false
 	}
 	ps := []Polilinea{{P: l.S, Sueltas: true}}
-	r := l.Caja().Pixeles()
+	c := l.Caja()
+	if l.recortada {
+		c.Y0, c.Y1 = max(c.Y0, l.vy0), min(c.Y1, l.vy1) // por fuera no se sabe
+	}
+	r := c.Pixeles()
 	w, h := r.W(), r.H()
 	if w <= 0 || h <= 0 || w > maxLadoSolape || h > maxLadoSolape {
 		return nil, false
@@ -47,6 +54,9 @@ func trazoPisado(l *Lineas) ([]Polilinea, bool) {
 	for x := range union {
 		u += union[x]
 		t += suma[x]
+	}
+	if l.recortada {
+		return ps, u < maxSinSolapeVisto*t
 	}
 	return ps, u < maxSinSolape*t
 }
@@ -290,7 +300,7 @@ func guionesPegados(e Estilo, ancho float64) bool {
 
 // modoTrazo es la regla con que se pinta un trazo corto, ya en l.
 func (it *Interprete) modoTrazo(l *Lineas, lim IRect) int {
-	n := len(l.S) / 4
+	n := l.largo()
 	if !l.pisa || sinSolapeTrazo || n >= maxSegsCorto || len(l.Trozos) > 0 {
 		return modoNoNulo
 	}
@@ -362,11 +372,14 @@ func (it *Interprete) trazoHondo(l *Lineas) []Polilinea {
 	for _, t := range l.Trozos {
 		n += len(t)
 	}
-	if n/4 < minSegsSolape || sinSolapeTrazo {
+	if n/4+l.resumidos < minSegsSolape || sinSolapeTrazo {
 		return nil
 	}
 	trozos := append([][]float64{l.S}, l.Trozos...)
 	alto, y0, y1 := 0., math.Inf(1), math.Inf(-1)
+	if l.resumidos > 0 {
+		alto, y0, y1 = l.altoResumido, l.yRes0, l.yRes1
+	}
 	for _, s := range trozos {
 		for i := 0; i+3 < len(s); i += 4 {
 			alto += math.Abs(s[i+3] - s[i+1])

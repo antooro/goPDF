@@ -72,8 +72,14 @@ func devolverAcc(acc []float32, rng []int32, w int) {
 
 // Lineas es una lista de segmentos en coordenadas de dispositivo: x0 y0 x1 y1 seguidos.
 type Lineas struct {
-	S                      []float64
-	MinX, MinY, MaxX, MaxY float64
+	// Si recortada, lo de fuera de las filas [vy0, vy1) está resumido (ver plumaTrazo.soltar), con resumidos segmentos menos.
+	recortada bool
+	vy0, vy1  float64
+	resumidos int
+	// Lo que subía y bajaba lo resumido de más, y entre qué filas iba.
+	altoResumido, yRes0, yRes1 float64
+	S                          []float64
+	MinX, MinY, MaxX, MaxY     float64
 	// Trozos: más segmentos, que van detrás de S y en este orden (los contornos de un trazo enorme hechos
 	// en paralelo, sin copiarlos a S). Solo los lee el rasterizador; quien encola mira NSegs.
 	Trozos [][]float64
@@ -125,7 +131,8 @@ func (l *Lineas) Reiniciar() *Lineas {
 	l.S = l.S[:0]
 	clear(l.Trozos)
 	l.Trozos = l.Trozos[:0]
-	l.pisa = false
+	l.pisa, l.recortada, l.resumidos = false, false, 0
+	l.altoResumido, l.yRes0, l.yRes1 = 0, math.Inf(1), math.Inf(-1)
 	l.MinX, l.MinY, l.MaxX, l.MaxY = math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
 	return l
 }
@@ -167,6 +174,16 @@ func (c *Cobertura) Soltar() {
 	poolCov.guardar(c.A)
 	c.A = nil
 }
+
+// resumir apunta que un segmento de y0 a y1 no se guarda.
+func (l *Lineas) resumir(y0, y1 float64) {
+	l.resumidos++
+	l.altoResumido += math.Abs(y1 - y0)
+	l.yRes0, l.yRes1 = min(l.yRes0, y0, y1), max(l.yRes1, y0, y1)
+}
+
+// largo: los segmentos de S, con los que se han resumido.
+func (l *Lineas) largo() int { return len(l.S)/4 + l.resumidos }
 
 func (l *Lineas) Caja() Rect { return Rect{l.MinX, l.MinY, l.MaxX, l.MaxY} }
 

@@ -1149,7 +1149,7 @@ func (it *Interprete) coberturaTrazo() (cov *Cobertura, corto bool) {
 	}
 	l := it.lineas.Reiniciar()
 	tinta := float32(Trazar(&it.tr, it.gs.CTM, it.gs.Estilo, l, lim))
-	corto = len(l.S)/4 < minSegsSolape && len(l.Trozos) == 0 && len(it.tr.Ops) > 2
+	corto = l.largo() < minSegsSolape && len(l.Trozos) == 0 && len(it.tr.Ops) > 2
 	cov = it.coberturaPisada(l, lim, it.modoTrazo(l, lim))
 	if cov != nil && tinta < 1 {
 		for i := range cov.A {
