@@ -167,16 +167,26 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 	masc.retener()
 	it.aplazaPatrones(recursos)
 	it.dest.directo(func(d *Lienzo) {
-		g, a := NuevoLienzo(lim), NuevoLienzo(lim)
 		w := 4 * lim.W()
-		for y := lim.Y0; y < lim.Y1; y++ {
-			copy(g.P[(y-lim.Y0)*w:][:w], d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):])
-		}
+		g, a := &Lienzo{R: lim, P: tomarPix(w*lim.H(), false)}, &Lienzo{R: lim, P: tomarPix(w*lim.H(), false)}
+		// El fondo no cambia hasta el final: si el grupo es tan grande como el lienzo, vale el suyo.
+		entero := lim == d.R
 		if excluye {
 			g.ko, a.ko = true, true
-			g.baseKO = tomarPix(len(g.P), false)
-			copy(g.baseKO, g.P)
+			if g.baseKO = d.P; !entero {
+				g.baseKO = tomarPix(len(g.P), false)
+			}
 		}
+		paralelo(lim.Y0, lim.Y1, 2*lim.W()*lim.H(), func(ya, yb int) {
+			clear(a.P[(ya-lim.Y0)*w : (yb-lim.Y0)*w])
+			for y := ya; y < yb; y++ {
+				fondo := d.P[4*((y-d.R.Y0)*d.R.W()+(lim.X0-d.R.X0)):][:w]
+				copy(g.P[(y-lim.Y0)*w:], fondo)
+				if excluye && !entero {
+					copy(g.baseKO[(y-lim.Y0)*w:], fondo)
+				}
+			}
+		})
 		for i, h := range [2]*Interprete{h, ha} {
 			h.dest = [2]*Lienzo{g, a}[i]
 			h.borde, h.baseFija = it.borde, &ctm
@@ -231,7 +241,9 @@ func (it *Interprete) grupoFundido(ctm Matriz, lim IRect, recursos pdf.Dict, con
 				}
 			}
 		})
-		poolPix.guardar(g.baseKO)
+		if excluye && !entero {
+			poolPix.guardar(g.baseKO)
+		}
 		g.baseKO = nil
 		g.Liberar()
 		a.Liberar()
