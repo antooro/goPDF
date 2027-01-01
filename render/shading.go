@@ -1073,6 +1073,9 @@ type vertice2 struct{ x, y float64 }
 // loteParches: cuántos se leen antes de dibujarlos. Todos de una vez serían muchos megas en una malla enorme.
 const loteParches = 2048
 
+// lotesParches: una página puede tener cientos de mallas de un parche, y cada uno ocupa más de 1 KB.
+var lotesParches = sync.Pool{New: func() any { l := make([]parche, 0, 64); return &l }}
+
 // parches convierte los parches de Coons (6) y tensoriales (7) en triángulos.
 func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz, ras *rasTri) {
 	npts := 12
@@ -1084,7 +1087,8 @@ func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz
 		return
 	}
 	R := ras.l.R
-	lote := make([]parche, 0, 64)
+	mem := lotesParches.Get().(*[]parche)
+	lote := (*mem)[:0]
 	tope, area := loteParches, 0.0
 	dibujar := func() {
 		puntos := 0
@@ -1109,7 +1113,13 @@ func (it *Interprete) parches(sh *Sombreado, lb *lectorBits, bpf int, ctm Matriz
 		}
 		lote, area = lote[:0], 0
 	}
-	defer func() { dibujar() }()
+	defer func() {
+		dibujar()
+		if cap(lote) <= loteParches {
+			*mem = lote
+			lotesParches.Put(mem)
+		}
+	}()
 	var prev parche
 	hay := false
 	for {

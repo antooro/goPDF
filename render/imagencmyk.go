@@ -18,14 +18,17 @@ type lectorTintas struct {
 }
 
 func nuevoLectorTintas(r io.Reader, w int, conv func(rgb, cmyk []byte)) *lectorTintas {
-	filas := max(1, (1<<18)/w)
-	return &lectorTintas{r: r, w: w, conv: conv, cmyk: make([]byte, 4*w*filas), rgb: make([]byte, 3*w*filas)}
+	return &lectorTintas{r: r, w: w, conv: conv}
 }
 
 func (l *lectorTintas) Read(p []byte) (int, error) {
 	if len(l.quedan) == 0 {
 		if l.acabado != nil {
 			return 0, l.acabado
+		}
+		if l.cmyk == nil { // no antes: las fotos dan sus filas por otro lado
+			filas := max(1, (1<<18)/l.w)
+			l.cmyk, l.rgb = make([]byte, 4*l.w*filas), make([]byte, 3*l.w*filas)
 		}
 		n, err := io.ReadFull(l.r, l.cmyk)
 		if err != nil {

@@ -308,7 +308,7 @@ func (t *Trazado) aplanarOps(ops []uint8, P []float64, m Matriz, tol float64, ou
 			x2, y2 := m.Aplicar(P[i+2], P[i+3])
 			x3, y3 := m.Aplicar(P[i+4], P[i+5])
 			i += 6
-			tope := 1000.0
+			tope := float64(maxTrozosCurva)
 			if len(buf) > muchosPuntos {
 				tope = 100
 			}
@@ -367,7 +367,35 @@ func muyAguda(ax, ay, bx, by float64) bool {
 // las rectas de un círculo quedan siempre por dentro, y en miles de recortes encajados eso se acumula: los puntos van algo
 // hacia fuera, lo justo para que las rectas encierren la misma área que la curva.
 func aplanarCubica(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol float64) []float64 {
-	return aplanarCubicaTope(cur, x0, y0, x1, y1, x2, y2, x3, y3, tol, 1000)
+	return aplanarCubicaTope(cur, x0, y0, x1, y1, x2, y2, x3, y3, tol, maxTrozosCurva)
+}
+
+// maxTrozosCurva: rectas por curva, como mucho. lejos: más allá, en píxeles, no hay página.
+const (
+	maxTrozosCurva = 1000
+	lejos          = 1 << 17
+)
+
+// partirGigante aplana una curva tan grande que con maxTrozosCurva rectas iguales se vería mal: se parte por la mitad hasta que
+// basten, y los trozos que quedan del todo a un lado de la página van con una sola, que ahí da lo mismo.
+func partirGigante(cur []float64, p [8]float64, tol float64, nivel int) []float64 {
+	x0, x1 := min(p[0], p[2], p[4], p[6]), max(p[0], p[2], p[4], p[6])
+	y0, y1 := min(p[1], p[3], p[5], p[7]), max(p[1], p[3], p[5], p[7])
+	if nivel == 0 || x1 < -lejos || y1 < -lejos || x0 > lejos || y0 > lejos {
+		return append(cur, p[6], p[7])
+	}
+	if ddx, ddy := max(math.Abs(p[0]-2*p[2]+p[4]), math.Abs(p[2]-2*p[4]+p[6])), max(math.Abs(p[1]-2*p[3]+p[5]), math.Abs(p[3]-2*p[5]+p[7])); ddx+ddy < lejos*tol {
+		return aplanarCubicaTope(cur, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], tol, maxTrozosCurva-1)
+	}
+	a, b := p, p
+	for k := range 2 {
+		m01, m12, m23 := (p[k]+p[2+k])/2, (p[2+k]+p[4+k])/2, (p[4+k]+p[6+k])/2
+		q, r := (m01+m12)/2, (m12+m23)/2
+		c := (q + r) / 2
+		a[2+k], a[4+k], a[6+k] = m01, q, c
+		b[k], b[2+k], b[4+k] = c, r, m23
+	}
+	return partirGigante(partirGigante(cur, a, tol, nivel-1), b, tol, nivel-1)
 }
 
 // muchosPuntos: con más números que estos en un trazado, a cada curva se le dan menos rectas. Solo lo pasan miles de curvas
@@ -389,6 +417,9 @@ func aplanarCubicaTope(cur []float64, x0, y0, x1, y1, x2, y2, x3, y3, tol, tope 
 	if dd > 0 {
 		f := math.Sqrt(6 * dd / (8 * tol))
 		if f > 1 {
+			if f > maxTrozosCurva && tope >= maxTrozosCurva && dd < 1e100 {
+				return partirGigante(cur, [8]float64{x0, y0, x1, y1, x2, y2, x3, y3}, tol, 400)
+			}
 			f = min(f, tope)
 			n = int(math.Ceil(f))
 		}
