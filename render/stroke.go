@@ -134,6 +134,8 @@ func Trazar(t *Trazado, ctm Matriz, e Estilo, l *Lineas, lim ...IRect) float64 {
 		limite := maxGuiones
 		if hw*esc > plumaEnorme || ver == nil && len(lim) > 0 { // sin inversa todo se aplasta en una línea sin área
 			limite /= 100
+		} else if hw*esc > plumaGrande {
+			limite = max(limite/100, int(float64(limite)*plumaGrande/(hw*esc)))
 		}
 		if !huecosTapados(ps, e, totalG, esc) {
 			ps = aplicarGuiones(ps, e.Guiones, e.Fase, totalG, e.Cap, limite, tapa, hw, ver)
@@ -456,9 +458,11 @@ func huecosTapados(ps []Polilinea, e Estilo, total, esc float64) bool {
 }
 
 // maxGuiones: medios guiones que se hacen como mucho en un trazo. Con una pluma de más de plumaEnorme píxeles (de radio) nada
-// queda lejos de ver y cada guion puede tapar la página, así que se hacen cien veces menos.
+// queda lejos de ver y cada guion puede tapar la página, así que se hacen cien veces menos. Entre plumaGrande y ella, en
+// proporción.
 const (
 	maxGuiones  = 5_000_000
+	plumaGrande = 64
 	plumaEnorme = 1 << 14
 )
 
