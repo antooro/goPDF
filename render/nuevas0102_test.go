@@ -205,12 +205,67 @@ func TestRepetirEsBarato(t *testing.T) {
 		{"colores sin número de objeto", "/ColorSpace<</A " + sep + "/B " + sep + ">>", dos(30000, "/@ cs .5 scn # 5 5 re f "), tabla},
 		{"textos sin cerrar", "/Font<</A " + letra("Helvetica") + ">>/ExtGState<</G<</ca .5>>>>", "/G gs " + strings.Repeat("BT /A 9 Tf 9 9 Td ", 60000), tabla},
 		{"recortes curvos uno dentro de otro", "", strings.Repeat("1 1 m 1 99 99 99 99 1 c h W n 0 0 99 99 re f ", 2500), tabla},
+		{"formulario casi en blanco", "/XObject<</F 5 0 R>>", strings.Repeat("/F Do ", 4000), flujo0102("/Subtype/Form/BBox[0 0 100 100]", strings.Repeat(" ", 1<<20)+"9 9 9 9 re f")},
+		{"guiones mínimos", "", "[.0025 .0025] 0 d .1 w " + guiones0102(1500), tabla},
+		{"patrones dobles", "/Pattern<</P 5 0 R>>", "/Pattern cs /P scn 0 0 100 100 re f /P scn 0 0 100 100 re f", patronesDobles()},
 	} {
 		b := pdfRotos("/Resources<<"+c.recursos+">>", "", c.contenido, c.obj)
 		antes := time.Now()
 		dibujo0102(t, b, 200)
 		if d := time.Since(antes); d > 1500*time.Millisecond {
 			t.Errorf("%s: %v", c.nombre, d)
+		}
+	}
+}
+
+func guiones0102(n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "0 %.2f m 100 %.2f l S ", float64(i*37%n)*100/float64(n), float64(i*53%n)*100/float64(n))
+	}
+	return b.String()
+}
+
+// patronesDobles: cada patrón se llena dos veces con el siguiente. Son los objetos del 5 en adelante.
+func patronesDobles() string {
+	var b strings.Builder
+	for i := 5; i < 25; i++ {
+		fmt.Fprintf(&b, "%s\nendobj\n%d 0 obj\n", flujo0102(fmt.Sprintf("/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 100 100]/XStep 100/YStep 100/Resources<</Pattern<</P %d 0 R>>>>", i+1),
+			"/Pattern cs /P scn 0 0 100 100 re f /P scn 0 0 100 100 re f"), i+1)
+	}
+	b.WriteString(flujo0102("/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 100 100]/XStep 100/YStep 100/Resources<<>>", "1 0 0 rg 9 9 60 60 re f"))
+	return b.String()
+}
+
+// Una foto que se lee por filas se promedia igual que si se tiene entera.
+func TestCajasLeidasPorFilas(t *testing.T) {
+	r := rand.New(rand.NewSource(9))
+	for _, c := range [][2]int{{64, 48}, {301, 77}, {90, 511}} {
+		w, h := c[0], c[1]
+		datos := make([]byte, 3*w*h)
+		r.Read(datos)
+		filas := &filasImagen{n: 3, nueva: func() func(int, []byte) {
+			return func(y int, o []byte) { copy(o, datos[3*w*y:][:3*w]) }
+		}}
+		leida := &fuenteImagen{img: &imagenDec{w: w, h: h, opaca: true, bits: &filasBits{oct: filas, w: w, h: h}}}
+		px := make([]float32, 4*w*h)
+		octetosAColor(px, datos, 3)
+		entera := &fuenteImagen{img: &imagenDec{w: w, h: h, opaca: true, px: px}}
+		m := Matriz{float64(w) / 2.3, 0, 0, -float64(h) / 1.7, 3, 2 + float64(h)/1.7}
+		leida.promediar(m)
+		entera.promediar(m)
+		if !leida.cajas {
+			t.Fatal("no se promedia")
+		}
+		a, b := make([]float32, 4*w), make([]float32, 4*w)
+		for y := range h {
+			leida.Fila(y, 0, w, a)
+			entera.Fila(y, 0, w, b)
+			for i := range a {
+				if a[i] != b[i] {
+					t.Fatalf("%v, fila %d, valor %d: %v y entera %v", c, y, i, a[i], b[i])
+				}
+			}
 		}
 	}
 }

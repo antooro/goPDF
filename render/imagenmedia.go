@@ -54,11 +54,15 @@ func ladoCaja(a, b float64, n int) (float64, float64) {
 // filaCajas: una imagen sin girar, o girada un cuarto de vuelta: lo que cae en cada píxel es un rectángulo de muestras.
 func (f *fuenteImagen) filaCajas(y, x0, x1 int, out []float32) {
 	im, m := f.img, &f.invMedia
+	recta := math.Abs(m[0]) > math.Abs(m[1])
+	if recta && im.bits != nil {
+		f.filaCajasLeida(y, x0, x1, out)
+		return
+	}
 	px := im.px
 	if im.bits != nil {
 		px = im.bits.entera(im)
 	}
-	recta := math.Abs(m[0]) > math.Abs(m[1])
 	Y := float64(y)
 	var ua, ub, va, vb float64
 	if recta {
@@ -91,19 +95,60 @@ func (f *fuenteImagen) filaCajas(y, x0, x1 int, out []float32) {
 				a += w
 			}
 		}
-		o := out[4*(x-x0):][:4]
-		switch {
-		case a <= 0:
-			o[3] = 0
-			continue
-		case im.mascara:
-			o[0], o[1], o[2] = f.col[0], f.col[1], f.col[2]
-		default:
-			o[0], o[1], o[2] = r/a, g/a, b/a
+		f.ponerMedia((*[4]float32)(out[4*(x-x0):]), [4]float32{r, g, b, a}, (ub-ua)*(vb-va))
+	}
+}
+
+// ponerMedia deja en o la media de una caja de ese área: s es la suma de sus colores, por su opacidad, y la de las opacidades.
+func (f *fuenteImagen) ponerMedia(o *[4]float32, s [4]float32, area float64) {
+	a := s[3]
+	switch {
+	case a <= 0:
+		o[3] = 0
+		return
+	case f.img.mascara:
+		o[0], o[1], o[2] = f.col[0], f.col[1], f.col[2]
+	default:
+		o[0], o[1], o[2] = s[0]/a, s[1]/a, s[2]/a
+	}
+	if o[3] = min(a/float32(area), 1); f.img.opaca {
+		o[3] = 1
+	}
+}
+
+// filaCajasLeida es filaCajas con una imagen sin girar que se lee por filas: no hace falta tenerla entera, que son 16 octetos
+// por muestra.
+func (f *fuenteImagen) filaCajasLeida(y, x0, x1 int, out []float32) {
+	im, m := f.img, &f.invMedia
+	va, vb := ladoCaja(1-(m[3]*float64(y)+m[5]), 1-(m[3]*float64(y+1)+m[5]), im.h)
+	lados := make([][2]float64, x1-x0)
+	for i := range lados {
+		lados[i][0], lados[i][1] = ladoCaja(m[0]*float64(x0+i)+m[4], m[0]*float64(x0+i+1)+m[4], im.w)
+	}
+	sumas := make([][4]float32, x1-x0)
+	lee := im.bits.coger(im)
+	defer im.bits.libres.Put(lee)
+	for j := int(va); float64(j) < vb; j++ {
+		wy := float32(min(vb, float64(j+1)) - max(va, float64(j)))
+		px := lee.fila(im, j)
+		for k := range sumas {
+			s, ua, ub := &sumas[k], lados[k][0], lados[k][1]
+			i0, i1 := int(ua), int(math.Ceil(ub))
+			for i := i0; i < i1; i++ {
+				w, q := wy, (*[4]float32)(px[4*i:])
+				if i == i0 || i == i1-1 {
+					w *= float32(min(ub, float64(i+1)) - max(ua, float64(i)))
+				}
+				w *= q[3]
+				s[0] += q[0] * w
+				s[1] += q[1] * w
+				s[2] += q[2] * w
+				s[3] += w
+			}
 		}
-		if o[3] = min(a/float32((ub-ua)*(vb-va)), 1); im.opaca {
-			o[3] = 1
-		}
+	}
+	for k := range sumas {
+		f.ponerMedia((*[4]float32)(out[4*k:]), sumas[k], (lados[k][1]-lados[k][0])*(vb-va))
 	}
 }
 

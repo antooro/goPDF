@@ -444,7 +444,7 @@ const maxCeldasCaja = 1 << 26
 // columnas, y pone unas celdas encima de otras en el orden de las copias. dibujar pone en un lienzo la caja, movida hasta que la
 // celda de la copia i queda la primera.
 func (it *Interprete) plegarCaja(l *Lienzo, conTinta []bool, ancho, alto, largo int, dibujar func(i int, l *Lienzo), i1 int) bool {
-	const maxPix, maxTiras = 1 << 24, 64
+	const maxPix, maxTiras = 1 << 21, 256
 	w, h := l.R.W(), l.R.H()
 	if alto*h > maxPix/w {
 		return false
@@ -528,19 +528,27 @@ func (it *Interprete) mejorDirecto(p *Patron, r IRect) bool {
 		return false
 	}
 	celdas := float64(r.W()) * float64(r.H()) / (sx * sy)
+	hechas := it.directas[p.St]
+	entera := rejillaEntera(D, sx, sy)
+	if entera { // en una tesela tampoco salen mal: el cupo es entre todos los patrones, que pueden ir unos dentro de otros
+		hechas = max(hechas, it.directas[nil])
+	}
 	if it.enBandas != nil {
 		// r es lo que cae en la banda, y todas tienen que decidir lo mismo: por las celdas que caben en la página. Si
 		// una llega al cupo, la página entera.
 		if it.enBandas.pixeles/(sx*sy)+1 > maxDirectas {
 			return false
 		}
-		if it.directas[p.St]+celdas+1 > maxDirectas {
+		if hechas+celdas+1 > maxDirectas {
 			it.salirDeBandas()
 		}
-	} else if celdas < 0.25 || it.directas[p.St]+celdas+1 > maxDirectas {
+	} else if celdas < 0.25 || hechas+celdas+1 > maxDirectas {
 		return false
 	}
 	it.directas[p.St] += celdas + 1
+	if entera {
+		it.directas[nil] += celdas + 1
+	}
 	return true
 }
 
