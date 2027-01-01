@@ -310,8 +310,12 @@ func (m *memoriaRegla) corregirVerticales(segs []float64, cov []float32, x0, y0,
 	for ya := 0; ya < h; ya += bandaLineas {
 		yb := min(ya+bandaLineas, h)
 		oy, total := float64(y0+ya), float64((yb-ya)*lineasTrazo)
+		bajo := float64(y0 + yb)
 		l := m.verticales[:0]
 		for s := segs; len(s) >= 4; s = s[4:] {
+			if s[1] == s[3] || s[1] <= oy && s[3] <= oy || s[1] >= bajo && s[3] >= bajo {
+				continue
+			}
 			lo, hi, d := (s[1]-oy)*lineasTrazo-0.5, (s[3]-oy)*lineasTrazo-0.5, corteLinea(1)
 			if hi < lo {
 				lo, hi, d = hi, lo, 0
