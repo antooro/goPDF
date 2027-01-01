@@ -119,7 +119,7 @@ func TestPisadasPorBloques(t *testing.T) {
 		for i := range libre.A {
 			libre.A[i] = 1
 		}
-		it.pintarBloques(gs, letras, tandas, cortes, libre)
+		it.pintarBloques(gs, letras, tandas, cortes, &loDeDetras{libre: libre, puesto: &Cobertura{R: libre.R, A: make([]float32, 60*50)}})
 		return it.dest.P
 	}
 	de1 := pintar([]int{0, len(tandas)})

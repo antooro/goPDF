@@ -665,7 +665,7 @@ func (rc *Recorte) cobertura() *Cobertura {
 		rc.Cov = rc.hecho.cobertura()
 	}
 	if rc.Cov != nil && rc.Cov.fb == nil {
-		rc.Cov.fb = &fondoBorde{padre: rc.padre, vecino: rc.vecino, lado: rc.lado, recto: rc.recto}
+		rc.Cov.fb = &fondoBorde{padre: rc.padre, vecino: rc.vecino, lado: rc.lado, recto: rc.recto, pixelesBorde: &pixelesBorde{}}
 		if v := rc.vecino; v != nil {
 			rc.Cov.fb.antes = v.fb.antes + 1
 		}
@@ -742,6 +742,7 @@ func (it *Interprete) recortarTramos(parImpar bool) bool {
 	}
 	t := intersecar(base, nuevo, nil, nil)
 	n := &Recorte{R: t.caja(), tr: t, dueño: it, padre: padreDe(rc)}
+	n.fuera = fueraDe(n.padre)
 	if rc.esRect() && !n.R.Vacio() {
 		r := lim
 		if rc != nil {
@@ -843,10 +844,19 @@ func (it *Interprete) vaciarPend() {
 	it.pend = nil
 	t := p.rc.tramos()
 	if f := p.rc.figura; f != nil { // no se ha estrechado
-		for i, v := range f.cobertura(p.r).A {
-			q := (*[4]float32)(p.acc[4*i:])
-			*q = [4]float32{p.color[0] * v, p.color[1] * v, p.color[2] * v, v}
-		}
+		c := f.cobertura(p.r)
+		cov, w := c.A, p.r.W()
+		lleno := [4]float32{p.color[0], p.color[1], p.color[2], 1}
+		paralelo(0, min(p.r.H(), len(cov)/max(w, 1)), len(cov), func(ya, yb int) {
+			for i := ya * w; i < yb*w; i++ {
+				if v := cov[i]; v == 1 {
+					*(*[4]float32)(p.acc[4*i:]) = lleno
+				} else if v != 0 {
+					*(*[4]float32)(p.acc[4*i:]) = [4]float32{p.color[0] * v, p.color[1] * v, p.color[2] * v, v}
+				}
+			}
+		})
+		f.devolver(c)
 	} else {
 		for sy := t.sy0; sy < t.sy1; sy++ {
 			f := t.fila(sy)

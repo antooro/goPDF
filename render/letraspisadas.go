@@ -283,55 +283,67 @@ func (it *Interprete) pintarPisadas(gs []Estado, l []letraGuardada) {
 	for i := range libre.A {
 		libre.A[i] = 1
 	}
-	it.pintarBloques(gs, l, tandas, bloques, libre)
+	it.pintarBloques(gs, l, tandas, bloques, &loDeDetras{libre: libre, puesto: &Cobertura{R: todo, A: make([]float32, len(libre.A))}})
 }
 
-// pintarBloques pinta, en orden, las tandas de los bloques que hay entre los cortes. libre es lo que dejan sin tapar las que van
-// detrás de todos ellos, y lo cambia. Con varios parte los cortes en dos mitades: apunta lo que tapa la segunda, pinta la
+// loDeDetras: lo que hacen en cada píxel las tandas que van detrás de una.
+type loDeDetras struct {
+	libre  *Cobertura // lo que dejan sin tapar
+	puesto *Cobertura // lo que tapan, contando la opacidad. Nil si alguna no se mezcla de la forma normal
+}
+
+// capasTanda da lo que se ve del relleno y del trazo de una tanda, y la añade a lo de detrás.
+func (it *Interprete) capasTanda(gs []Estado, l []letraGuardada, t tanda, d *loDeDetras) (relleno, trazo *Cobertura) {
+	it.gs = gs[l[t.ini].gs]
+	if it.gs.Modo != FNormal {
+		d.puesto = nil
+	}
+	if d.libre.nada(t.caja) {
+		return nil, nil
+	}
+	modoR, modoT := false, false
+	for j := t.ini; j < t.fin; j++ {
+		modoR = modoR || l[j].modo != 1 && l[j].modo != 5
+		modoT = modoT || l[j].modo%4 != 0
+	}
+	if modoR {
+		relleno = &Cobertura{R: t.caja, A: make([]float32, t.caja.W()*t.caja.H())}
+	}
+	if modoT {
+		trazo = &Cobertura{R: t.caja, A: make([]float32, t.caja.W()*t.caja.H())}
+	}
+	it.destaparTanda(gs, l, t, d.libre, relleno, trazo)
+	// Las capas no se pisan, pero al poner una sobre otra en un píxel que se reparten se lleva una parte de la de antes: se
+	// compensa.
+	if d.puesto != nil {
+		trazo.compensar(d.puesto, it.gs.AlfaT, it.gs.Mascara)
+		relleno.compensar(d.puesto, it.gs.AlfaR, it.gs.Mascara)
+	}
+	return relleno, trazo
+}
+
+// pintarBloques pinta, en orden, las tandas de los bloques que hay entre los cortes. d es lo que hacen las que van detrás de
+// todos ellos, y lo cambia. Con varios parte los cortes en dos mitades: apunta lo que tapa la segunda, pinta la
 // primera y después la segunda. Se guarda una copia por nivel y cada letra se rasteriza una vez por nivel.
-func (it *Interprete) pintarBloques(gs []Estado, l []letraGuardada, tandas []tanda, cortes []int, libre *Cobertura) {
+func (it *Interprete) pintarBloques(gs []Estado, l []letraGuardada, tandas []tanda, cortes []int, d *loDeDetras) {
 	if len(cortes) > 2 {
 		m := len(cortes) / 2
-		copia := &Cobertura{R: libre.R, A: slices.Clone(libre.A)}
+		copia := &loDeDetras{libre: &Cobertura{R: d.libre.R, A: slices.Clone(d.libre.A)}}
+		if d.puesto != nil {
+			copia.puesto = &Cobertura{R: d.puesto.R, A: slices.Clone(d.puesto.A)}
+		}
 		for i := cortes[len(cortes)-1] - 1; i >= cortes[m]; i-- {
-			it.destaparTanda(gs, l, tandas[i], copia, nil, nil)
+			it.capasTanda(gs, l, tandas[i], copia)
 		}
 		it.pintarBloques(gs, l, tandas, cortes[:m+1], copia)
-		it.pintarBloques(gs, l, tandas, cortes[m:], libre)
+		it.pintarBloques(gs, l, tandas, cortes[m:], d)
 		return
 	}
 	type capa struct{ relleno, trazo *Cobertura }
 	ini, fin := cortes[0], cortes[1]
 	capas := make([]capa, fin-ini)
 	for i := fin - 1; i >= ini; i-- {
-		t := tandas[i]
-		c := &capas[i-ini]
-		if libre.nada(t.caja) {
-			continue
-		}
-		modoR, modoT := false, false
-		for j := t.ini; j < t.fin; j++ {
-			modoR = modoR || l[j].modo != 1 && l[j].modo != 5
-			modoT = modoT || l[j].modo%4 != 0
-		}
-		if modoR {
-			c.relleno = &Cobertura{R: t.caja, A: make([]float32, t.caja.W()*t.caja.H())}
-		}
-		if modoT {
-			c.trazo = &Cobertura{R: t.caja, A: make([]float32, t.caja.W()*t.caja.H())}
-		}
-		it.destaparTanda(gs, l, t, libre, c.relleno, c.trazo)
-	}
-	// Las capas no se pisan, pero al poner una sobre otra en un píxel que se reparten se lleva una parte de la de antes: se
-	// compensa. En puesto queda lo que tapan en total las que van detrás.
-	puesto := &Cobertura{R: libre.R, A: make([]float32, len(libre.A))}
-	for i := len(capas) - 1; i >= 0; i-- {
-		it.gs = gs[l[tandas[ini+i].ini].gs]
-		if it.gs.Modo != FNormal {
-			break
-		}
-		capas[i].trazo.compensar(puesto, it.gs.AlfaT, it.gs.Mascara)
-		capas[i].relleno.compensar(puesto, it.gs.AlfaR, it.gs.Mascara)
+		capas[i-ini].relleno, capas[i-ini].trazo = it.capasTanda(gs, l, tandas[i], d)
 	}
 	for i, c := range capas {
 		it.gs = gs[l[tandas[ini+i].ini].gs]
@@ -345,8 +357,8 @@ func (it *Interprete) pintarBloques(gs []Estado, l []letraGuardada, tandas []tan
 	}
 }
 
-// destaparTanda recorre las letras de una tanda de la última a la primera: suma lo que se ve de cada una a las capas, si las
-// hay, y lo quita de libre.
+// destaparTanda recorre las letras de una tanda de la última a la primera: suma lo que se ve de cada una a las capas y lo
+// quita de libre.
 func (it *Interprete) destaparTanda(gs []Estado, l []letraGuardada, t tanda, libre, relleno, trazo *Cobertura) {
 	it.gs = gs[l[t.ini].gs]
 	lim := it.limite()
@@ -459,7 +471,7 @@ func sumarLibre(a, b, libre *Cobertura) {
 func (it *Interprete) coberturasLetra(tr *Trazado, m Matriz, modo int, lim IRect) (relleno, trazo *Cobertura) {
 	if modo != 1 && modo != 5 {
 		l := it.lineas.Reiniciar()
-		LineasRelleno(tr.Aplanar(m, tolGlifo(m)), l)
+		LineasRelleno(it.aplanarGlifo(tr, m, tolGlifo(m)), l)
 		relleno = Rasterizar(l, lim, false)
 	}
 	if modo%4 != 0 {

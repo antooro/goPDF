@@ -207,6 +207,7 @@ func (it *Interprete) recortarMarco(q Rect, lim IRect) bool {
 		it.sigMarco++
 	}
 	it.gs.Rec = &Recorte{R: h.caja, marco: h.t, hecho: h, dentro: h.dentro, dueño: it, padre: padreDe(rc), recto: true, q: q}
+	it.gs.Rec.fuera = fueraDe(it.gs.Rec.padre)
 	return true
 }
 

@@ -35,12 +35,17 @@ type fondoBorde struct {
 	vecino *Cobertura // ver anotarRecorte
 	lado   IRect      // los píxeles del que comparten
 	antes  int        // cuántos vecinos se enlazan
-	una    sync.Once
-	ini    []int32 // los de la fila f son x[ini[f]:ini[f+1]]
-	x      []int32 // columnas, relativas a la caja del recorte
-	b      [][4]float32
-	visto  []bool
-	recto  bool // un rectángulo derecho (el recorte, no solo lo que se ve de él en el lienzo)
+	recto  bool       // un rectángulo derecho (el recorte, no solo lo que se ve de él en el lienzo)
+	*pixelesBorde
+}
+
+// pixelesBorde: lo de un fondoBorde que también miran los recortes de dentro.
+type pixelesBorde struct {
+	una   sync.Once
+	ini   []int32 // los de la fila f son x[ini[f]:ini[f+1]]
+	x     []int32 // columnas, relativas a la caja del recorte
+	b     [][4]float32
+	visto []bool
 }
 
 // arregloBorde: lo que hay que sumar a un píxel tras componer.
@@ -251,7 +256,39 @@ func padreDe(rc *Recorte) *Recorte {
 	if rc.esRect() {
 		return nil
 	}
-	return rc
+	return rc.sinLosDeMasAfuera()
+}
+
+// sinLosDeMasAfuera da rc o, si lleva muchos por fuera, una copia solo con los que se miran (ver fondoInicial).
+func (rc *Recorte) sinLosDeMasAfuera() *Recorte {
+	if rc.fuera < 2*maxPadres {
+		return rc
+	}
+	// Una copia de los que se van a mirar, sin los de más afuera: con miles de recortes uno dentro de otro, las coberturas de
+	// todos serían gigas.
+	var primero, ultimo *Recorte
+	for r, n := rc, 0; r != nil && n < maxPadres; r, n = r.padre, n+1 {
+		v := &Recorte{R: r.R, fuera: maxPadres - 1 - n}
+		if c := r.lista.Load(); c != nil && c.fb != nil {
+			// Sus mismos píxeles, pero sin lo que lleve él por fuera.
+			v.lista.Store(&Cobertura{R: c.R, A: c.A, Fil: c.Fil, llenas: c.llenas, fb: &fondoBorde{recto: c.fb.recto, pixelesBorde: c.fb.pixelesBorde}})
+		}
+		if ultimo == nil {
+			primero = v
+		} else {
+			ultimo.padre = v
+		}
+		ultimo = v
+	}
+	return primero
+}
+
+// fueraDe cuenta los recortes que lleva uno por fuera, si padre es el siguiente.
+func fueraDe(padre *Recorte) int {
+	if padre == nil {
+		return 0
+	}
+	return padre.fuera + 1
 }
 
 // olvidarCov: el recorte se va a estrechar en el sitio. Lo que ya se ha pintado con él, si algo, se hizo con la cobertura
@@ -264,9 +301,10 @@ func (rc *Recorte) olvidarCov() {
 	}
 	rc.origen = nil
 	if c != nil && c.fb != nil {
-		v := &Recorte{R: rc.R, padre: rc.padre}
+		v := &Recorte{R: rc.R, padre: rc.padre, fuera: fueraDe(rc.padre)}
 		v.lista.Store(c)
-		rc.padre = v
+		rc.padre = v.sinLosDeMasAfuera()
+		rc.fuera = fueraDe(rc.padre)
 	}
 	rc.Cov = nil
 	rc.lista.Store(nil)

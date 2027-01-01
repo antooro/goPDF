@@ -1,6 +1,9 @@
 package render
 
-import "math"
+import (
+	"math"
+	"sync/atomic"
+)
 
 // Los intervalos de un recorte (ver clipspans.go) son exactos a lo ancho, pero a lo alto solo hay SUB por píxel. Mientras el
 // recorte es una figura sola no hacen falta: lo que cubre de cada píxel es su área, como en un relleno.
@@ -11,7 +14,8 @@ const maxPtosFigura = 1 << 14
 type figuraRecorte struct {
 	ps       []Polilinea
 	parImpar bool
-	marco    *marcoHecho // en vez de lo demás
+	marco    *marcoHecho               // en vez de lo demás
+	hecha    atomic.Pointer[Cobertura] // ver devolver
 }
 
 // ponerFigura apunta que rc es el trazado ps dentro de los píxeles r.
@@ -43,6 +47,19 @@ func (rc *Recorte) ponerFigura(ps []Polilinea, parImpar bool, r IRect) {
 
 // cobertura de la figura, en todo r.
 func (f *figuraRecorte) cobertura(r IRect) *Cobertura {
+	if c := f.hecha.Swap(nil); c != nil && c.R == r {
+		return c
+	}
+	return f.hacer(r)
+}
+
+// devolver deja c, que es de cobertura y ya no se usa, para el siguiente que la pida: se suele pedir dos veces seguidas, para
+// lo aplazado y para el recorte. Solo se la lleva uno, que puede soltarla o cambiarla.
+func (f *figuraRecorte) devolver(c *Cobertura) {
+	f.hecha.Store(c)
+}
+
+func (f *figuraRecorte) hacer(r IRect) *Cobertura {
 	var c *Cobertura
 	if f.marco != nil {
 		c = f.marco.cobertura()

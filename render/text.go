@@ -143,7 +143,7 @@ func fuenteGoPara(base string) *sfnt.Font {
 func (c *Caches) fuente(d *pdf.Doc, o any) *Tipo {
 	k, cachear := claveObj(o)
 	if !cachear {
-		return leerFuente(d, d.Dic(o))
+		return deDirecto(c, o, sustitutos{}, func() *Tipo { return leerFuente(d, d.Dic(o)) })
 	}
 	return unaVez(c, c.fuentes, k, func() *Tipo { return leerFuente(d, d.Dic(o)) }, func(*Tipo) {})
 }
@@ -1557,13 +1557,8 @@ func (it *Interprete) pintarLetra(tr *Trazado, m Matriz, modo int, caja, lim IRe
 		}
 	}
 	if relleno {
-		// En la memoria del intérprete, que ahora no usa nadie: un contenido puede tener cientos de miles de letras. El
-		// trazado del glifo no se toca, que lo comparten varios hilos.
 		l := it.lineas.Reiniciar()
-		var ps []Polilinea
-		ps, it.tr.bufP = tr.aplanarOps(tr.Ops, tr.P, m, tolGlifo(m), it.tr.bufOut[:0], it.tr.bufP[:0])
-		it.tr.bufOut = ps
-		LineasRelleno(ps, l)
+		LineasRelleno(it.aplanarGlifo(tr, m, tolGlifo(m)), l)
 		if covT != nil && it.trazoTransparente() {
 			if cov := Rasterizar(l, lim, false); cov != nil {
 				it.quitarTrazo(cov, covT)
@@ -1580,6 +1575,13 @@ func (it *Interprete) pintarLetra(tr *Trazado, m Matriz, modo int, caja, lim IRe
 	if covT != nil {
 		it.pintar(it.conRecorte(covT), &it.gs.Trazo, it.gs.AlfaT)
 	}
+}
+
+// aplanarGlifo aplana el trazado de un glifo en la memoria del intérprete, que ahora no usa nadie: un contenido puede tener
+// cientos de miles de letras. El trazado no se toca, que lo comparten varios hilos (Aplanar lo cambiaría).
+func (it *Interprete) aplanarGlifo(tr *Trazado, m Matriz, tol float64) []Polilinea {
+	it.tr.bufOut, it.tr.bufP = tr.aplanarOps(tr.Ops, tr.P, m, tol, it.tr.bufOut[:0], it.tr.bufP[:0])
+	return it.tr.bufOut
 }
 
 // trazoLetra es lo que cubre el trazo de una letra. El ancho de línea está en espacio de usuario: se traza el glifo

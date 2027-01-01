@@ -196,7 +196,8 @@ func (it *Interprete) fuentePatronSobre(p *Patron, col *Color, r IRect, fondo fo
 	f.alinear()
 	if l := math.Sqrt(math.Abs(inv.Det()) / (xs * ys) * float64(t.w) * float64(t.h)); f.al == nil && l > 1.5 {
 		f.n = muestrasTesela(l)
-		if r.W()*r.H() > t.w*t.h/16 || it.enBandas != nil { // r es lo de la banda, y todas tienen que hacer lo mismo
+		// Las pequeñas, casi siempre: cuesta poco y el patrón se suele usar muchas veces.
+		if q := r.W() * r.H(); q > t.w*t.h/16 || q > t.w*t.h/128 && t.w*t.h*f.n*f.n <= 1<<21 || it.enBandas != nil { // r es lo de la banda, y todas tienen que hacer lo mismo
 			f.filtrada = f.filtrar()
 			f.columnas(r.X0, r.X1)
 		}

@@ -2,9 +2,11 @@ package render
 
 import (
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"gopdf/pdf"
 )
@@ -27,6 +29,7 @@ type Caches struct {
 	partida    bool   // las salidas son de memoriaPartida
 
 	fuentes        map[any]*Tipo
+	directos       map[claveDirecto]any // ver deDirecto
 	imagenes       map[imgClave]*imagenDec
 	fotosTinta     map[fotoClave]*fotoComun // ver fotoDe
 	teselas        map[teselaClave]*tesela
@@ -152,6 +155,7 @@ func NuevasCaches() *Caches {
 		funciones:  map[any]Funcion{},
 		espacios:   map[any]EspacioColor{},
 		fuentes:    map[any]*Tipo{},
+		directos:   map[claveDirecto]any{},
 		imagenes:   map[imgClave]*imagenDec{},
 		fotosTinta: map[fotoClave]*fotoComun{},
 		teselas:    map[teselaClave]*tesela{},
@@ -314,22 +318,61 @@ func claveObj(o any) (any, bool) {
 	return nil, false
 }
 
-func (c *Caches) funcion(d *pdf.Doc, o any) Funcion {
-	k, ok := claveObj(o)
-	if ok {
-		c.mu.Lock()
-		f, hay := c.funciones[k]
-		c.mu.Unlock()
-		if hay {
-			return f
+// Lo que se lee de un diccionario o una lista escritos dentro de los recursos, sin número de objeto: se reconoce por ser el
+// mismo (la clave lo retiene, así que su sitio no se reutiliza).
+type claveDirecto struct {
+	donde unsafe.Pointer
+	por   sustitutos // solo en los espacios de color
+}
+
+// maxDirectos: cuántos se guardan.
+const maxDirectos = 256
+
+// deDirecto da lo que sale de hacer con o, que viene del documento y no cambia; se hace una vez.
+func deDirecto[V any](c *Caches, o any, por sustitutos, hacer func() V) V {
+	k := claveDirecto{por: por}
+	switch x := o.(type) {
+	case pdf.Dict:
+		k.donde = reflect.ValueOf(x).UnsafePointer()
+	case pdf.Array:
+		if len(x) > 0 {
+			k.donde = unsafe.Pointer(&x[0])
 		}
 	}
-	f := LeerFuncion(d, o)
-	if ok {
-		c.mu.Lock()
-		c.funciones[k] = f
-		c.mu.Unlock()
+	if k.donde == nil {
+		return hacer()
 	}
+	c.mu.Lock()
+	g := c.directos[k]
+	c.mu.Unlock()
+	if v, ok := g.(V); ok {
+		return v
+	}
+	v := hacer()
+	c.mu.Lock()
+	if len(c.directos) >= maxDirectos {
+		clear(c.directos)
+	}
+	c.directos[k] = v
+	c.mu.Unlock()
+	return v
+}
+
+func (c *Caches) funcion(d *pdf.Doc, o any) Funcion {
+	k, ok := claveObj(o)
+	if !ok {
+		return deDirecto(c, o, sustitutos{}, func() Funcion { return LeerFuncion(d, o) })
+	}
+	c.mu.Lock()
+	f, hay := c.funciones[k]
+	c.mu.Unlock()
+	if hay {
+		return f
+	}
+	f = LeerFuncion(d, o)
+	c.mu.Lock()
+	c.funciones[k] = f
+	c.mu.Unlock()
 	return f
 }
 
@@ -342,7 +385,7 @@ func (c *Caches) sustituto(d *pdf.Doc, nombre pdf.Name, e EspacioColor, recursos
 	if !ok {
 		return e
 	}
-	if s := c.espacio(d, o, nil); s.N() == e.N() {
+	if s := c.espacioFijo(d, o, nil); s.N() == e.N() {
 		return s
 	}
 	return e
@@ -397,6 +440,14 @@ func soloSustitutos(d *pdf.Doc, recursos pdf.Dict) pdf.Dict {
 	return pdf.Dict{"ColorSpace": s}
 }
 
+// espacioFijo es como espacio, con un o que viene del documento y no cambia.
+func (c *Caches) espacioFijo(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
+	if _, ok := o.(pdf.Array); !ok {
+		return c.espacio(d, o, recursos)
+	}
+	return deDirecto(c, o, claveSustitutos(soloSustitutos(d, recursos)), func() EspacioColor { return c.espacio(d, o, recursos) })
+}
+
 func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 	// Los nombres dependen de los recursos: solo se cachean los de dispositivo y las referencias.
 	switch v := o.(type) {
@@ -420,7 +471,7 @@ func (c *Caches) espacio(d *pdf.Doc, o any, recursos pdf.Dict) EspacioColor {
 		if recursos != nil {
 			if cs := d.Dic(recursos["ColorSpace"]); cs != nil {
 				if x, ok := cs[v]; ok {
-					return c.espacio(d, x, soloSustitutos(d, recursos))
+					return c.espacioFijo(d, x, soloSustitutos(d, recursos))
 				}
 			}
 		}

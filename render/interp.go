@@ -43,6 +43,7 @@ type Recorte struct {
 	dentro IRect
 	copia  *Recorte
 	// El trazado de un recorte que no está dentro de otro: su cobertura es su área, como la de un relleno (ver recorteexacto.go).
+	fuera  int // cuántos padres tiene, como mucho (ver padreDe)
 	figura *figuraRecorte
 	origen *Recorte // el marco del que es copia, mientras no se estreche: comparten la cobertura, con lo pintado en su borde
 	recto  bool     // es el rectángulo q (sin contar lo que se ve del lienzo)
@@ -1867,6 +1868,7 @@ func (it *Interprete) recortar(parImpar bool) {
 		}
 	}
 	it.gs.Rec = &Recorte{R: cov.R, Cov: cov, padre: padreDe(it.gs.Rec)}
+	it.gs.Rec.fuera = fueraDe(it.gs.Rec.padre)
 }
 
 // alineado dice si r tiene los bordes en píxeles enteros.

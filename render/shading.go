@@ -39,7 +39,7 @@ func (it *Interprete) leerSombreado(o any) *Sombreado {
 	}
 	t, _ := pdf.Int(d.Resolver(dic["ShadingType"]))
 	s := &Sombreado{Tipo: t, Dict: dic, St: st}
-	s.Esp = conIntento(it.c.espacio(d, dic["ColorSpace"], it.recursos), it.gs.Intento)
+	s.Esp = conIntento(it.c.espacioFijo(d, dic["ColorSpace"], it.recursos), it.gs.Intento)
 	if s.Esp == nil || s.Esp.N() == 0 {
 		s.Esp = esRGB{}
 	}
