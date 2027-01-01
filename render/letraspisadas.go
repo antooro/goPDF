@@ -322,6 +322,17 @@ func (it *Interprete) pintarBloques(gs []Estado, l []letraGuardada, tandas []tan
 		}
 		it.destaparTanda(gs, l, t, libre, c.relleno, c.trazo)
 	}
+	// Las capas no se pisan, pero al poner una sobre otra en un píxel que se reparten se lleva una parte de la de antes: se
+	// compensa. En puesto queda lo que tapan en total las que van detrás.
+	puesto := &Cobertura{R: libre.R, A: make([]float32, len(libre.A))}
+	for i := len(capas) - 1; i >= 0; i-- {
+		it.gs = gs[l[tandas[ini+i].ini].gs]
+		if it.gs.Modo != FNormal {
+			break
+		}
+		capas[i].trazo.compensar(puesto, it.gs.AlfaT, it.gs.Mascara)
+		capas[i].relleno.compensar(puesto, it.gs.AlfaR, it.gs.Mascara)
+	}
 	for i, c := range capas {
 		it.gs = gs[l[tandas[ini+i].ini].gs]
 		if c.relleno != nil {
@@ -352,6 +363,32 @@ func (it *Interprete) destaparTanda(gs []Estado, l []letraGuardada, t tanda, lib
 		sumarLibre(trazo, covT, libre)
 		// La forma de la letra es la suma de las dos, que ya no se pisan.
 		taparCon(libre, covR, covT)
+	}
+}
+
+// compensar sube c, que se va a pintar con opacidad alfa por mascara, para que tras pintar encima lo que lleva puesto quede
+// lo que era, y lo suma a puesto.
+func (c *Cobertura) compensar(puesto *Cobertura, alfa float32, mascara *Cobertura) {
+	if c == nil {
+		return
+	}
+	r := c.R.Interseca(puesto.R)
+	for y := r.Y0; y < r.Y1; y++ {
+		fc := c.A[(y-c.R.Y0)*c.R.W()+(r.X0-c.R.X0):][:r.W()]
+		fp := puesto.A[(y-puesto.R.Y0)*puesto.R.W()+(r.X0-puesto.R.X0):]
+		for x, v := range fc {
+			if v <= 0 {
+				continue
+			}
+			a := alfa
+			if mascara != nil {
+				a *= mascara.en(x+r.X0, y)
+			}
+			if p := fp[x]; p > 0 && p < 1-1e-3 {
+				fc[x] = min(v/(1-p), 1)
+			}
+			fp[x] = min(fp[x]+v*a, 1)
+		}
 	}
 }
 

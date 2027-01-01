@@ -1186,7 +1186,11 @@ func (it *Interprete) quitarTrazo(a, b *Cobertura) {
 			if k := fb[x]; k >= 1 {
 				fa[x] = 0
 			} else if k > 0 {
-				fa[x] *= (1 - k) / (1 - k*alfa)
+				a := alfa
+				if mk := it.gs.Mascara; mk != nil {
+					a *= mk.en(x+r.X0, y)
+				}
+				fa[x] *= (1 - k) / (1 - k*a)
 			}
 		}
 	}
