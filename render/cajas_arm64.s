@@ -1,0 +1,136 @@
+#include "textflag.h"
+
+// func sumarFilaN(suma, px *float32, n int, peso float32)
+// Ver sumarFila. n grupos de cuatro píxeles; n > 0.
+TEXT ·sumarFilaN(SB), NOSPLIT, $0-28
+	MOVD  suma+0(FP), R0
+	MOVD  px+8(FP), R1
+	MOVD  n+16(FP), R2
+	MOVWU peso+24(FP), R3
+	VDUP  R3, V31.S4
+
+cuatro:
+	VLD4.P 64(R1), [V0.S4, V1.S4, V2.S4, V3.S4]
+	VLD4   (R0), [V4.S4, V5.S4, V6.S4, V7.S4]
+	VEOR   V16.B16, V16.B16, V16.B16
+	VFMLA  V31.S4, V3.S4, V16.S4
+	VFMLA  V16.S4, V0.S4, V4.S4
+	VFMLA  V16.S4, V1.S4, V5.S4
+	VFMLA  V16.S4, V2.S4, V6.S4
+	VFMLA  V31.S4, V3.S4, V7.S4
+	VST4.P [V4.S4, V5.S4, V6.S4, V7.S4], 64(R0)
+	SUBS   $1, R2
+	BNE    cuatro
+	RET
+
+// func sumarCajasN(o *float32, n int, suma *float32, c *ladoCajas)
+// Ver sumarCajas. n > 0.
+TEXT ·sumarCajasN(SB), NOSPLIT, $0-32
+	MOVD o+0(FP), R0
+	MOVD n+8(FP), R1
+	MOVD suma+16(FP), R2
+	MOVD c+24(FP), R3
+	MOVW $0x3F800000, R4
+	VDUP R4, V31.S4
+
+caja:
+	MOVWU 0(R3), R5
+	MOVWU 4(R3), R6
+	MOVWU 8(R3), R7
+	MOVWU 12(R3), R8
+	MOVWU 16(R3), R9
+	ADD   $20, R3
+	VDUP  R8, V1.S4
+	VDUP  R9, V2.S4
+	ADD   R5<<4, R2, R5
+	ADD   R6<<4, R2, R6
+	VEOR  V0.B16, V0.B16, V0.B16
+	VLD1.P 16(R5), [V3.S4]
+	VFMLA V1.S4, V3.S4, V0.S4
+	CBZ   R7, ultima
+
+media:
+	VLD1.P 16(R5), [V3.S4]
+	VFMLA V31.S4, V3.S4, V0.S4
+	SUBS  $1, R7
+	BNE   media
+
+ultima:
+	VLD1   (R6), [V3.S4]
+	VFMLA  V2.S4, V3.S4, V0.S4
+	VST1.P [V0.S4], 16(R0)
+	SUBS   $1, R1
+	BNE    caja
+	RET
+
+// func rgbAColorN(o *float32, b *byte, n int)
+// Ver octetosAColor. n grupos de ocho píxeles RGB; n > 0.
+TEXT ·rgbAColorN(SB), NOSPLIT, $0-24
+	MOVD  o+0(FP), R0
+	MOVD  b+8(FP), R1
+	MOVD  n+16(FP), R2
+	MOVW  $0x437F0000, R3
+	VDUP  R3, V30.S4 // 255
+	MOVW  $0x3F800000, R3
+	VDUP  R3, V7.S4
+	VDUP  R3, V19.S4
+
+ocho:
+	VLD3.P 24(R1), [V0.B8, V1.B8, V2.B8]
+	VUSHLL $0, V0.B8, V0.H8
+	VUSHLL $0, V1.B8, V1.H8
+	VUSHLL $0, V2.B8, V2.H8
+	VUSHLL $0, V0.H4, V4.S4
+	VUSHLL2 $0, V0.H8, V16.S4
+	VUSHLL $0, V1.H4, V5.S4
+	VUSHLL2 $0, V1.H8, V17.S4
+	VUSHLL $0, V2.H4, V6.S4
+	VUSHLL2 $0, V2.H8, V18.S4
+	WORD  $0x6E21D884 // UCVTF V4.4S, V4.4S
+	WORD  $0x6E3EFC84 // FDIV V4.4S, V4.4S, V30.4S
+	WORD  $0x6E21D8A5 // UCVTF V5.4S, V5.4S
+	WORD  $0x6E3EFCA5 // FDIV V5.4S, V5.4S, V30.4S
+	WORD  $0x6E21D8C6 // UCVTF V6.4S, V6.4S
+	WORD  $0x6E3EFCC6 // FDIV V6.4S, V6.4S, V30.4S
+	WORD  $0x6E21DA10 // UCVTF V16.4S, V16.4S
+	WORD  $0x6E3EFE10 // FDIV V16.4S, V16.4S, V30.4S
+	WORD  $0x6E21DA31 // UCVTF V17.4S, V17.4S
+	WORD  $0x6E3EFE31 // FDIV V17.4S, V17.4S, V30.4S
+	WORD  $0x6E21DA52 // UCVTF V18.4S, V18.4S
+	WORD  $0x6E3EFE52 // FDIV V18.4S, V18.4S, V30.4S
+	VST4.P [V4.S4, V5.S4, V6.S4, V7.S4], 64(R0)
+	VST4.P [V16.S4, V17.S4, V18.S4, V19.S4], 64(R0)
+	SUBS  $1, R2
+	BNE   ocho
+	RET
+
+// func grisAColorN(o *float32, b *byte, n int)
+// Lo mismo con ocho píxeles grises.
+TEXT ·grisAColorN(SB), NOSPLIT, $0-24
+	MOVD  o+0(FP), R0
+	MOVD  b+8(FP), R1
+	MOVD  n+16(FP), R2
+	MOVW  $0x437F0000, R3
+	VDUP  R3, V30.S4 // 255
+	MOVW  $0x3F800000, R3
+	VDUP  R3, V7.S4
+	VDUP  R3, V19.S4
+
+ocho:
+	VLD1.P 8(R1), [V0.B8]
+	VUSHLL $0, V0.B8, V0.H8
+	VUSHLL $0, V0.H4, V4.S4
+	VUSHLL2 $0, V0.H8, V16.S4
+	WORD  $0x6E21D884 // UCVTF V4.4S, V4.4S
+	WORD  $0x6E3EFC84 // FDIV V4.4S, V4.4S, V30.4S
+	WORD  $0x6E21DA10 // UCVTF V16.4S, V16.4S
+	WORD  $0x6E3EFE10 // FDIV V16.4S, V16.4S, V30.4S
+	VMOV  V4.B16, V5.B16
+	VMOV  V4.B16, V6.B16
+	VMOV  V16.B16, V17.B16
+	VMOV  V16.B16, V18.B16
+	VST4.P [V4.S4, V5.S4, V6.S4, V7.S4], 64(R0)
+	VST4.P [V16.S4, V17.S4, V18.S4, V19.S4], 64(R0)
+	SUBS  $1, R2
+	BNE   ocho
+	RET

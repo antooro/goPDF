@@ -179,11 +179,19 @@ var unidadByte = func() (t [256]float32) {
 func octetosAColor(o []float32, b []byte, n int) {
 	if n == 1 {
 		o = o[:4*len(b)]
+		if k := len(b) / 8; hayCajasN && k > 0 {
+			grisAColorN(&o[0], &b[0], k)
+			o, b = o[32*k:], b[8*k:]
+		}
 		for x, v := range b {
 			q, u := o[4*x:4*x+4:4*x+4], unidadByte[v]
 			q[0], q[1], q[2], q[3] = u, u, u, 1
 		}
 		return
+	}
+	if k := min(len(o)/32, len(b)/24); hayCajasN && k > 0 {
+		rgbAColorN(&o[0], &b[0], k)
+		o, b = o[32*k:], b[24*k:]
 	}
 	for x := range min(len(o)/4, len(b)/3) {
 		q, p := o[4*x:4*x+4:4*x+4], b[3*x:3*x+3:3*x+3]

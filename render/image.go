@@ -324,6 +324,7 @@ type fuenteImagen struct {
 	puntos   int
 	invMedia Matriz
 	filas    sync.Pool // *[]float32
+	cols     sync.Pool // *columnasCajas
 }
 
 // nitido pasa el peso t de la muestra siguiente, el de interpolar, a la parte del píxel que cae en ella cuando cada
@@ -952,13 +953,15 @@ func (it *Interprete) decodificar(s *pdf.Stream, dic pdf.Dict, g rejilla, recurs
 				f.reducir(img, w, leidas)
 			}
 		} else {
-			pedirPx()
 			m := &muestrasImagen{n: n, bpc: bpc, esp: esp, dmin: dmin, dmax: dmax, maxv: maxv, tabla: tablaIdx, claves: claves, pesos: pesos, w: w, h: h}
 			var q *filasImagen
 			if tablaIdx != nil && claves == nil && pesos == nil && !seguidas {
 				q = filasDePaleta(f, tablaIdx, w, bpc)
 			}
-			if q != nil {
+			if q != nil && porFilasOct && !hecha && leidas == h {
+				img.px = nil
+				img.bits = &filasBits{oct: q, w: w, h: h}
+			} else if pedirPx(); q != nil {
 				q.reducir(img, w, leidas)
 			} else {
 				m.reducir(img, f, leidas)

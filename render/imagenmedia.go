@@ -54,9 +54,8 @@ func ladoCaja(a, b float64, n int) (float64, float64) {
 // filaCajas: una imagen sin girar, o girada un cuarto de vuelta: lo que cae en cada píxel es un rectángulo de muestras.
 func (f *fuenteImagen) filaCajas(y, x0, x1 int, out []float32) {
 	im, m := f.img, &f.invMedia
-	recta := math.Abs(m[0]) > math.Abs(m[1])
-	if recta && im.bits != nil {
-		f.filaCajasLeida(y, x0, x1, out)
+	if math.Abs(m[0]) > math.Abs(m[1]) {
+		f.filaCajasRecta(y, x0, x1, out)
 		return
 	}
 	px := im.px
@@ -64,21 +63,12 @@ func (f *fuenteImagen) filaCajas(y, x0, x1 int, out []float32) {
 		px = im.bits.entera(im)
 	}
 	Y := float64(y)
-	var ua, ub, va, vb float64
-	if recta {
-		va, vb = ladoCaja(1-(m[3]*Y+m[5]), 1-(m[3]*(Y+1)+m[5]), im.h)
-	} else {
-		ua, ub = ladoCaja(m[2]*Y+m[4], m[2]*(Y+1)+m[4], im.w)
-	}
+	ua, ub := ladoCaja(m[2]*Y+m[4], m[2]*(Y+1)+m[4], im.w)
+	i0, i1 := int(ua), int(math.Ceil(ub))
 	for x := x0; x < x1; x++ {
 		X := float64(x)
-		if recta {
-			ua, ub = ladoCaja(m[0]*X+m[4], m[0]*(X+1)+m[4], im.w)
-		} else {
-			va, vb = ladoCaja(1-(m[1]*X+m[5]), 1-(m[1]*(X+1)+m[5]), im.h)
-		}
+		va, vb := ladoCaja(1-(m[1]*X+m[5]), 1-(m[1]*(X+1)+m[5]), im.h)
 		var r, g, b, a float32
-		i0, i1 := int(ua), int(math.Ceil(ub))
 		for j := int(va); float64(j) < vb; j++ {
 			wy := float32(min(vb, float64(j+1)) - max(va, float64(j)))
 			fila := px[4*(j*im.w+i0) : 4*(j*im.w+i1)]
@@ -116,39 +106,120 @@ func (f *fuenteImagen) ponerMedia(o *[4]float32, s [4]float32, area float64) {
 	}
 }
 
-// filaCajasLeida es filaCajas con una imagen sin girar que se lee por filas: no hace falta tenerla entera, que son 16 octetos
-// por muestra.
-func (f *fuenteImagen) filaCajasLeida(y, x0, x1 int, out []float32) {
+// ladoCajas: las muestras de una fila que caen en un píxel: la primera, cuántas enteras hay después y la última, con lo que
+// entra de la primera y de la última. Si solo hay una, el peso de la última es cero.
+type ladoCajas struct {
+	primera, ultima, medias uint32
+	pesoP, pesoU            float32
+}
+
+// columnasCajas es lo que un hilo necesita para promediar filas de una imagen sin girar, entre los píxeles x0 y x1.
+type columnasCajas struct {
+	x0, x1 int
+	lados  []ladoCajas // desde la muestra i0
+	anchos []float64
+	i0, i1 int
+	suma   []float32 // las filas que caen en la del dispositivo, sumadas, con el color por la opacidad
+	medias []float32
+}
+
+func (f *fuenteImagen) columnas(x0, x1 int) *columnasCajas {
+	c, _ := f.cols.Get().(*columnasCajas)
+	if c != nil && c.x0 == x0 && c.x1 == x1 {
+		return c
+	}
+	n, w, m := x1-x0, f.img.w, &f.invMedia
+	c = &columnasCajas{x0: x0, x1: x1, lados: make([]ladoCajas, n), anchos: make([]float64, n), i0: w, medias: make([]float32, 4*n)}
+	lado := func(x int) (ua, ub float64) { return ladoCaja(m[0]*float64(x)+m[4], m[0]*float64(x+1)+m[4], w) }
+	for x := x0; x < x1; x++ {
+		ua, ub := lado(x)
+		c.i0, c.i1 = min(c.i0, int(ua)), max(c.i1, int(math.Ceil(ub)))
+	}
+	for k := range c.lados {
+		ua, ub := lado(x0 + k)
+		p, u := int(ua), int(math.Ceil(ub))-1
+		l := &c.lados[k]
+		l.primera, l.ultima, l.pesoP = uint32(p-c.i0), uint32(u-c.i0), float32(min(ub, float64(p+1))-ua)
+		if u > p {
+			l.medias, l.pesoU = uint32(u-p-1), float32(ub-float64(u))
+		}
+		c.anchos[k] = ub - ua
+	}
+	c.suma = make([]float32, 4*(c.i1-c.i0))
+	return c
+}
+
+// filaCajasRecta es filaCajas con una imagen sin girar: primero suma las filas y luego lo que cae en cada píxel. Si la imagen se
+// lee por filas no hace falta tenerla entera, que son 16 octetos por muestra.
+func (f *fuenteImagen) filaCajasRecta(y, x0, x1 int, out []float32) {
+	if x1 <= x0 {
+		return
+	}
 	im, m := f.img, &f.invMedia
 	va, vb := ladoCaja(1-(m[3]*float64(y)+m[5]), 1-(m[3]*float64(y+1)+m[5]), im.h)
-	lados := make([][2]float64, x1-x0)
-	for i := range lados {
-		lados[i][0], lados[i][1] = ladoCaja(m[0]*float64(x0+i)+m[4], m[0]*float64(x0+i+1)+m[4], im.w)
+	c := f.columnas(x0, x1)
+	defer f.cols.Put(c)
+	var lee *filaDeBits
+	if im.bits != nil {
+		lee = im.bits.coger(im)
+		defer im.bits.libres.Put(lee)
 	}
-	sumas := make([][4]float32, x1-x0)
-	lee := im.bits.coger(im)
-	defer im.bits.libres.Put(lee)
+	clear(c.suma)
 	for j := int(va); float64(j) < vb; j++ {
-		wy := float32(min(vb, float64(j+1)) - max(va, float64(j)))
-		px := lee.fila(im, j)
-		for k := range sumas {
-			s, ua, ub := &sumas[k], lados[k][0], lados[k][1]
-			i0, i1 := int(ua), int(math.Ceil(ub))
-			for i := i0; i < i1; i++ {
-				w, q := wy, (*[4]float32)(px[4*i:])
-				if i == i0 || i == i1-1 {
-					w *= float32(min(ub, float64(i+1)) - max(ua, float64(i)))
-				}
-				w *= q[3]
-				s[0] += q[0] * w
-				s[1] += q[1] * w
-				s[2] += q[2] * w
-				s[3] += w
+		var px []float32
+		if lee != nil {
+			lee.leer(im, j, j&1) // quedan las dos últimas: la de la frontera entra en dos píxeles
+			px = lee.px[4*(j&1)*im.w:][:4*im.w]
+		} else {
+			px = im.px[4*j*im.w:][:4*im.w]
+		}
+		sumarFila(c.suma, px[4*c.i0:4*c.i1], float32(min(vb, float64(j+1))-max(va, float64(j))))
+	}
+	sumarCajas(c.medias, c.suma, c.lados)
+	for k, a := range c.anchos {
+		f.ponerMedia((*[4]float32)(out[4*k:]), [4]float32(c.medias[4*k:]), a*(vb-va))
+	}
+}
+
+// sumarFila suma los píxeles px por el peso, con el color multiplicado por la opacidad.
+func sumarFila(suma, px []float32, peso float32) {
+	px = px[:len(suma)]
+	if n := len(suma) / 16; hayCajasN && n > 0 {
+		sumarFilaN(&suma[0], &px[0], n, peso)
+		suma, px = suma[16*n:], px[16*n:]
+	}
+	for i := 0; i+3 < len(suma); i += 4 {
+		w := peso * px[i+3]
+		suma[i] += px[i] * w
+		suma[i+1] += px[i+1] * w
+		suma[i+2] += px[i+2] * w
+		suma[i+3] += w
+	}
+}
+
+// sumarCajas deja en cada píxel de o la suma de los de suma que dice su lado, que tienen que existir.
+func sumarCajas(o, suma []float32, lados []ladoCajas) {
+	o = o[:4*len(lados)]
+	if hayCajasN && len(lados) > 0 {
+		sumarCajasN(&o[0], len(lados), &suma[0], &lados[0])
+		return
+	}
+	for k := range lados {
+		l := &lados[k]
+		p, u := (*[4]float32)(suma[4*l.primera:]), (*[4]float32)(suma[4*l.ultima:])
+		var s [4]float32
+		for c := range s {
+			s[c] = p[c] * l.pesoP
+		}
+		for i := l.primera + 1; i <= l.primera+l.medias; i++ {
+			q := (*[4]float32)(suma[4*i:])
+			for c := range s {
+				s[c] += q[c]
 			}
 		}
-	}
-	for k := range sumas {
-		f.ponerMedia((*[4]float32)(out[4*k:]), sumas[k], (lados[k][1]-lados[k][0])*(vb-va))
+		for c := range s {
+			o[4*k+c] = s[c] + u[c]*l.pesoU
+		}
 	}
 }
 

@@ -237,6 +237,75 @@ func patronesDobles() string {
 	return b.String()
 }
 
+// De octetos a colores y sumar cajas, con cualquier largo, da lo mismo que a mano.
+func TestCajasSinSalirse(t *testing.T) {
+	r := rand.New(rand.NewSource(3))
+	for n := range 70 {
+		for _, k := range []int{1, 3} {
+			b, o := make([]byte, k*n), make([]float32, 4*n+4)
+			r.Read(b)
+			o[4*n] = 7
+			octetosAColor(o[:4*n], b, k)
+			for x := range n {
+				for c := range 4 {
+					v := float32(1)
+					if c < 3 {
+						v = float32(b[k*x+c%k]) / 255
+					}
+					if o[4*x+c] != v {
+						t.Fatalf("%d píxeles de %d: el %d es %v", n, k, x, o[4*x:4*x+4])
+					}
+				}
+			}
+			if o[4*n] != 7 {
+				t.Fatal("se sale")
+			}
+		}
+		px, suma := make([]float32, 4*n), make([]float32, 4*n+4)
+		for i := range px {
+			px[i] = r.Float32()
+		}
+		suma[4*n] = 7
+		sumarFila(suma[:4*n], px, .25)
+		sumarFila(suma[:4*n], px, .5)
+		for i, v := range suma[:4*n] {
+			a := px[i|3] * .75
+			if i&3 < 3 {
+				a *= px[i]
+			}
+			if math.Abs(float64(v-a)) > 1e-6 {
+				t.Fatalf("suma %d de %d: %v, y es %v", i, n, v, a)
+			}
+		}
+		if suma[4*n] != 7 {
+			t.Fatal("se sale")
+		}
+		var lados []ladoCajas
+		for a := range n {
+			for z := a; z < min(n, a+6); z++ {
+				l := ladoCajas{primera: uint32(a), ultima: uint32(z), pesoP: .5}
+				if z > a {
+					l.medias, l.pesoU = uint32(z-a-1), .25
+				}
+				lados = append(lados, l)
+			}
+		}
+		o := make([]float32, 4*len(lados))
+		sumarCajas(o, suma, lados)
+		for k, l := range lados {
+			for c := range 4 {
+				v := suma[4*int(l.primera)+c]*.5 + suma[4*int(l.ultima)+c]*l.pesoU
+				for i := range int(l.medias) {
+					v += suma[4*(int(l.primera)+1+i)+c]
+				}
+				if math.Abs(float64(o[4*k+c]-v)) > 1e-5 {
+					t.Fatalf("caja %+v: %v, y es %v", l, o[4*k+c], v)
+				}
+			}
+		}
+	}
+}
+
 // Una foto que se lee por filas se promedia igual que si se tiene entera.
 func TestCajasLeidasPorFilas(t *testing.T) {
 	r := rand.New(rand.NewSource(9))
