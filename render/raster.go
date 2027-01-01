@@ -669,6 +669,34 @@ func linea(acc []float32, rng []int32, w, ya, yb int, x0, y0, x1, y1 float64) {
 	x = min(max(x, 0), fw)
 	yi0 := int(y0)
 	yi1 := int(math.Ceil(y1))
+	if x0 == x1 && yi1-yi0 > 2 {
+		// Vertical: todas las filas que cruza enteras reciben lo mismo.
+		xaf := math.Floor(x)
+		i, xmf := int(xaf), x-xaf
+		fila := func(y int, d float64) {
+			if rng != nil {
+				q := rng[2*y : 2*y+2 : 2*y+2]
+				q[0], q[1] = min(q[0], int32(i)), max(q[1], int32(i+1))
+			}
+			q := acc[y*st+i : y*st+i+2 : y*st+i+2]
+			q[0] += float32(d - d*xmf)
+			q[1] += float32(d * xmf)
+		}
+		fila(yi0, (float64(yi0+1)-y0)*dir)
+		fila(yi1-1, (y1-float64(yi1-1))*dir)
+		a, b := float32(dir-dir*xmf), float32(dir*xmf)
+		if rng != nil {
+			for q := rng[2*(yi0+1) : 2*(yi1-1)]; len(q) >= 2; q = q[2:] {
+				q[0], q[1] = min(q[0], int32(i)), max(q[1], int32(i+1))
+			}
+		}
+		for k, fin := (yi0+1)*st+i, (yi1-1)*st+i; k < fin; k += st {
+			q := (*[2]float32)(acc[k:])
+			q[0] += a
+			q[1] += b
+		}
+		return
+	}
 	for y := yi0; y < yi1; y++ {
 		fy := float64(y)
 		dy := min(fy+1, y1) - max(fy, y0)
