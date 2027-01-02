@@ -1017,6 +1017,8 @@ func (f *Tipo) glifoDe(code int) *glifo {
 			}
 			if err != nil && propia {
 				segs, err = f.cmaps.tt.segmentos(int(gid))
+			} else if propia {
+				segs = f.cmaps.tt.afinar(int(gid), segs)
 			}
 			if err == nil {
 				s := 1 / (64 * upem)
@@ -1045,6 +1047,7 @@ func (f *Tipo) glifoDe(code int) *glifo {
 						}
 					}
 				}
+				t.Ops, t.P = make([]uint8, 0, len(segs)+8), make([]float64, 0, 6*len(segs))
 				var cx, cy float64
 				for _, sg := range segs {
 					a := sg.Args
@@ -1076,14 +1079,7 @@ func (f *Tipo) glifoDe(code int) *glifo {
 		}
 	}
 	// Tinta: área del contorno respecto a la caja ancho x 0,7 em.
-	area := 0.0
-	for _, p := range g.tr.Aplanar(Identidad, 0.01) {
-		n := len(p.P) / 2
-		for k := 0; k < n; k++ {
-			j := (k + 1) % n
-			area += p.P[2*k]*p.P[2*j+1] - p.P[2*j]*p.P[2*k+1]
-		}
-	}
+	area := g.tr.areaDoble()
 	w := f.ancho(code) / 1000
 	if w <= 0 {
 		w = 0.5
@@ -1560,14 +1556,14 @@ func (it *Interprete) pintarLetra(tr *Trazado, m Matriz, modo int, caja, lim IRe
 		l := it.lineas.Reiniciar()
 		LineasRelleno(it.aplanarGlifo(tr, m, tolGlifo(m)), l)
 		if covT != nil && it.trazoTransparente() {
-			if cov := Rasterizar(l, lim, false); cov != nil {
+			if cov := rasterizarLetra(tr, l, lim); cov != nil {
 				it.quitarTrazo(cov, covT)
 				it.pintar(it.conRecorte(cov), &it.gs.Relleno, it.gs.AlfaR)
 			}
 			// Como los rellenos: con pintura lisa el glifo va a la cola y no obliga a pintar lo encolado.
-		} else if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && it.dest.encolarLineas(l, lim, modoNoNulo, col, it.gs.AlfaR, rec) {
+		} else if col, rec, ok := it.pinturaEnCola(&it.gs.Relleno, cajaLineas(l), false); ok && it.dest.encolarLineas(l, lim, modoLetra(tr, l), col, it.gs.AlfaR, rec) {
 			// encolado
-		} else if cov := Rasterizar(l, lim, false); cov != nil {
+		} else if cov := rasterizarLetra(tr, l, lim); cov != nil {
 			cov = it.conRecorte(cov)
 			it.pintar(cov, &it.gs.Relleno, it.gs.AlfaR)
 		}

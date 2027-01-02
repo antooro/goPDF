@@ -472,7 +472,7 @@ func (it *Interprete) coberturasLetra(tr *Trazado, m Matriz, modo int, lim IRect
 	if modo != 1 && modo != 5 {
 		l := it.lineas.Reiniciar()
 		LineasRelleno(it.aplanarGlifo(tr, m, tolGlifo(m)), l)
-		relleno = Rasterizar(l, lim, false)
+		relleno = rasterizarLetra(tr, l, lim)
 	}
 	if modo%4 != 0 {
 		trazo = it.trazoLetra(tr, m, lim)

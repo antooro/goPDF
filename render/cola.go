@@ -446,13 +446,14 @@ type trabajoFranja struct {
 	quitar []int32 // ver tramosFranja
 	letras []letraPlana
 	// Para aplanar las letras (ver elemGlifo).
-	lineas Lineas
-	polis  []Polilinea
-	puntos []float64
-	paso   Lienzo // el de paso de la franja, con los píxeles en pix (ver pintarColas)
-	pix    []float32
-	tinta  [][]tintaPix
-	mask   mascarasPunto
+	lineas   Lineas
+	polis    []Polilinea
+	puntos   []float64
+	corridos []float64 // los segmentos en su sitio, si hay que corregirla
+	paso     Lienzo    // el de paso de la franja, con los píxeles en pix (ver pintarColas)
+	pix      []float32
+	tinta    [][]tintaPix
+	mask     mascarasPunto
 	// Grupo de trazos de tinta parcial (ver componerGrupo), en las filas de la franja y el ancho del lienzo:
 	// suma de coberturas con tinta, suma de coberturas, y 1 - producto de (1 - cobertura con tinta).
 	gS, gC, gU []float32
@@ -494,6 +495,16 @@ func (t *trabajoFranja) aplanarGlifo(g *glifoCola) (segs []float64, dx, dy float
 		e.tr, e.m, e.segs = g.tr, lin, append(e.segs[:0], l.S...)
 	}
 	return e.segs, g.m[4], g.m[5]
+}
+
+// correr añade a dst los segmentos segs corridos (dx, dy).
+func correr(dst, segs []float64, dx, dy float64) []float64 {
+	dst = append(dst, segs...)
+	for k := 0; k+1 < len(dst); k += 2 {
+		dst[k] += dx
+		dst[k+1] += dy
+	}
+	return dst
 }
 
 // sumarGrupo añade a la cobertura del grupo la fila y de un miembro: cov desde la columna x, con tinta alfa.
@@ -1210,17 +1221,25 @@ func (c *Lienzo) pintarFranja(q *colaFranjas, ya, yb int, t *trabajoFranja, list
 		cov := t.cov[:w*hh]
 		segs := q.segs
 		ox, oy := float64(r.X0), float64(y0)
+		cruzada := false
 		if e.tipo == elemGlifo {
 			var dx, dy float64
-			segs, dx, dy = t.aplanarGlifo(&q.glifos[e.s0])
+			g := &q.glifos[e.s0]
+			segs, dx, dy = t.aplanarGlifo(g)
 			ox -= dx
 			oy -= dy
+			if g.tr.seCruza() {
+				cruzada = true
+				t.corridos = correr(t.corridos[:0], segs, dx, dy)
+			}
 		} else {
 			segs = segs[e.s0:e.s1]
 		}
 		acumular(segs, acc, rng, ox, oy, w, hh, 0, hh)
 		integrar(acc, rng, cov, w, hh, 0, hh, int(e.modo&^modoPisado))
-		if e.modo&modoPisado != 0 {
+		if cruzada {
+			t.regla.corregirRegla(t.corridos, cov, r.X0, y0, w, hh, false)
+		} else if e.modo&modoPisado != 0 {
 			t.regla.corregirRegla(segs, cov, r.X0, y0, w, hh, e.modo&modoParImpar != 0)
 		} else if e.modo == modoTrazoPisado {
 			t.regla.corregirRegla(segs, cov, r.X0, y0, w, hh, false)

@@ -41,6 +41,8 @@ type Trazado struct {
 	// Mientras se aplana para trazarlo con una pluma ancha: cuánto pueden girar sus curvas de un tramo al siguiente (ver
 	// giroPluma). 0: da igual.
 	giro float64
+	// cruce: si es el de una letra, si se cruza consigo mismo (ver letracruzada.go).
+	cruce uint32
 	// Lo mismo con una pluma estrecha y uniones en inglete: solo hace falta la dirección exacta de las curvas en las esquinas
 	// muy agudas, que con la de la cuerda se quedan sin punta (o la tienen de más).
 	agudas bool

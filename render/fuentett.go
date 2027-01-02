@@ -2,6 +2,7 @@ package render
 
 import (
 	"encoding/binary"
+	"math"
 	"slices"
 	"sort"
 	"sync/atomic"
@@ -526,12 +527,15 @@ func (t tablasTT) desborda(g int) bool {
 // segmentos da el contorno del glifo g como sfnt, con los puntos en 26.6 de unidades de la fuente y la y hacia abajo. Vale
 // para lo que sfnt no sabe: fuentes de muchas unidades por em, y piezas escaladas que se colocan casando dos puntos.
 func (t tablasTT) segmentos(g int) (sfnt.Segments, error) {
-	m := &maquinaTT{t: t, pasos: maxPasosGlifo}
+	return t.segmentosDe(g, &maquinaTT{t: t, pasos: maxPasosGlifo})
+}
+
+func (t tablasTT) segmentosDe(g int, m *maquinaTT) (sfnt.Segments, error) {
 	z, _, err := m.glifo(g, 0)
 	if err != nil {
 		return nil, err
 	}
-	var s sfnt.Segments
+	s := make(sfnt.Segments, 0, len(z.act)+2*len(z.fin))
 	pto := func(v vecTT) fixed.Point26_6 { return fixed.Point26_6{X: fixed.Int26_6(v.x), Y: fixed.Int26_6(-v.y)} }
 	medio := func(a, b vecTT) vecTT { return vecTT{(a.x + b.x) / 2, (a.y + b.y) / 2} }
 	ini := 0
@@ -575,4 +579,102 @@ func (t tablasTT) segmentos(g int) (sfnt.Segments, error) {
 		}
 	}
 	return s, nil
+}
+
+// afinar da segs, los de sfnt para el glifo g, sin su redondeo: sfnt deja en unidades enteras los puntos medios de las curvas
+// y los de las piezas escaladas, y en una fuente de pocas unidades por em se nota. Tampoco mira si el desplazamiento de una
+// pieza va escalado. Si segmentos da otra cosa, segs.
+func (t tablasTT) afinar(g int, segs sfnt.Segments) sfnt.Segments {
+	h := t["head"]
+	if len(segs) == 0 || len(h) < 20 || binary.BigEndian.Uint16(h[18:]) >= 1000 && !t.conMatriz(g, 0) {
+		return segs // con tantas unidades por em, media no se ve
+	}
+	m := &maquinaTT{t: t, pasos: maxPasosGlifo}
+	finos, err := t.segmentosDe(g, m)
+	if err == nil && m.escalado {
+		return finos
+	}
+	if err != nil || len(finos) != len(segs) {
+		return segs
+	}
+	// Cada uno puede empezar los contornos en un punto distinto: se miran las cajas, lo largo y lo que encierran.
+	a, b := medirSegmentos(segs), medirSegmentos(finos)
+	for k := range a.caja {
+		if math.Abs(a.caja[k]-b.caja[k]) > 2 {
+			return segs
+		}
+	}
+	n := 2 * float64(len(segs))
+	if math.Abs(a.area-b.area) > 2*(a.largo+b.largo)+n {
+		return segs
+	}
+	return finos
+}
+
+// conMatriz dice si alguna pieza del glifo g va escalada o girada.
+func (t tablasTT) conMatriz(g, hondo int) bool {
+	be := binary.BigEndian
+	d := t.datosGlifo(g)
+	if len(d) < 10 || int16(be.Uint16(d)) >= 0 || hondo > 6 {
+		return false
+	}
+	for i := 10; i+4 <= len(d); {
+		fl := be.Uint16(d[i:])
+		if fl&(8|0x40|0x80) != 0 || t.conMatriz(int(be.Uint16(d[i+2:])), hondo+1) {
+			return true
+		}
+		i += 6
+		if fl&1 != 0 {
+			i += 2
+		}
+		switch {
+		case fl&8 != 0:
+			i += 2
+		case fl&0x40 != 0:
+			i += 4
+		case fl&0x80 != 0:
+			i += 8
+		}
+		if fl&0x20 == 0 {
+			break
+		}
+	}
+	return false
+}
+
+type medidaSegmentos struct {
+	caja        [4]float64
+	largo, area float64
+}
+
+// medirSegmentos mide, en unidades de la fuente, el polígono de los puntos de un contorno, con los de control.
+func medirSegmentos(segs sfnt.Segments) (m medidaSegmentos) {
+	m.caja = [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+	var x, y, x0, y0 float64
+	ir := func(u, v float64) {
+		m.largo += math.Abs(u-x) + math.Abs(v-y)
+		m.area += (x*v - u*y) / 2
+		x, y = u, v
+	}
+	for _, s := range segs {
+		n := 1
+		switch s.Op {
+		case sfnt.SegmentOpQuadTo:
+			n = 2
+		case sfnt.SegmentOpCubeTo:
+			n = 3
+		}
+		for _, p := range s.Args[:n] {
+			u, v := float64(p.X)/64, float64(p.Y)/64
+			m.caja = [4]float64{min(m.caja[0], u), min(m.caja[1], v), max(m.caja[2], u), max(m.caja[3], v)}
+			if s.Op == sfnt.SegmentOpMoveTo {
+				ir(x0, y0)
+				x, y, x0, y0 = u, v, u, v
+				continue
+			}
+			ir(u, v)
+		}
+	}
+	ir(x0, y0)
+	return m
 }

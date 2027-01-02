@@ -1855,7 +1855,10 @@ func (it *Interprete) recortar(parImpar bool) {
 	} else if it.recortarTramos(parImpar) {
 		return
 	}
-	cov := Rasterizar(it.lineasRelleno(), lim, parImpar)
+	ps := it.tr.Aplanar(it.gs.CTM, tolAplanado)
+	l := NuevasLineas()
+	LineasRelleno(ps, l)
+	cov := it.pisados.rasterizarRecorte(ps, l, lim, parImpar)
 	if cov == nil {
 		it.gs.Rec = &Recorte{R: IRect{}}
 		return

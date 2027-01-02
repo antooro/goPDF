@@ -66,7 +66,7 @@ func (f *figuraRecorte) hacer(r IRect) *Cobertura {
 	} else {
 		l := NuevasLineas()
 		LineasRelleno(f.ps, l)
-		c = Rasterizar(l, r, f.parImpar)
+		c = new(cuentaPisados).rasterizarRecorte(f.ps, l, r, f.parImpar)
 	}
 	if c == nil {
 		return &Cobertura{}

@@ -75,18 +75,19 @@ var estadoTTInicial = estadoTT{pv: vecTT{1, 0}, fv: vecTT{1, 0}, dv: vecTT{1, 0}
 
 // maquinaTT ejecuta los programas de una fuente.
 type maquinaTT struct {
-	t       tablasTT
-	ppem    int
-	fun     map[int][]byte
-	ins     map[int][]byte
-	cvt     []int
-	mem     map[int]int
-	crep    zonaTT // la zona 0
-	gl      zonaTT
-	e, prep estadoTT
-	pila    []int
-	pasos   int
-	fijas   bool // ya no se definen funciones: las comparten los hilos
+	escalado bool // alguna pieza lleva el desplazamiento escalado, que sfnt no mira
+	t        tablasTT
+	ppem     int
+	fun      map[int][]byte
+	ins      map[int][]byte
+	cvt      []int
+	mem      map[int]int
+	crep     zonaTT // la zona 0
+	gl       zonaTT
+	e, prep  estadoTT
+	pila     []int
+	pasos    int
+	fijas    bool // ya no se definen funciones: las comparten los hilos
 }
 
 // abrirMaquinaTT ejecuta fpgm y prep. nil si la fuente no trae programas o no valen.
@@ -270,7 +271,9 @@ func (m *maquinaTT) glifo(g, hondo int) (z zonaTT, fan [4]vecTT, err error) {
 			if fl&2 != 0 {
 				q = vecTT{float64(64 * a1), float64(64 * a2)}
 				if fl&0x800 != 0 && matriz != 0 {
-					q.x, q.y = math.Round(q.x*math.Hypot(k[0], k[1])), math.Round(q.y*math.Hypot(k[2], k[3]))
+					// Con una matriz inclinada la norma no es clara; así lo hacen los demás lectores.
+					q.x, q.y = math.Round(q.x*math.Hypot(k[0], k[2])), math.Round(q.y*math.Hypot(k[1], k[3]))
+					m.escalado = true
 				}
 			} else {
 				if a1 >= len(z.act) || a2 >= len(p.act) {
