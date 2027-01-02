@@ -1038,12 +1038,6 @@ func (it *Interprete) limiteHolgado() IRect {
 // tolerancia de aplanado en píxeles.
 const tolAplanado = 0.03
 
-func (it *Interprete) lineasRelleno() *Lineas {
-	l := NuevasLineas()
-	LineasRelleno(it.tr.Aplanar(it.gs.CTM, tolAplanado), l)
-	return l
-}
-
 // rellenarYTrazar hace B, B*, b y b*. Con transparencia, el relleno y el trazo son un solo objeto (ISO 32000-1,
 // 11.7.4.4: como en un grupo de exclusión): bajo el trazo se ve el fondo y no el relleno, así que este se pinta sin lo
 // que el trazo va a cubrir.

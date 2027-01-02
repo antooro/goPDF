@@ -193,6 +193,7 @@ type memoriaRegla struct {
 	claves      [2][]uint64
 	deBanda     []uint64  // en corregirVerticales, las columnas tocadas en alguna fila de la banda
 	netaBanda   []float32 // y lo que ponen en neta los lados que la cruzan entera, igual en todas
+	filas       filasLimpias
 }
 
 // corregirRegla corrige cov, de w x h píxeles desde (x0, y0), que es la cobertura de los segmentos segs con las áreas
@@ -212,8 +213,19 @@ func (m *memoriaRegla) corregirRegla(segs []float64, cov []float32, x0, y0, w, h
 	escala := escalaCortes(w)
 	for ya := 0; ya < h; ya += bandaLineas {
 		yb := min(ya+bandaLineas, h)
+		k := ya % filasMirar
+		if k == 0 {
+			m.filas.mirar(segs, float64(x0), float64(y0+ya), w, min(filasMirar, h-ya))
+		}
+		limpias := m.filas.limpias[k : k+yb-ya]
+		if !slices.Contains(limpias, false) {
+			continue
+		}
 		cortarLineas(ps[:], IRect{x0, y0, x0 + w, y0 + h}, ya, (yb-ya)*lineasTrazo, lineasTrazo, escala, m.cortes)
 		for y := ya; y < yb; y++ {
+			if limpias[y-ya] {
+				continue
+			}
 			if c := m.cortes[(y-ya)*lineasTrazo : (y-ya+1)*lineasTrazo]; m.ordenar(c) {
 				m.corregirFila(c, cov[y*w:][:w], 1/escala, parImpar)
 			}
